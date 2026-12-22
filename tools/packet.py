@@ -186,8 +186,10 @@ if __name__ == "__main__":
         item = from_event(item)
     plan = prepare(Endpoint(endpoints["source"]), Endpoint(endpoints["destination"]),
                    item, args.mode, args.signer, args.ack)
-    if args.unsigned or args.write_unsigned:
+    if args.unsigned or args.write_unsigned or args.fee is not None or args.gas_limit is not None:
         envelope = unsigned(plan, args.fee, args.gas_limit)
+        fee = envelope["auth_info"]["fee"]
+        plan["fee"] = dict(fee["amount"][0], gas_limit=fee["gas_limit"])
         if args.write_unsigned:
             with args.write_unsigned.open("x") as file:
                 json.dump(envelope, file, indent=2)

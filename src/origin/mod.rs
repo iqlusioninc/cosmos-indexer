@@ -164,6 +164,25 @@ impl Origin {
     pub fn source_seq(&self) -> Result<u64> {
         self.db.begin(false)?.number(b"raw_seq")
     }
+    pub fn require_seed(&self) -> Result<()> {
+        let tx = self.db.begin(false)?;
+        let chains: std::collections::BTreeSet<u32> = serde_json::from_slice(
+            &tx.get(Table::Origin, b"seed_chains")?
+                .context("an initial state import is required")?,
+        )?;
+        let enabled = self
+            .registry
+            .chains
+            .iter()
+            .filter(|c| c.enabled)
+            .map(|c| c.id)
+            .collect();
+        ensure!(
+            tx.number(b"seq")? > 0 && chains == enabled,
+            "seeded chains differ from the enabled registry"
+        );
+        Ok(())
+    }
     pub fn pending(&self) -> Result<Option<BlockFrame>> {
         self.db
             .begin(false)?
@@ -413,6 +432,7 @@ pub fn seed(
         "missing enabled chain"
     );
     let mut tx = origin.db.begin(true)?;
+    tx.put(Table::Origin, b"seed_chains", &serde_json::to_vec(&seen)?)?;
     tx.put(Table::Origin, b"dictionary", &denoms.dict.encode_to_vec())?;
     tx.commit()?;
     archive::dictionary(objects.path(), denoms.dict)?;

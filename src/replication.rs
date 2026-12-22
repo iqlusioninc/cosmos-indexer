@@ -57,6 +57,13 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> Replica<R, W> {
     pub fn applied(&self) -> u64 {
         self.applied
     }
+    // Revoke readiness before rebuilding a lost JetStream consumer. Keep the
+    // last durable cursor and tip, both of which must remain monotonic.
+    pub async fn suspend(&mut self) -> Result<()> {
+        self.writer.write_u32(u32::MAX).await?;
+        self.writer.flush().await?;
+        Ok(())
+    }
     pub async fn heartbeat(&mut self, tip: u64) -> Result<()> {
         ensure!(
             tip >= self.applied && tip >= self.last_tip,
@@ -99,6 +106,7 @@ mod tests {
             io.write_all(b"41\n").await.unwrap();
             assert_eq!(io.read_u32().await.unwrap(), 0);
             assert_eq!(io.read_u64().await.unwrap(), 43);
+            assert_eq!(io.read_u32().await.unwrap(), u32::MAX);
             for next in [42, 43] {
                 let mut bytes = vec![0; io.read_u32().await.unwrap() as usize];
                 io.read_exact(&mut bytes).await.unwrap();
@@ -111,6 +119,7 @@ mod tests {
         assert!(resume(40, 42, 43).is_err());
         assert!(resume(44, 42, 43).is_err());
         replica.heartbeat(43).await?;
+        replica.suspend().await?;
         assert!(replica.heartbeat(42).await.is_err());
         let body = BlockFrame {
             chain_id: 3,

@@ -1,5 +1,5 @@
 import {verifyBalance} from "./proof.ts";
-import {openCache} from "./cache.ts";
+import {startup} from "./startup.ts";
 import {Client,type Config} from "./client.ts";
 import {hasher,rawAddress} from "./key.ts";
 import {check,hex,unsigned} from "./wire.ts";
@@ -59,12 +59,17 @@ function badge(p:Portfolio,id:number){
 }
 function assets(p:Portfolio){
   if(p.balances.size)list.append(line("h3","Available in wallet"));
+  let first=true;
   for(const [id,{chain,value}] of p.balances){
     const meta=p.metadata.get(value.denom_id);
     const amount=unsigned(value.amount);
     const estimate=pending.estimate(id,amount);
     row(label(p,value.denom_id),network(chain),formatUnits(estimate,meta?.decimals??0),
         estimate!==amount?"Pending":badge(p,value.denom_id));
+    if(first){
+      list.lastElementChild?.querySelector("div:last-child b")?.setAttribute("elementtiming","holding");
+      first=false;
+    }
   }
   if(p.margin.size)list.append(line("h3","Exchange collateral"));
   for(const {chain,value} of p.margin.values()){
@@ -155,7 +160,9 @@ function render(p:Portfolio,fresh:boolean){
   $("summary").textContent=p.balances.size+" wallet asset"+(p.balances.size===1?"":"s");
   $("network").textContent=chains.size+" network"+(chains.size===1?"":"s")+" · "+
     (p.profile.privateMode?"Prefix mode":p.profile.keys.length+" address key"+(p.profile.keys.length===1?"":"s"));
-  $("updated").textContent=p.updated?new Date(p.updated).toLocaleTimeString():"First sync";
+  const time=new Date(p.updated);
+  $("updated").textContent=p.updated?[time.getHours(),time.getMinutes(),time.getSeconds()]
+    .map(x=>String(x).padStart(2,"0")).join(":"):"First sync";
   $("live").textContent=fresh?"Synced":p.seq?"Cached":"Connecting";
   $("live").dataset.fresh=fresh?"yes":"no";
   if(fresh)notice(p.degraded.length?"Delayed chains · "+p.degraded.map(network).join(", "):"");
@@ -242,6 +249,7 @@ async function review(){
   const simulation=await client.submit(plan.chain_id,tx,true,signal);
   signal.throwIfAborted();
   if(previous!==$<HTMLTextAreaElement>("signed").value || original!==$<HTMLTextAreaElement>("plan").value)return;
+  check(simulation.code===0 && simulation.gas_used>0n,"Transaction simulation failed");
   check(simulation.gas_used<=fee.gas,"Gas limit below simulated usage");
   $("details").textContent=[
     plan.network+" · "+plan.message["@type"].split(".").at(-1),
@@ -249,6 +257,8 @@ async function review(){
     transfer.amount+" "+transfer.denom+" (base units)",
     "Sender "+transfer.sender,"Receiver "+transfer.receiver,"Relayer "+plan.message.signer,
     "Proof height "+plan.message.proof_height.revision_number+"-"+plan.message.proof_height.revision_height,
+    "Timeout height "+packet.timeout_height.revision_number+"-"+packet.timeout_height.revision_height,
+    "Timeout timestamp (ns) "+packet.timeout_timestamp,
     ...(transfer.memo?["Packet memo "+JSON.stringify(transfer.memo)]:[]),
     "Fee "+fee.amount+" "+fee.denom,"Gas "+simulation.gas_used+" / "+fee.gas+" · sequence "+fee.sequence,
   ].join("\n");
@@ -257,10 +267,9 @@ async function review(){
 }
 
 async function main(){
-  const cache=openCache();
-  const [settings,saved]=await Promise.all([fetch("config.json").then(r=>r.json()),cache.then(c=>c.load())]);
+  const [settings,{cache,saved}]=await startup;
   config=settings;
-  client=new Client(config,await cache,authorize(config));
+  client=new Client(config,cache,authorize(config));
   $("endpoint").textContent=new URL(config.api).host;
   $("connect").hidden=!config.auth;
   $("connect").onclick=()=>{void connect(page==="relay").then(start).catch(report);};
@@ -320,6 +329,7 @@ async function main(){
     if(!reviewed)return;
     const {chain,tx,effects}=reviewed;
     reviewed=undefined;$("send").hidden=true;
+    $<HTMLTextAreaElement>("signed").value="";
     $("receipt").textContent="Submitting signed packet…";
     void pending.broadcast(client,chain,tx,effects,active.signal)
       .then(hash=>{$("receipt").textContent="CheckTx accepted · inclusion pending · "+hash;})

@@ -8,7 +8,7 @@ If enabled, use [GitHub private vulnerability reporting](https://github.com/iqlu
 
 ## Trust boundaries
 
-* Only the signer controls keys. No service needs a mnemonic. The popup is watch-only. A signed transaction is sensitive even before broadcast. The operator receiving simulation bytes can also submit those bytes.
+* Only the signer controls keys. No service needs a mnemonic. The popup is watch-only. Its simulation request replaces the signature with zeros. Anyone who receives the original signed transaction may broadcast it. Never submit a live signature to a simulation endpoint.
 * Portfolio state is an indexer assertion. Verify important transactions and specific balances using independent nodes and trusted headers. On-chain validation remains authoritative.
 * Operators control node binaries, decoder versions, RPCs, NATS permissions, signing keys for checkpoints, archive and session issuer. A compromised origin can falsify the portfolio. Checkpoint signatures authenticate a publisher, without proving state against a chain.
 * Never log address keys, POST bodies, bearer tokens, proof contents, raw event data or transaction payloads. Disable proxy request sampling and redact traces. Keep the raw spool, parity samples, snapshots, backups, Terraform state and private inventory isolated. See [privacy](docs/protocol.md#privacy).

@@ -9,11 +9,11 @@ Use Linux x86-64 with LMDB 0.9, a current stable Rust toolchain, Go, Python 3.11
 ```sh
 bash tools/check.sh
 cargo build --locked --release
-cargo build --release --manifest-path services/jetstream/Cargo.toml
+cargo build --locked --release --manifest-path services/jetstream/Cargo.toml
 mkdir -p target/fleet
 cp target/release/cosmos-{edge,origin,source,audit} target/fleet/
 cp services/jetstream/target/release/cosmos-stream target/fleet/
-(cd services/adr038 && go mod tidy && go mod verify && go test ./... && \
+(cd services/adr038 && go mod verify && go test ./... && \
   go build -trimpath -o ../../target/fleet/cosmos-adr038 .)
 export PATH="$PWD/target/fleet:$PATH"
 ```
@@ -74,7 +74,7 @@ STREAM_BOOTSTRAP=seeded cosmos-stream provision
 Use `STREAM_BOOTSTRAP=empty` only for isolated unseeded fixtures. Both streams are replicated three ways with a four-hour limit and a ten-minute deduplication window. Provisioned limits are 32 MiB for observations and 16 MiB for frames. Account for subject headers and actual broker capacity. Alert on rejected publications and unblock a stalled writer before the retention window closes. Reduce source volume or change the protocol deliberately if a single finalized block exceeds the limit. Never split a finalized block into unrelated public frames.
 ### Start the sources and origin
 
-Deploy sources against the private log. Do not start the writer against an empty database when you intend to import a seed.
+Deploy sources against the private log. A live writer requires an initial state import covering the enabled registry. Only isolated fixtures may explicitly set `STREAM_BOOTSTRAP=empty`.
 
 ```sh
 ansible-playbook -i "$INVENTORY" deploy/ansible/site.yml --limit sources

@@ -40,6 +40,16 @@ with tempfile.TemporaryDirectory() as db:
             assert call("/v1/sync", key).read() == bytes.fromhex("080210011a2a") + change
             assert call("/v1/sync", key + b"\x10\x01").read() == b"\x10\x01"
             assert call("/v1/sync", b"").status == 400
+            for payload, expected in [(b"\xff"*4, 503), (bytes(11)+b"\x01", 200)]:
+                edge.stdin.write(payload)
+                edge.stdin.flush()
+                for _ in range(100):
+                    if call("/healthz").status == expected:
+                        break
+                    time.sleep(.01)
+                else:
+                    raise AssertionError("consumer recovery readiness did not change")
+            assert call("/v1/sync", key + b"\x10\x01").read() == b"\x10\x01"
             edge.stdin.close()
             for _ in range(100):
                 if call("/healthz").status == 503:

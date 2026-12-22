@@ -111,8 +111,35 @@ async fn tail(stream: &Stream, applied: u64) -> Result<pull::Stream> {
     Ok(consumer
         .stream()
         .max_messages_per_batch(64)
+        .heartbeat(Duration::from_secs(1))
+        .expires(Duration::from_secs(5))
         .messages()
         .await?)
+}
+
+/// A stream can survive the broker that owned an ephemeral consumer. Subscribe
+/// from the LMDB cursor each time. A retention gap or rollback is terminal and
+/// must go back to the signed-checkpoint supervisor.
+async fn subscribe(
+    js: &jetstream::Context,
+    name: &str,
+    applied: u64,
+) -> Result<(Stream, pull::Stream)> {
+    let started = std::time::Instant::now();
+    loop {
+        if let Ok(stream) = js.get_stream(name).await {
+            let (first, last) = bounds(&stream);
+            resume(applied, first, last)?;
+            if let Ok(messages) = tail(&stream, applied).await {
+                return Ok((stream, messages));
+            }
+        }
+        ensure!(
+            started.elapsed() < Duration::from_secs(30),
+            "JetStream {name} resubscribe timed out"
+        );
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
 }
 
 async fn replicate(js: jetstream::Context) -> Result<()> {
@@ -127,26 +154,39 @@ async fn replicate(js: jetstream::Context) -> Result<()> {
         child.stdin.take().context("input pipe")?,
     )
     .await?;
-    let mut stream = js.get_stream(BLOCK_STREAM).await?;
-    let mut messages = tail(&stream, link.applied()).await?;
-    let mut timer = tokio::time::interval(Duration::from_secs(1));
-    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
-        tokio::select! {
-            biased;
-            result=child.wait()=>anyhow::bail!("replica exited: {}",result?),
-            _=timer.tick()=>{
-                let info=tokio::time::timeout(Duration::from_secs(4),stream.info()).await??;
-                resume(link.applied(),info.state.first_sequence,info.state.last_sequence)?;
-                link.heartbeat(info.state.last_sequence).await?;
-            }
-            message=messages.next()=>{
-                let msg=message.context("frame consumer closed")??;
-                ensure!(msg.subject.as_str()==BLOCK_SUBJECT);
-                let seq=msg.info().map_err(|e|anyhow::anyhow!("{e}"))?.stream_sequence;
-                tokio::time::timeout(Duration::from_secs(30),link.apply(seq,&msg.payload)).await??;
+        let (mut stream, mut messages) = subscribe(&js, BLOCK_STREAM, link.applied()).await?;
+        let mut timer = tokio::time::interval(Duration::from_secs(1));
+        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut stalled = 0;
+        let mut previous = link.applied();
+        loop {
+            tokio::select! {
+                biased;
+                result=child.wait()=>anyhow::bail!("replica exited: {}",result?),
+                _=timer.tick()=>{
+                    let Ok(Ok(info))=tokio::time::timeout(Duration::from_secs(4),stream.info()).await else {break};
+                    resume(link.applied(),info.state.first_sequence,info.state.last_sequence)?;
+                    if info.state.last_sequence>link.applied() && previous==link.applied() {
+                        stalled+=1;
+                        if stalled>=3 {break;}
+                    }else{
+                        stalled=0;
+                        link.heartbeat(info.state.last_sequence).await?;
+                    }
+                    previous=link.applied();
+                }
+                message=messages.next()=>{
+                    let Some(Ok(msg))=message else {break};
+                    ensure!(msg.subject.as_str()==BLOCK_SUBJECT);
+                    let seq=msg.info().map_err(|e|anyhow::anyhow!("{e}"))?.stream_sequence;
+                    tokio::time::timeout(Duration::from_secs(30),link.apply(seq,&msg.payload)).await??;
+                }
             }
         }
+        link.suspend().await?;
+        eprintln!("reopening frame consumer after sequence {}", link.applied());
+        tokio::time::sleep(Duration::from_millis(300)).await;
     }
 }
 
@@ -199,11 +239,16 @@ async fn publish_frame(
 
 async fn aggregate(js: jetstream::Context) -> Result<()> {
     let registry = Registry::load(Path::new(&var("INDEXER_REGISTRY")?))?;
-    let origin = Origin::open(
-        Path::new(&var("ORIGIN_DB")?),
-        registry.clone(),
-        var("EDGE_ARCHIVE")?.into(),
-    )?;
+    let db = PathBuf::from(var("ORIGIN_DB")?);
+    let allow_empty = var("STREAM_BOOTSTRAP").as_deref() == Ok("empty");
+    ensure!(
+        allow_empty || db.join("data.mdb").is_file(),
+        "seed the writer database before starting the live origin"
+    );
+    let origin = Origin::open(&db, registry.clone(), var("EDGE_ARCHIVE")?.into())?;
+    if !allow_empty {
+        origin.require_seed()?;
+    }
     let mut gate = match var("ARCHIVE_DESTINATION") {
         Ok(dest) => Some(PublicationGate::new(var("EDGE_ARCHIVE")?.into(), &dest)?),
         Err(std::env::VarError::NotPresent) => None,
@@ -216,26 +261,30 @@ async fn aggregate(js: jetstream::Context) -> Result<()> {
     if let Some(f) = origin.pending()? {
         publish_frame(&js, &mut log, &origin, &mut gate, f).await?;
     }
-    let inputs = js.get_stream(INPUT_STREAM).await?;
-    let mut messages = tail(&inputs, origin.source_seq()?).await?;
-    while let Some(message) = messages.next().await {
-        let message = message?;
-        ensure!(message.subject.as_str() == INPUT_SUBJECT);
-        let seq = message
-            .info()
-            .map_err(|e| anyhow::anyhow!("{e}"))?
-            .stream_sequence;
-        let input: Input = serde_json::from_slice(&message.payload)?;
-        if let (Some(s), Input::Block(b)) = (&mut sampler, &input)
-            && s.observe(registry.chain(b.chain_id)?, b).is_err()
-        {
-            eprintln!("audit sampler unavailable on chain {}", b.chain_id);
+    loop {
+        let (_, mut messages) = subscribe(&js, INPUT_STREAM, origin.source_seq()?).await?;
+        while let Some(Ok(message)) = messages.next().await {
+            ensure!(message.subject.as_str() == INPUT_SUBJECT);
+            let seq = message
+                .info()
+                .map_err(|e| anyhow::anyhow!("{e}"))?
+                .stream_sequence;
+            let input: Input = serde_json::from_slice(&message.payload)?;
+            if let (Some(s), Input::Block(b)) = (&mut sampler, &input)
+                && s.observe(registry.chain(b.chain_id)?, b).is_err()
+            {
+                eprintln!("audit sampler unavailable on chain {}", b.chain_id);
+            }
+            if let Some(f) = origin.prepare(seq, input)? {
+                publish_frame(&js, &mut log, &origin, &mut gate, f).await?;
+            }
         }
-        if let Some(f) = origin.prepare(seq, input)? {
-            publish_frame(&js, &mut log, &origin, &mut gate, f).await?;
-        }
+        eprintln!(
+            "reopening observation consumer after sequence {}",
+            origin.source_seq()?
+        );
+        tokio::time::sleep(Duration::from_millis(300)).await;
     }
-    anyhow::bail!("input consumer closed")
 }
 
 async fn forward(js: jetstream::Context) -> Result<()> {

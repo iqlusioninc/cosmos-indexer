@@ -29,7 +29,8 @@ try{
   }
   assert.equal(server.exitCode,null);
   context=await chromium.launchPersistentContext(join(root,"profile"),{
-    channel:"chromium",headless:true,args:["--disable-extensions-except="+dist,"--load-extension="+dist]
+    channel:"chromium",headless:true,viewport:{width:395,height:580},
+    args:["--disable-extensions-except="+dist,"--load-extension="+dist]
   });
   const page=await context.newPage();
   const errors=[];
@@ -55,15 +56,39 @@ try{
   await page.click("[data-page=history]");
   await page.getByText("Load 50 earlier transactions").click();
   await page.waitForFunction(()=>document.querySelectorAll("#list .row").length>=53);
-  await page.route(api+"/**",route=>route.abort());
-  await page.reload();
-  await page.getByText("5 wallet assets").waitFor();
-  assert.equal(await page.locator("#live").innerText(),"Cached");
-  await page.waitForFunction(()=>performance.getEntriesByName("first-contentful-paint").length);
-  console.log(await page.evaluate(()=>JSON.stringify({
-    cached_dom_ms:performance.getEntriesByName("portfolio-rendered")[0].startTime,
-    first_contentful_paint_ms:performance.getEntriesByName("first-contentful-paint")[0].startTime
-  })));
+  await page.addInitScript(()=>{
+    if(PerformanceObserver.supportedEntryTypes.includes("element")){
+      new PerformanceObserver(list=>{
+        for(const item of list.getEntries())
+          if(item.identifier==="holding" && item.renderTime>0)window.firstHolding??=item.renderTime;
+      }).observe({type:"element",buffered:true});
+    }
+  });
+  await context.setOffline(true);
+  const samples=[];
+  for(let i=0;i<25;i++){
+    await page.reload();
+    await page.getByText("5 wallet assets").waitFor();
+    assert.equal(await page.locator("#live").innerText(),"Cached");
+    assert.ok((await page.locator('[elementtiming="holding"]').innerText()).length);
+    await page.waitForFunction(()=>performance.getEntriesByName("first-contentful-paint").length &&
+      (window.firstHolding||performance.now()>=250));
+    samples.push(await page.evaluate(()=>({
+      started_ms:performance.getEntriesByName("cache-open-start")[0].startTime,
+      cached_ms:performance.getEntriesByName("cache-loaded")[0].startTime,
+      cached_dom_ms:performance.getEntriesByName("portfolio-rendered")[0].startTime,
+      first_contentful_paint_ms:performance.getEntriesByName("first-contentful-paint")[0].startTime,
+      first_holding_ms:window.firstHolding??null
+    })));
+  }
+  const summary={};
+  for(const key of Object.keys(samples[0])){
+    const values=samples.map(s=>s[key]).filter(v=>v!==null).sort((a,b)=>a-b);
+    const p=q=>values[Math.ceil(q*values.length)-1]??null;
+    summary[key]={n:values.length,p50:p(.5),p95:p(.95)};
+  }
+  console.log("Cached opens",JSON.stringify(summary));
+  await context.setOffline(false);
   await page.click("#settings");
   await page.click("#forget");
   await page.locator("#forget").waitFor({state:"hidden"});

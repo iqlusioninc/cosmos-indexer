@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {ibcBody,signRelay,reviewSigned,Pending} from "../dist/relay.js";
-import {hex,variable} from "../dist/wire.js";
+import {hex,variable,decode,encode} from "../dist/wire.js";
+import {Client} from "../dist/client.js";
 
 const signer="cosmos1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqnrql8a";
 const packet={source_port:"transfer",source_channel:"channel-141",destination_port:"transfer",
@@ -25,7 +26,7 @@ test("DIRECT signature covers exactly one reviewed message and an explicit fee",
     assert.equal(doc.accountNumber,7n);
     assert.equal(hex(doc.bodyBytes),hex(ibcBody(plan)));
     assert.deepEqual(doc.authInfoBytes,auth);
-    return new Uint8Array(64);
+    return new Uint8Array(64).fill(8);
   });
   assert.deepEqual(reviewSigned(plan,bytes),{denom:"uatom",amount:"1999",gas:500000n,sequence:123n});
   assert.throws(()=>reviewSigned(plan,join(bytes,blob(3,new Uint8Array(64)))),/repeated/);
@@ -34,11 +35,40 @@ test("DIRECT signature covers exactly one reviewed message and an explicit fee",
   assert.throws(()=>reviewSigned(altered,bytes),/differs/);
   const extra=join(blob(1,join(ibcBody(plan),str(2,"memo"))),blob(2,auth),blob(3,new Uint8Array(64)));
   assert.throws(()=>reviewSigned(plan,extra),/differs/);
+  const priced={...plan,fee:{denom:"uatom",amount:"1999",gas_limit:"500000"}};
+  assert.equal(reviewSigned(priced,bytes).gas,500000n);
+  for(const change of [{amount:"2000"},{denom:"uother"},{gas_limit:"499999"}]){
+    assert.throws(()=>reviewSigned({...priced,fee:{...priced.fee,...change}},bytes),/differs/);
+  }
+  await assert.rejects(signRelay(plan,auth,7n,async()=>new Uint8Array(64)),/signature/);
   const never=async()=>{throw new Error("should not sign")};
   await assert.rejects(signRelay(plan,join(auth,fee),7n,never),/repeated/);
   await assert.rejects(signRelay(plan,join(info,blob(2,join(coin,coin,num(2,9)))),7n,never),/repeated/);
   await assert.rejects(signRelay(plan,join(info,blob(2,coin)),7n,never),/gas/);
   await assert.rejects(signRelay(plan,join(info,blob(2,join(coin,num(2,5),str(3,signer)))),7n,never),/Unexpected/);
+});
+
+test("only broadcast sends a usable signature and the signed input stays intact",async()=>{
+  for(const len of [64,65]){
+    const signed=await signRelay(plan,auth,7n,async()=>new Uint8Array(len).fill(0x42));
+    const original=signed.slice();
+    const placeholder=join(blob(1,ibcBody(plan)),blob(2,auth),blob(3,new Uint8Array(len)));
+    const hash=new Uint8Array(await crypto.subtle.digest("SHA-256",signed));
+    const calls=[];
+    const client=new Client({api:"https://test.invalid"},{},undefined,async (url,opts)=>{
+      const tx=decode("TxRequest",opts.body);
+      calls.push([new URL(url).pathname,hex(tx.tx_bytes)]);
+      return new Response(encode("TxResult",{gas_used:250000n,tx_hash:hash}));
+    });
+    const signal=new AbortController().signal;
+    await client.submit(1,signed,true,signal);
+    assert.deepEqual(calls,[["/v1/simulate",hex(placeholder)]]);
+    assert.deepEqual(signed,original);
+    await client.submit(1,signed,false,signal);
+    assert.deepEqual(calls[1],["/v1/broadcast",hex(original)]);
+    await assert.rejects(client.submit(1,join(signed,blob(3,new Uint8Array(len))),true,signal),/repeated/);
+    assert.equal(calls.length,2);
+  }
 });
 
 test("classic receive, acknowledgement and unordered timeout have distinct encodings",()=>{

@@ -31,7 +31,9 @@ The single active aggregator consumes observations in stream order. It checks ne
 
 `BLOCKS` is a dedicated, unfiltered sequence of finalized block and control frames. The writer reserves its expected next sequence in the outbox. Publication uses expected stream and previous sequence headers. The payload carries a zero global sequence on the broker. The consumer stamps it using the broker's stream sequence. Recovery compares stored bytes if a publication may already have succeeded. A seeded stream starts at 2 because the seed checkpoint occupies sequence 1. An empty development log starts at 1.
 
-The regional adapter starts `cosmos-edge serve`. The child prints its current sequence, then each committed sequence, as decimal lines. On stdin use a four-byte big-endian byte count and a serialized frame of at most 16 MiB. A zero length introduces an eight-byte big-endian broker tip. Normal operation sends a tip every second. Stream closure, protocol errors, missing heartbeats for five seconds, a lag of at least 15 frames, or stale required chain tips invalidate readiness. A live broker heartbeat alone cannot establish freshness of a chain. Set the required chain list in production.
+The regional adapter starts `cosmos-edge serve`. The child prints its current sequence, then each committed sequence, as decimal lines. On stdin use a four-byte big-endian byte count and a serialized frame of at most 16 MiB. A zero length introduces an eight-byte big-endian broker tip. The reserved length `0xffffffff` withdraws readiness while the bridge recreates a lost consumer. The bridge also recreates a consumer after three consecutive tip checks with a backlog and no progress. It resumes at the last LMDB acknowledgement plus one. A retention gap requires checkpoint recovery.
+
+Normal operation sends a tip every second. Stream closure, protocol errors, missing heartbeats for five seconds, a lag of at least 15 frames, or stale required chain tips invalidate readiness. A live broker heartbeat alone cannot establish freshness of a chain. Set the required chain list in production.
 
 ## LMDB and immutable objects
 

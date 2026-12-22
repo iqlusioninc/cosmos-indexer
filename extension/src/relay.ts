@@ -13,6 +13,7 @@ type Packet={sequence:string;source_port:string;source_channel:string;destinatio
   destination_channel:string;data:string;timeout_height:Height;timeout_timestamp:string};
 export interface RelayPlan {
   chain_id:number; network:string;
+  fee?:{amount:string;denom:string;gas_limit:string};
   message:{
     "@type":string; packet:Packet; proof_height:Height; signer:string;
     proof_commitment?:string; proof_acked?:string; proof_unreceived?:string;
@@ -92,7 +93,7 @@ function unpack(bytes:Uint8Array,allowed:number[]){
   };
 }
 
-function reviewAuth(auth:Uint8Array){
+function reviewAuth(auth:Uint8Array,expected?:RelayPlan["fee"]){
   const info=unpack(auth,[1,2]);
   const signer=unpack(info.bytes(1),[1,2,3]);
   const mode=unpack(unpack(signer.bytes(2),[1]).bytes(1),[1]);
@@ -102,14 +103,27 @@ function reviewAuth(auth:Uint8Array){
   const amount=utf8.decode(coin.bytes(2)),denom=utf8.decode(coin.bytes(1));
   check(/^(0|[1-9]\d{0,38})$/.test(amount) && /^[a-zA-Z0-9/._:-]{1,128}$/.test(denom),"Unreadable fee");
   check(fee.num(2)>0n,"Missing gas limit");
+  if(expected!==undefined){
+    check(expected && expected.amount===amount && expected.denom===denom &&
+      integer(expected.gas_limit)===fee.num(2),"Fee or gas limit differs from reviewed plan");
+  }
   return {amount,denom,gas:fee.num(2),sequence:signer.num(3)};
+}
+
+// SDK simulation consumes signature gas but skips verification. Rebuild the
+// single-signer TxRaw so its real signature never reaches the simulation RPC.
+export function forSimulation(bytes:Uint8Array){
+  const raw=unpack(bytes,[1,2,3]);
+  const length=raw.bytes(3).length;
+  check([64,65].includes(length),"Invalid signature size");
+  return join(blob(1,raw.bytes(1)),blob(2,raw.bytes(2)),blob(3,new Uint8Array(length)));
 }
 
 export function reviewSigned(plan:RelayPlan,bytes:Uint8Array){
   const raw=unpack(bytes,[1,2,3]);
   check(hex(raw.bytes(1))===hex(ibcBody(plan)),"Signed body differs from reviewed packet");
-  check([64,65].includes(raw.bytes(3).length),"Invalid signature size");
-  return reviewAuth(raw.bytes(2));
+  check([64,65].includes(raw.bytes(3).length) && raw.bytes(3).some(n=>n!==0),"Invalid signature");
+  return reviewAuth(raw.bytes(2),plan.fee);
 }
 
 export type Signer=(signer:string,doc:{bodyBytes:Uint8Array;authInfoBytes:Uint8Array;
@@ -117,7 +131,7 @@ export type Signer=(signer:string,doc:{bodyBytes:Uint8Array;authInfoBytes:Uint8A
 export async function signRelay(plan:RelayPlan,authInfo:Uint8Array,accountNumber:bigint,sign:Signer){
   check(accountNumber>=0n && accountNumber<1n<<64n,"Invalid account number");
   authInfo=authInfo.slice();
-  reviewAuth(authInfo);
+  reviewAuth(authInfo,plan.fee);
   const body=ibcBody(plan);
   const signature=await sign(plan.message.signer,{bodyBytes:body.slice(),authInfoBytes:authInfo.slice(),
     chainId:plan.network,accountNumber});

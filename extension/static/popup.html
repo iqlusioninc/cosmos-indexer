@@ -4,7 +4,18 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Cosmos Indexer</title>
+  <link rel="preload" href="config.json" as="fetch" crossorigin>
+  <link rel="modulepreload" href="cache.js">
+  <script type="module" src="startup.js"></script>
   <link rel="stylesheet" href="popup.css">
+  <link rel="modulepreload" href="schema.js">
+  <link rel="modulepreload" href="wire.js">
+  <link rel="modulepreload" href="portfolio.js">
+  <link rel="modulepreload" href="key.js">
+  <link rel="modulepreload" href="relay.js">
+  <link rel="modulepreload" href="client.js">
+  <link rel="modulepreload" href="proof.js">
+  <link rel="modulepreload" href="session.js">
   <script type="module" src="popup.js"></script>
 </head>
 <body>
@@ -58,7 +69,7 @@
     </details>
     <section id="relay" hidden>
       <h2>Relay an IBC packet</h2>
-      <p class="note">Import a plan from the local relay tool and an offline signature. Always check the chain, packet and fee before sending.</p>
+      <p class="note">Import a local plan and signed transaction. Simulation shares the packet, proof and fee with the service. Your signature stays here until you choose Broadcast.</p>
       <form id="review">
         <label for="plan">Relay plan JSON</label>
         <textarea id="plan" required rows="2" spellcheck="false" autocomplete="off"></textarea>

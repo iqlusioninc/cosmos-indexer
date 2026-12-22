@@ -109,16 +109,7 @@ jobs:
           rustup default stable
           go install github.com/nats-io/nats-server/v2@v2.15.4
       - run: cargo build --locked
-      - name: Resolve and build the stream adapter
-        working-directory: services/jetstream
-        run: |
-          if [[ ! -f Cargo.lock ]]; then
-            cargo generate-lockfile
-            echo '::group::Generated services/jetstream/Cargo.lock'
-            cat Cargo.lock
-            echo '::endgroup::'
-          fi
-          cargo build --locked
+      - run: cargo build --locked --manifest-path services/jetstream/Cargo.toml
       - name: Exercise TLS replication and replica recovery
         run: /usr/bin/python3 tools/broker_smoke.py
 
@@ -139,15 +130,7 @@ jobs:
             (
               cd services/$module
               go mod tidy
-              if git ls-files --error-unmatch go.sum >/dev/null 2>&1; then
-                git diff --exit-code -- go.mod go.sum
-              else
-                for manifest in go.mod go.sum; do
-                  echo "::group::Generated services/$module/$manifest"
-                  cat "$manifest"
-                  echo '::endgroup::'
-                done
-              fi
+              git diff --exit-code -- go.mod go.sum
               go mod verify
               go test -mod=readonly ./...
               go build -mod=readonly ./...

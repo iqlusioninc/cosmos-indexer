@@ -33,6 +33,10 @@ Choose CPUs in your allowed set. Reserve at least 40 GiB of temporary storage. F
 
 ## TCP and browser measurements
 
+The [December 22 hosted core job](https://github.com/iqlusioninc/cosmos-indexer/actions/runs/51173200909/job/158048172223) ran the debug demo on a four-CPU Linux runner with 16,367,488 KiB of memory. It admitted 50,000 separate loopback TCP streams in 40.03 seconds. All stayed open through a further 30 seconds, with zero unexpected closes and a server peak RSS of 1,092,304 KiB. Each stream used a random synthetic key. This tests mostly idle connections. The five-million-account test ran separately.
+
+In the same job one cached Chromium navigation populated the DOM in 25 ms and recorded first contentful paint at 40 ms. This missed the 10 ms goal. The browser test now records distributions over 25 opens and uses Element Timing for the first displayed holding where supported.
+
 Run `target/release/cosmos-edge demo` with a sufficiently high file descriptor limit in an isolated environment. Build the extension first. Run the load client on loopback with its own matching descriptor limit.
 
 ```sh

@@ -1,5 +1,6 @@
 import { check,decode,encode,hex } from "./wire.ts";
 import { patch,type Portfolio } from "./portfolio.ts";
+import { forSimulation } from "./relay.ts";
 import type { Cache } from "./cache.ts";
 import type { DenomMeta,SyncRequest,SyncResponse } from "./schema.ts";
 
@@ -227,7 +228,7 @@ export class Client {
 
   async submit(chain:number,tx:Uint8Array,simulate:boolean,signal:AbortSignal){
     check(tx.length>0 && tx.length<=250000,"Invalid transaction size");
-    const request=encode("TxRequest",{chain_id:chain,tx_bytes:tx});
+    const request=encode("TxRequest",{chain_id:chain,tx_bytes:simulate?forSimulation(tx):tx});
     const response=await this.post(simulate?"/v1/simulate":"/v1/broadcast",request,signal,"relay");
     const result=decode("TxResult",await bytes(response,4096));
     if(!simulate){

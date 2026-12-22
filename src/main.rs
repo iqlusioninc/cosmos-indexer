@@ -120,12 +120,17 @@ fn commit_frame(a: &App, frame: BlockFrame) -> Result<()> {
 
     Ok(())
 }
-// Private stdin protocol: length-prefixed frames; zero length introduces a tip heartbeat.
+// Private stdin protocol: length-prefixed frames, zero for a tip heartbeat,
+// u32::MAX to withdraw readiness during consumer recovery.
 fn consume(a: &App, mut stdin: impl Read) -> Result<()> {
     loop {
         let mut len = [0; 4];
         stdin.read_exact(&mut len)?;
         let n = u32::from_be_bytes(len) as usize;
+        if n == u32::MAX as usize {
+            a.feed.lock().unwrap().tip = None;
+            continue;
+        }
         if n == 0 {
             let mut tip = [0; 8];
             stdin.read_exact(&mut tip)?;

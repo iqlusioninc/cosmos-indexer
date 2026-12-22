@@ -168,9 +168,25 @@ def test(root,stack):
     stage(2,lines[1].decode())
     stage(3,lines[2].decode())
     eventually(lambda:not list(spool.glob("*.json")))
-    stop(servers[2])
-    launch("aggregate")
-    eventually(lambda:ready(3),60)
+    def block_leader():
+        for monitor in range(18222,18225):
+            js=json.loads(call(monitor,"/jsz?accounts=true&streams=true")[1])
+            for account in js.get("account_details",[]):
+                for stream in account.get("stream_detail",[]):
+                    if stream["name"]=="BLOCKS":
+                        leader=stream.get("cluster",{}).get("leader")
+                        if leader in ("js1","js2","js3"):
+                            return leader
+        return None
+    leader=eventually(block_leader)
+    interrupted=time.monotonic()
+    stop(servers[int(leader[-1])-1])
+    writer=launch("aggregate")
+    def recovered():
+        require(writer.poll() is None and reader.poll() is None,"writer or reader exited during leader election")
+        return ready(3)
+    eventually(recovered,60)
+    print(f"BLOCKS leader {leader} removed, ready in {time.monotonic()-interrupted:.3f}s")
     require(bounds()==(2,3),"duplicate delivery changed the cursor")
     stop(reader)
     edge.rename(root/"isolated-reader")
