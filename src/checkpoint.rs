@@ -1,0 +1,269 @@
+//! Standard seekable Zstandard. Each independent frame covers at most 8 MiB
+//! of the compact LMDB. Old streaming decoders skip the final seek table.
+//! https://github.com/facebook/zstd/blob/dev/contrib/seekable_format/zstd_seekable_compression_format.md
+use anyhow::{Context, Result, ensure};
+use sha2::{Digest, Sha256};
+use std::{
+    fs::File,
+    io::{Read, Write},
+    os::unix::fs::FileExt,
+    sync::mpsc::sync_channel,
+    thread,
+};
+
+const BLOCK: usize = 8 << 20;
+const LIMIT: usize = 64 << 30;
+const SKIPPABLE: u32 = 0x184D_2A5E;
+const SEEKABLE: u32 = 0x8F92_EAB1;
+const FOOTER: usize = 9;
+const HEADER: usize = 8;
+
+fn workers(frames: usize) -> Result<usize> {
+    let n = match std::env::var("EDGE_CHECKPOINT_WORKERS") {
+        Ok(value) => value.parse::<usize>()?,
+        Err(_) => thread::available_parallelism()
+            .map_or(1, usize::from)
+            .min(4),
+    };
+    ensure!((1..=8).contains(&n), "expected 1–8 checkpoint workers");
+    Ok(n.min(frames))
+}
+
+fn emit(file: &mut File, hash: &mut Sha256, bytes: &[u8]) -> Result<()> {
+    file.write_all(bytes)?;
+    hash.update(bytes);
+    Ok(())
+}
+
+pub(super) fn pack(source: &File, target: &mut File) -> Result<String> {
+    let size = usize::try_from(source.metadata()?.len())?;
+    ensure!((8192..=LIMIT).contains(&size), "invalid LMDB size");
+    let frames = size.div_ceil(BLOCK);
+    let count = workers(frames)?;
+    let mut table = Vec::with_capacity(HEADER + frames * 8 + FOOTER);
+    table.extend(SKIPPABLE.to_le_bytes());
+    table.extend(((frames * 8 + FOOTER) as u32).to_le_bytes());
+    let mut hash = Sha256::new();
+    // A bounded channel per lane preserves order and backpressure even when
+    // one part compresses much more slowly than its neighbours.
+    thread::scope(|scope| -> Result<()> {
+        let mut lanes = Vec::new();
+        for lane in 0..count {
+            let (tx, rx) = sync_channel(1);
+            lanes.push(rx);
+            scope.spawn(move || {
+                let mut codec = match zstd::bulk::Compressor::new(3) {
+                    Ok(codec) => codec,
+                    Err(error) => {
+                        let _ = tx.send((Err(error), 0));
+                        return;
+                    }
+                };
+                let mut buffer = vec![0; BLOCK.min(size)];
+                for index in (lane..frames).step_by(count) {
+                    let offset = index * BLOCK;
+                    let len = (size - offset).min(BLOCK);
+                    let result = source
+                        .read_exact_at(&mut buffer[..len], offset as u64)
+                        .and_then(|()| codec.compress(&buffer[..len]));
+                    let failed = result.is_err();
+                    if tx.send((result, len)).is_err() || failed {
+                        break;
+                    }
+                }
+            });
+        }
+        for index in 0..frames {
+            let (bytes, raw) = lanes[index % count].recv()?;
+            let bytes = bytes?;
+            emit(target, &mut hash, &bytes)?;
+            table.extend(u32::try_from(bytes.len())?.to_le_bytes());
+            table.extend((raw as u32).to_le_bytes());
+        }
+        Ok(())
+    })?;
+    table.extend((frames as u32).to_le_bytes());
+    table.push(0); // No per-frame checksum. The signed digest covers the complete object.
+    table.extend(SEEKABLE.to_le_bytes());
+    emit(target, &mut hash, &table)?;
+    ensure!(
+        target.metadata()?.len() <= LIMIT as u64,
+        "checkpoint exceeds object limit"
+    );
+    Ok(hex::encode(hash.finalize()))
+}
+
+#[derive(Debug)]
+struct Frame {
+    offset: u64,
+    packed: usize,
+    raw: usize,
+}
+
+fn word(data: &[u8]) -> usize {
+    u32::from_le_bytes(data[..4].try_into().unwrap()) as usize
+}
+
+fn seek_table(file: &File, length: usize) -> Result<Option<Vec<Frame>>> {
+    if length < FOOTER {
+        return Ok(None);
+    }
+    let mut footer = [0; FOOTER];
+    file.read_exact_at(&mut footer, (length - FOOTER) as u64)?;
+    if word(&footer[5..]) != SEEKABLE as usize {
+        return Ok(None);
+    }
+    let n = word(&footer);
+    ensure!(
+        footer[4] == 0 && (1..=LIMIT / BLOCK).contains(&n),
+        "invalid checkpoint index"
+    );
+    let mut table = vec![0; HEADER + n * 8];
+    let start = length
+        .checked_sub(table.len() + FOOTER)
+        .context("truncated seek table")?;
+    file.read_exact_at(&mut table, start as u64)?;
+    ensure!(
+        word(&table) == SKIPPABLE as usize && word(&table[4..]) == n * 8 + FOOTER,
+        "invalid seek table header"
+    );
+    let mut frames = Vec::with_capacity(n);
+    let mut pos = 0;
+    for (i, entry) in table[HEADER..].as_chunks::<8>().0.iter().enumerate() {
+        let packed = word(entry);
+        let raw = word(&entry[4..]);
+        ensure!(
+            (1..=BLOCK).contains(&raw)
+                && (raw == BLOCK || i + 1 == n)
+                && (1..=zstd::compress_bound(raw)).contains(&packed),
+            "invalid checkpoint frame size"
+        );
+        frames.push(Frame {
+            offset: pos as u64,
+            packed,
+            raw,
+        });
+        pos += packed;
+    }
+    ensure!(pos == start, "seek table does not cover checkpoint");
+    Ok(Some(frames))
+}
+
+fn unpack_frames(source: &File, target: &File, frames: &[Frame]) -> Result<u64> {
+    let size = ((frames.len() - 1) * BLOCK + frames.last().unwrap().raw) as u64;
+    let count = workers(frames.len())?;
+    target.set_len(size)?;
+    thread::scope(|scope| -> Result<()> {
+        let mut handles = Vec::new();
+        for lane in 0..count {
+            handles.push(scope.spawn(move || -> Result<()> {
+                let mut codec = zstd::bulk::Decompressor::new()?;
+                let mut compressed = Vec::new();
+                let mut output = vec![0; BLOCK.min(size as usize)];
+                for i in (lane..frames.len()).step_by(count) {
+                    let frame = &frames[i];
+                    compressed.resize(frame.packed, 0);
+                    source.read_exact_at(&mut compressed, frame.offset)?;
+                    let raw = &mut output[..frame.raw];
+                    ensure!(
+                        codec.decompress_to_buffer(&compressed, raw)? == frame.raw,
+                        "wrong decompressed frame length"
+                    );
+                    target.write_all_at(raw, (i * BLOCK) as u64)?;
+                }
+                Ok(())
+            }));
+        }
+        for handle in handles {
+            handle
+                .join()
+                .map_err(|_| anyhow::anyhow!("checkpoint worker failed"))??;
+        }
+        Ok(())
+    })?;
+    Ok(size)
+}
+
+pub(super) fn unpack(mut source: &File, digest: &str, mut target: &File) -> Result<()> {
+    use std::io::Seek;
+    let len = usize::try_from(source.metadata()?.len())?;
+    ensure!((1..=LIMIT).contains(&len), "invalid checkpoint size");
+    // Verify before passing data to the decoder or opening an LMDB environment.
+    let mut hash = Sha256::new();
+    source.rewind()?;
+    let mut block = vec![0; 1 << 20];
+    loop {
+        let n = source.read(&mut block)?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&block[..n]);
+    }
+    ensure!(hex::encode(hash.finalize()) == digest, "digest mismatch");
+    let size = match seek_table(source, len)? {
+        Some(frames) => unpack_frames(source, target, &frames)?,
+        None => {
+            source.rewind()?;
+            let decoder = zstd::Decoder::new(source)?;
+            std::io::copy(&mut decoder.take(LIMIT as u64 + 1), &mut target)?
+        }
+    };
+    ensure!((8192..=LIMIT as u64).contains(&size), "invalid LMDB size");
+    target.sync_all()?;
+    Ok(())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempfile;
+
+    #[test]
+    fn seekable_and_streaming_compatibility() -> Result<()> {
+        let source = tempfile()?;
+        let data: Vec<u8> = (0..BLOCK * 2 + 12345).map(|n| (n % 251) as u8).collect();
+        source.write_all_at(&data, 0)?;
+        let mut file = tempfile()?;
+        let digest = pack(&source, &mut file)?;
+        let len = file.metadata()?.len() as usize;
+        let frames = seek_table(&file, len)?.unwrap();
+        assert_eq!(frames.len(), 3);
+        assert_eq!(frames[2].raw, 12345);
+        let mut bytes = vec![0; len];
+        file.read_exact_at(&mut bytes, 0)?;
+        assert_eq!(hex::encode(Sha256::digest(&bytes)), digest);
+        assert_eq!(zstd::decode_all(&bytes[..])?, data);
+        let out = tempfile()?;
+        unpack(&file, &digest, &out)?;
+        let mut read = vec![0; data.len()];
+        out.read_exact_at(&mut read, 0)?;
+        assert_eq!(read, data);
+
+        // A stale digest, mismatched entry or excessive count must not
+        // allocate, decompress or install an advertised database.
+        let invalid = tempfile()?;
+        file.write_all_at(&[1], (len - 5) as u64)?;
+        assert!(unpack(&file, &digest, &invalid).is_err());
+        assert_eq!(invalid.metadata()?.len(), 0);
+        assert!(seek_table(&file, len).is_err());
+        file.write_all_at(&[0], (len - 5) as u64)?;
+        file.write_all_at(&0u32.to_le_bytes(), (len - FOOTER - 8) as u64)?;
+        assert!(seek_table(&file, len).is_err());
+        file.write_all_at(&u32::MAX.to_le_bytes(), (len - FOOTER) as u64)?;
+        assert!(seek_table(&file, len).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn old_checkpoint_without_seek_table() -> Result<()> {
+        let raw = vec![1; 65536];
+        let packed = zstd::encode_all(raw.as_slice(), 3)?;
+        let source = tempfile()?;
+        source.write_all_at(&packed, 0)?;
+        let out = tempfile()?;
+        unpack(&source, &hex::encode(Sha256::digest(packed)), &out)?;
+        let mut data = vec![0; raw.len()];
+        out.read_exact_at(&mut data, 0)?;
+        assert_eq!(data, raw);
+        Ok(())
+    }
+}

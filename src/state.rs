@@ -304,12 +304,14 @@ fn write_account(
 ) -> Result<()> {
     let prefix = [c.addr_key.as_slice(), chain].concat();
     let mut unique = BTreeSet::new();
+    let mut deleted = false;
     for b in c.balances {
         ensure!(
             b.denom_id > 0 && amount(&b.amount).is_ok() && unique.insert(b.denom_id),
             "invalid or duplicate balance"
         );
         let key = [prefix.as_slice(), &b.denom_id.to_be_bytes()].concat();
+        deleted |= b.amount == [0; 16];
         tx.put(Table::Balance, &key, &tagged(b.amount, seq))?;
     }
     for s in c.subaccounts {
@@ -319,6 +321,7 @@ fn write_account(
             "invalid margin amounts"
         );
         let key = [prefix.as_slice(), &s.denom_id.to_be_bytes(), &s.nonce].concat();
+        deleted |= s.total == [0; 16];
         tx.put(Table::Subaccount, &key, &tagged(s.encode_to_vec(), seq))?;
     }
     for s in c.staking {
@@ -337,7 +340,11 @@ fn write_account(
             &s.position_id,
         ]
         .concat();
+        deleted |= s.shares.is_empty();
         tx.put(Table::Staking, &key, &tagged(s.encode_to_vec(), seq))?;
+    }
+    if deleted {
+        trim_deletions(tx, &c.addr_key)?;
     }
     archive::append(
         tx,
@@ -347,6 +354,44 @@ fn write_account(
         height,
         c.transactions,
     )
+}
+
+fn floor_key(owner: &[u8]) -> Vec<u8> {
+    [b"floor/".as_slice(), owner].concat()
+}
+
+// A dormant client must never miss a deletion. Reclaim old markers for
+// high-churn accounts and force a full sync for cursors predating that cut.
+fn trim_deletions(tx: &mut Tx<'_>, owner: &[u8]) -> Result<()> {
+    const MAX: usize = 64;
+    let mut deleted = Vec::new();
+    for table in [Table::Balance, Table::Subaccount, Table::Staking] {
+        tx.scan(table, owner, |k, v| {
+            let seq = seq_of(v)?;
+            let raw = &v[..v.len() - 8];
+            let removed = match table {
+                Table::Balance => raw == [0; 16],
+                Table::Subaccount => Subaccount::decode(raw)?.total == [0; 16],
+                Table::Staking => Stake::decode(raw)?.shares.is_empty(),
+                _ => unreachable!(),
+            };
+            if removed {
+                deleted.push((seq, table, k.to_vec()));
+            }
+            Ok(true)
+        })?;
+    }
+    if deleted.len() <= MAX {
+        return Ok(());
+    }
+    deleted.sort_by_key(|x| x.0);
+    let cut = deleted.len() - MAX / 2;
+    let key = floor_key(owner);
+    let floor = tx.number(&key)?.max(deleted[cut - 1].0);
+    for (_, table, k) in &deleted[..cut] {
+        tx.delete(*table, k)?;
+    }
+    tx.put(Table::Sys, &key, &floor.to_be_bytes())
 }
 
 pub fn tips(tx: &Tx<'_>) -> Result<Vec<ChainTip>> {
@@ -459,6 +504,13 @@ fn sync_at(tx: &Tx<'_>, q: &SyncRequest) -> Result<SyncResponse> {
         if let Some(meta) = tx.get(Table::Meta, key)?
             && seq_of(&meta)? > since
         {
+            // Snapshot status applies to every key, including unchanged
+            // sibling accounts. Reuse this read transaction for all of them.
+            if since != 0 && tx.number(&floor_key(key))? > since {
+                let mut full = q.clone();
+                full.known_global_seq = 0;
+                return sync_at(tx, &full);
+            }
             updated = true;
             owners.push(key);
         }

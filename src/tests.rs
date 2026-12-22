@@ -123,14 +123,27 @@ fn checkpoint() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let db = Db::open(&dir.path().join("src"))?;
     state::apply(&db, frame(1))?;
+    // A partial private store has no dictionary marker. Redaction must
+    // remove both that table and the old bytes in its unused pages.
+    let secret = b"synthetic-private-record";
+    {
+        let mut tx = db.begin(true)?;
+        tx.put(db::Table::Origin, b"arbitrary", secret)?;
+        tx.put(db::Table::Sys, b"raw_seq", &9u64.to_be_bytes())?;
+        tx.commit()?;
+    }
     let file = dir.path().join("snapshot");
     snapshot(&db, &file)?;
+    let raw = zstd::decode_all(std::fs::File::open(&file)?)?;
+    assert!(!raw.windows(secret.len()).any(|window| window == secret));
+    assert!(has_private_data(&db.begin(false)?)?);
     let dest = dir.path().join("restore");
     let digest = hex::encode(Sha256::digest(std::fs::read(&file)?));
     assert!(restore(&dest, &file, "bad", 1).is_err());
     assert!(restore(&dest, &file, &digest, 2).is_err());
     restore(&dest, &file, &digest, 1)?;
     let restored = Db::open(&dest)?;
+    assert!(!has_private_data(&restored.begin(false)?)?);
     state::apply(&restored, frame(2))?;
     assert_eq!(state::sync(&restored, &request())?.global_seq, 2);
     Ok(())
@@ -328,6 +341,15 @@ fn lookup_benchmark() -> Result<()> {
         let started = Instant::now();
         restore(&tmp.path().join("cold"), &file, &digest, seq)?;
         println!("restore from local compressed file {:?}", started.elapsed());
+        if std::env::var("BENCH_KEEP").as_deref() == Ok("1") {
+            // Retain the synthetic checkpoint for repeated recovery runs
+            // without paying for a second five-million-account import.
+            std::fs::remove_dir_all(tmp.path().join("cold"))?;
+            println!(
+                "saved {seq} {digest} {}",
+                tmp.keep().join("copy.zst").display()
+            );
+        }
     }
     samples.sort();
     println!(

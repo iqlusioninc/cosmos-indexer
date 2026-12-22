@@ -35,18 +35,18 @@ Choose CPUs in your allowed set. Reserve at least 40 GiB of temporary storage. F
 
 On the same host and CPU affinity, `BENCH_PROFILE=wallet` at 5 million accounts generated 125 million varying balances, sorted hashed address keys and 0–49 unsealed transaction summaries per wallet. The 122,499,136 summaries have pseudorandom 32-byte transaction hashes. This is a synthetic high-occupancy workload. It does not estimate how many actual users transact on every chain.
 
-| Metric | Balances with recent history |
-| --- | ---: |
-| Build time | 373.10 s |
-| LMDB file | 22,672,433,152 B |
-| Full read p50 / p99 | 17.888 / 31.378 µs |
-| Unchanged read p50 / p99 | 1.031 / 1.297 µs |
-| Full encoded response p50 / p99 | 2,652 / 4,165 B |
-| Compact and compress | 138.54 s |
-| Checkpoint size | 8,599,403,377 B |
-| Verify and restore local file | 32.34 s |
+| Metric | Varied balances | Same balances with recent history |
+| --- | ---: | ---: |
+| Build time | 392.51 s | 373.10 s |
+| LMDB file | 10,425,212,928 B | 22,672,433,152 B |
+| Full read p50 / p99 | 8.476 / 18.091 µs | 17.888 / 31.378 µs |
+| Unchanged read p50 / p99 | 0.935 / 1.154 µs | 1.031 / 1.297 µs |
+| Full encoded response p50 / p99 | 1,106 / 1,106 B | 2,652 / 4,165 B |
+| Compact and compress | 55.29 s | 138.54 s |
+| Checkpoint size | 2,482,241,171 B | 8,599,403,377 B |
+| Verify and restore local file | 15.40 s | 32.34 s |
 
-Add `BENCH_PROFILE=wallet` to the command above and reserve at least 80 GiB on disk. The check starts with a replica database and omits any extra pass to redact an origin. The lookup target held on this host with warm pages. The file exceeds a 16 GiB machine's RAM. This recovery missed both the 15 s and 30 s targets even before remote transfer. See the [dense budget](costs.md#check-upload-and-recovery-capacity).
+Add `BENCH_PROFILE=varied` or `BENCH_PROFILE=wallet` to the command above and reserve at least 80 GiB on disk. Set `BENCH_KEEP=1` to retain the synthetic checkpoint for repeated restores. These timings used the original streaming compressor. The test starts with a replica database and omits any extra pass to redact an origin. Shared-host load varies between runs. The lookup target held with warm pages. With history the file exceeds a 16 GiB machine's RAM and recovery missed both the 15 s and 30 s targets even before remote transfer. See the [dense budget](costs.md#check-upload-and-recovery-capacity).
 
 ## TCP and browser measurements
 
@@ -76,6 +76,8 @@ node extension/tests/compare.mjs target/compare.local.json > target/results.json
 Runs alternate browser order and include a newly started browser with a persisted account and a warm popup reopen. They do not measure onboarding or clearing a wallet. The runner records versions, region, first populated DOM time and FCP separately. A timeout invalidates the batch. Use at least 100 paired rounds per region for exploratory p99 and more for tail decisions. Repeat in the US, EU and APAC, documenting hardware, network, cache state, authentication and wallet versions. No reference-wallet speedup has been measured here.
 
 ## Network probes and fault injection
+
+The [two-reader run](https://github.com/iqlusioninc/cosmos-indexer/actions/runs/51184717335/job/158088080485) saw a newer backup balance 6,686 ms after the primary heartbeat stopped. The next update arrived via the backup stream. Separately, all 50,000 TCP streams remained connected for a 30 s hold following a 61.70 s ramp, with a server peak RSS of 1,083,428 KiB. Median first holding paint on 25 offline Chromium reloads was 36 ms and p95 was 44 ms.
 
 * With the debug binaries and extension built, run `node extension/tests/regions.mjs` from the repository root. It removes a reader's private heartbeats while keeping its HTTP socket up. It checks refusal of stale reads, measures when the SDK displays a newer backup balance and requires a further update through the backup SSE stream. This is a local client test. Repeat it with real geographic routing, TLS, a stalled connection and an ingress outage.
 * Use a curl build with HTTP/3 and Zstandard support. Run `PROBE_REGION=fra PROBE_ORIGIN=https://edge.example.org PROBE_TOKEN_FILE=/run/secrets/probe node tools/probe.mjs` from each controlled probe location. Provide a **synthetic** `PROBE_KEY` and set `PROBE_SEQ` and `PROBE_DICT` for a warm-cursor trial. Omit the bearer and use `PROBE_ORIGIN=https://assets.example.org PROBE_HISTORY=$DIGEST` for a sealed page. The probe requires genuine HTTP/3, verifies responses and separates the first request.

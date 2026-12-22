@@ -219,3 +219,80 @@ fn browser_vectors() -> Result<()> {
     }
     Ok(())
 }
+#[test]
+fn pruned_deletions_reset_every_requested_key_only_when_needed() -> Result<()> {
+    use cosmos_edge::db::Table;
+    let root = tempfile::tempdir()?;
+    let db = Db::open(root.path())?;
+    let other = vec![4; 16];
+    let balance = |denom_id, amount: u128| Balance {
+        denom_id,
+        amount: amount.to_be_bytes().to_vec(),
+    };
+    let mut one = frame(1);
+    one.changes.push(ChainDelta {
+        balances: vec![balance(1, 12), balance(90, 75)],
+        ..delta()
+    });
+    one.changes.push(ChainDelta {
+        addr_key: other.clone(),
+        balances: vec![balance(1, 9)],
+        ..delta()
+    });
+    state::apply(&db, one)?;
+    let mut two = frame(2);
+    two.changes.push(ChainDelta {
+        balances: (1..=33).map(|id| balance(id, 0)).collect(),
+        ..delta()
+    });
+    state::apply(&db, two)?;
+    assert_eq!(state::sync(&db, &request(1))?.chains[0].balances.len(), 33);
+    let mut three = frame(3);
+    three.changes.push(ChainDelta {
+        staking: (0..16)
+            .map(|i| Stake {
+                shares: String::new(),
+                position_id: vec![i],
+                ..stake()
+            })
+            .collect(),
+        subaccounts: (0..16)
+            .map(|i| Subaccount {
+                denom_id: 1,
+                nonce: vec![i; 12],
+                total: vec![0; 16],
+                available: vec![0; 16],
+                ..Default::default()
+            })
+            .collect(),
+        ..delta()
+    });
+    state::apply(&db, three)?;
+    drop(db);
+    let db = Db::open(root.path())?;
+    let mut count = 0;
+    for table in [Table::Balance, Table::Staking, Table::Subaccount] {
+        db.begin(false)?.scan(table, &[2; 16], |_, _| {
+            count += 1;
+            Ok(true)
+        })?;
+    }
+    assert_eq!(count, 33); // 32 markers and one live asset
+    let mut q = request(1);
+    q.addr_keys.push(other.clone());
+    let full = state::sync(&db, &q)?;
+    assert_eq!(full.status, 2);
+    assert_eq!(full.chains.len(), 2);
+    assert_eq!(full.chains[0].balances, vec![balance(90, 75)]);
+    assert_eq!(full.chains[1].balances, vec![balance(1, 9)]);
+    q.known_global_seq = 2;
+    let changes = state::sync(&db, &q)?;
+    assert_eq!(changes.status, 1);
+    assert_eq!(changes.chains.len(), 1);
+    assert_eq!(changes.chains[0].staking.len(), 16);
+    assert_eq!(changes.chains[0].subaccounts.len(), 16);
+    q.addr_keys = vec![other];
+    q.known_global_seq = 1;
+    assert_eq!(state::sync(&db, &q)?.status, 0);
+    Ok(())
+}

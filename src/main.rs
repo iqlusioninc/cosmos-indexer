@@ -24,6 +24,7 @@ use tokio::sync::watch;
 use wire::*;
 
 mod access;
+mod checkpoint;
 mod cli;
 mod demo;
 mod live;
@@ -169,17 +170,21 @@ fn wait_published(db: &Db, seq: u64, budget: Duration) -> Result<()> {
     }
 }
 
+fn has_private_data(tx: &db::Tx<'_>) -> Result<bool> {
+    let mut present = tx.get(db::Table::Sys, b"raw_seq")?.is_some();
+    tx.scan(db::Table::Origin, &[], |_, _| {
+        present = true;
+        Ok(false)
+    })?;
+    Ok(present)
+}
+
 fn checkpoint_file(db: &Db, path: &Path) -> Result<(u64, String)> {
-    use sha2::{Digest, Sha256};
     let dir = tempfile::tempdir()?;
     db.copy(dir.path())?;
     let copy = Db::open(dir.path())?;
     let compact;
-    let source = if copy
-        .begin(false)?
-        .get(db::Table::Origin, b"dictionary")?
-        .is_some()
-    {
+    let source = if has_private_data(&copy.begin(false)?)? {
         // The origin DB contains private correlation, raw KV, and outbox data.
         // Drop it in a copy and then compact again to remove its freed pages.
         let mut tx = copy.begin(true)?;
@@ -196,12 +201,13 @@ fn checkpoint_file(db: &Db, path: &Path) -> Result<(u64, String)> {
     };
     let seq = copy.begin(false)?.number(b"seq")?;
     let mut file = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
-    zstd::stream::copy_encode(std::fs::File::open(source.join("data.mdb"))?, &mut file, 3)?;
-    let mut hash = Sha256::new();
-    std::io::copy(&mut std::fs::File::open(file.path())?, &mut hash)?;
+    let digest = checkpoint::pack(
+        &std::fs::File::open(source.join("data.mdb"))?,
+        file.as_file_mut(),
+    )?;
     file.as_file().sync_all()?;
     file.persist_noclobber(path)?;
-    Ok((seq, hex::encode(hash.finalize())))
+    Ok((seq, digest))
 }
 fn snapshot(db: &Db, path: &Path) -> Result<()> {
     let (seq, digest) = checkpoint_file(db, path)?;
@@ -209,22 +215,18 @@ fn snapshot(db: &Db, path: &Path) -> Result<()> {
     Ok(())
 }
 fn restore(target: &Path, path: &Path, digest: &str, seq: u64) -> Result<()> {
-    use sha2::{Digest, Sha256};
     ensure!(!target.exists() && path.is_file());
     let dir = tempfile::tempdir_in(target.parent().unwrap())?;
-    let mut hash = Sha256::new();
-    let mut src = std::fs::File::open(path)?;
-    std::io::copy(&mut src, &mut hash)?;
-    ensure!(hex::encode(hash.finalize()) == digest, "digest mismatch");
-    std::io::Seek::rewind(&mut src)?;
-    let mut file = std::fs::File::create(dir.path().join("data.mdb"))?;
-    let decoder = zstd::Decoder::new(src)?;
-    let size = std::io::copy(&mut decoder.take((64 << 30) + 1), &mut file)?;
-    ensure!((8192..=64 << 30).contains(&size), "invalid LMDB size");
-    file.sync_all()?;
+    let file = std::fs::File::create_new(dir.path().join("data.mdb"))?;
+    checkpoint::unpack(&std::fs::File::open(path)?, digest, &file)?;
     {
         let db = Db::open(dir.path())?;
-        ensure!(db.begin(false)?.number(b"seq")? == seq);
+        let tx = db.begin(false)?;
+        ensure!(tx.number(b"seq")? == seq);
+        ensure!(
+            !has_private_data(&tx)?,
+            "private origin checkpoint cannot be used as a reader"
+        );
     }
     std::fs::rename(dir.path(), target)?;
     Ok(())
