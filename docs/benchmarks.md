@@ -35,7 +35,7 @@ Choose CPUs in your allowed set. Reserve at least 40 GiB of temporary storage. F
 
 The [December 22 hosted core job](https://github.com/iqlusioninc/cosmos-indexer/actions/runs/51173200909/job/158048172223) ran the debug demo on a four-CPU Linux runner with 16,367,488 KiB of memory. It admitted 50,000 separate loopback TCP streams in 40.03 seconds. All stayed open through a further 30 seconds, with zero unexpected closes and a server peak RSS of 1,092,304 KiB. Each stream used a random synthetic key. This tests mostly idle connections. The five-million-account test ran separately.
 
-In the same job one cached Chromium navigation populated the DOM in 25 ms and recorded first contentful paint at 40 ms. This missed the 10 ms goal. The browser test now records distributions over 25 opens and uses Element Timing for the first displayed holding where supported.
+In the same job one cached Chromium navigation populated the DOM in 25 ms and recorded first contentful paint at 40 ms. This missed the 10 ms goal. A [second run](https://github.com/iqlusioninc/cosmos-indexer/actions/runs/51174762702/job/158053577631) recorded 25 cached opens, with median DOM time of 20.4 ms and median FCP of 20 ms. At p95 these were 23 and 36 ms respectively. Chromium did not report an Element Timing entry for the holding. FCP can reflect page chrome. Neither metric proves that a populated holding was painted at that time.
 
 Run `target/release/cosmos-edge demo` with a sufficiently high file descriptor limit in an isolated environment. Build the extension first. Run the load client on loopback with its own matching descriptor limit.
 
@@ -59,7 +59,7 @@ Runs alternate browser order and include a newly started browser with a persiste
 ## Network probes and fault injection
 
 * Use a curl build with HTTP/3 and Zstandard support. Run `PROBE_REGION=fra PROBE_ORIGIN=https://edge.example.org PROBE_TOKEN_FILE=/run/secrets/probe node tools/probe.mjs` from each controlled probe location. Provide a **synthetic** `PROBE_KEY` and set `PROBE_SEQ` and `PROBE_DICT` for a warm-cursor trial. Omit the bearer and use `PROBE_ORIGIN=https://assets.example.org PROBE_HISTORY=$DIGEST` for a sealed page. The probe requires genuine HTTP/3, verifies responses and separates the first request.
-* Run `python3 tools/broker_smoke.py` with the two debug builds, Jinja2, OpenSSL and `nats-server` on PATH. This uses a disposable three-member TLS cluster, simulates a stalled feed, stops the writer and a broker, then recovers a replica from an earlier signed checkpoint. It does not alter production state.
+* Run `python3 tools/broker_smoke.py` with the two debug builds, Jinja2, OpenSSL and `nats-server` on PATH. This uses a disposable three-member TLS cluster, simulates a stalled feed, stops the writer and the frame stream leader, then recovers a replica from an earlier signed checkpoint. [One hosted run](https://github.com/iqlusioninc/cosmos-indexer/actions/runs/51174762702/job/158053576909) returned to readiness at the next sequence in 115 ms after leader removal. This measures a local election. A public load balancer has separate detection and drain delays.
 * Run `python3 tools/soak.py --chains 1,2,3` on a replica under controlled synthetic load. Specify **every** enabled chain for launch. The default duration is seven days. It checks availability, height progression, lag, heartbeat and agreement between counter deltas and sequence changes. Retain the daily audit results too. An interrupted or stale sample fails the run.
 
 ## Release criteria

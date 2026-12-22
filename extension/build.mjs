@@ -1,5 +1,5 @@
 import { cpSync, mkdirSync, readdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
-import { stripTypeScriptTypes } from "node:module";
+import { buildSync, transformSync } from "esbuild";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { resolve } from "node:path";
@@ -40,10 +40,21 @@ if(proofs){
     {cwd:"../services/proofs",env:{...process.env,GOOS:"js",GOARCH:"wasm"},stdio:"inherit"});
   cpSync(resolve(goRoot,"lib/wasm/wasm_exec.js"),"dist/wasm_exec.js");
 }
-writeFileSync("dist/config.json",JSON.stringify({api,cdn,auth,chains,proofs}));
+const config=JSON.stringify({api,cdn,auth,chains,proofs});
+writeFileSync("dist/config.json",config);
+// Keep the SDK modules individually importable by tools and integration tests.
 for (const file of readdirSync("src").filter(f=>f.endsWith(".ts") && !f.endsWith(".d.ts"))) {
-  const source = stripTypeScriptTypes(readFileSync("src/"+file,"utf8"));
+  if(file==="popup.ts" || file==="startup.ts")continue;
+  const source = transformSync(readFileSync("src/"+file,"utf8"),{loader:"ts",target:"chrome123"}).code;
   writeFileSync("dist/"+file.replace(/\.ts$/,".js"),source.replace(/(from "\.\/[-\w]+)\.ts"/g,'$1.js"'));
+}
+for (const entry of ["startup","popup"]){
+  buildSync({
+    entryPoints:["src/"+entry+".ts"],outfile:"dist/"+entry+".js",
+    bundle:true,platform:"browser",format:entry==="startup"?"iife":"esm",
+    target:"chrome123",minifySyntax:true,minifyWhitespace:true,
+    define:{__COSMOS_CONFIG:config},
+  });
 }
 execFileSync("zig",["build-exe","key.zig","-target","wasm32-freestanding","-O","ReleaseSmall",
   "-fno-entry","-rdynamic","-femit-bin=dist/key.wasm","--global-cache-dir",resolve("../target/zig")],{stdio:"inherit"});

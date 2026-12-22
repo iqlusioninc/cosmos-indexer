@@ -1,15 +1,18 @@
-// This small module is loaded before the rest of the popup's dependency graph.
-// Keep the wallet in a single IndexedDB transaction and out of localStorage.
-import {openCache} from "./cache.ts";
-import type {Config} from "./client.ts";
+// A classic script at the head of the popup starts the IndexedDB read before
+// any UI code is parsed. This promise lives only as long as the popup.
+import {openCache, type Cache} from "./cache.ts";
+import type {Portfolio} from "./portfolio.ts";
 
+declare global {
+  interface Window {
+    walletStartup: Promise<{cache:Cache;saved?:Portfolio}>;
+  }
+}
 performance.mark("cache-open-start");
-export const startup=Promise.all([
-  fetch("config.json").then(r=>r.json() as Promise<Config>),
-  openCache().then(async cache=>({cache,saved:await cache.load()}))
-]).then(result=>{
+window.walletStartup=openCache().then(async cache=>{
+  const saved=await cache.load();
   performance.mark("cache-loaded");
-  return result;
+  return {cache,saved};
 });
-// A slow module load must not cause an unhandled rejection before main() awaits us.
-void startup.catch(()=>{});
+// The UI reports errors once the popup script has loaded.
+void window.walletStartup.catch(()=>{});

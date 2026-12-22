@@ -88,6 +88,36 @@ fn readiness() {
     assert!(!f.ready());
 }
 #[test]
+fn checkpoint_waits_for_outbox_confirmation() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = Db::open(dir.path())?;
+    state::apply(&db, frame(1))?;
+    let set_pending = || -> Result<()> {
+        let mut tx = db.begin(true)?;
+        tx.put(db::Table::Origin, b"outbox", b"pending")?;
+        tx.commit()
+    };
+    set_pending()?;
+    assert!(wait_published(&db, 1, Duration::ZERO).is_err());
+    std::thread::scope(|scope| -> Result<()> {
+        let handle = scope.spawn(|| -> Result<()> {
+            std::thread::sleep(Duration::from_millis(10));
+            let mut tx = db.begin(true)?;
+            tx.delete(db::Table::Origin, b"outbox")?;
+            tx.commit()
+        });
+        wait_published(&db, 1, Duration::from_secs(2))?;
+        handle.join().unwrap()
+    })?;
+    state::apply(&db, frame(2))?;
+    set_pending()?;
+    wait_published(&db, 1, Duration::ZERO)?;
+    assert!(wait_published(&db, 2, Duration::ZERO).is_err());
+    assert!(wait_published(&db, 3, Duration::ZERO).is_err());
+    Ok(())
+}
+
+#[test]
 fn checkpoint() -> Result<()> {
     use sha2::{Digest, Sha256};
     let dir = tempfile::tempdir()?;

@@ -140,7 +140,8 @@ def test(root,stack):
         if call(port)[0]!=200:
             return False
         return json.loads(run(EDGE,edge,"inspect"))["seq"]==seq
-    lines=Path("examples/blocks.jsonl").read_bytes().splitlines()
+    lines=Path(os.getenv("ADR038_TEST_OUTPUT","examples/blocks.jsonl")).read_bytes().splitlines()
+    require(len(lines)==3,"expected a seed plus two source blocks")
     data=lines[0]+b"\n"
     seal=canonical(dict(complete_chain=1,chunks=1,sha256=hashlib.sha256(data).hexdigest()))
     subprocess.run([ORIGIN,"seed",config,db,archive],input=data+seal,check=True)

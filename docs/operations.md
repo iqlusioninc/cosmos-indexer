@@ -7,6 +7,7 @@ The local demo is the shortest test. These instructions cover a new isolated dep
 Use Linux x86-64 with LMDB 0.9, a current stable Rust toolchain, Go, Python 3.11+, OpenSSL 3, `protoc`, Node 26 and Zig 0.15.2. Python packages for R2 and large exports are listed in [requirements.txt](../tools/requirements.txt). Install in an isolated environment, or provide compatible system packages. The service examples use `/usr/bin/python3`. Confirm its boto3 supports conditional PUTs and the checksum options before rollout.
 
 ```sh
+(cd extension && npm ci --ignore-scripts)
 bash tools/check.sh
 cargo build --locked --release
 cargo build --locked --release --manifest-path services/jetstream/Cargo.toml
@@ -122,9 +123,26 @@ EDGE_DB="$NEW_REPLICA" python3 tools/storage.py restore --key "$PRIVATE/checkpoi
 
 Only allowlisted file patterns under `history`, `denoms` and `proofs` are published by the archive process. It removes sealed history from the local spool after a successful write and keeps content receipts for dictionaries and proofs. The origin's `ARCHIVE_DESTINATION` must exactly equal the endpoint without a trailing slash, followed by a slash and the public bucket name. For a directory use its absolute `file:///` URI. This gate waits for the correct dictionary receipt before publishing a frame. An archive outage can stall a new dictionary version. Alert on the outbox before the retained input window expires. Disable negative caching for newly sealed history because upload is asynchronous.
 
-The private publisher snapshots a compact copy and reads its own sequence. An unconfirmed outbox prevents publication. Origin-only data is dropped in the copy, which is compacted again. The publisher uploads the digest-named compressed file, then updates `v2/latest.json` with an Ed25519 signature over the stream identity, schema, sequence, time, size and SHA-256 digest. A high-throughput writer may have a pending frame at copy time. Check publisher status and retry before the maximum accepted age of three hours.
+The private publisher snapshots a compact copy and reads its own sequence. It waits up to five seconds for a pending frame in the copy to be confirmed in the live writer. An unconfirmed outbox prevents publication. Origin-only data is dropped in the copy, which is compacted again. The publisher uploads the digest-named compressed file, then updates `v2/latest.json` with an Ed25519 signature over the stream identity, schema, sequence, time, size and SHA-256 digest. Check publisher status and retry before the maximum accepted age of three hours.
 
 The example Terraform inputs set `checkpoint_retention_days = 2` to bound private storage costs. [The rule](../deploy/cloudflare/retention.tf) owns the complete lifecycle policy of that dedicated private bucket. Review existing rules before enabling it. It expires only objects under `v2/checkpoints/` and aborts incomplete uploads in that prefix after one day. The public archive and latest pointer are outside the prefix. A stopped publisher eventually leaves a dangling pointer, so alert well before the three-hour recovery limit and test a new restore regularly. Omitting the variable leaves a new bucket unmanaged. [Budget assumptions](costs.md) explain the retention tradeoff.
+
+### Private writer backup
+
+Keep a separate encrypted, private backup location with enough space for a compact copy and a restored writer. Use a different Ed25519 key pair from the edge snapshot publisher. Keep its public key and the expected epoch outside the backup. The helper signs a file inventory and does **not** encrypt the files. Never publish them to the edge, a public bucket or a support issue.
+
+```sh
+umask 077
+python3 tools/writer_backup.py --epoch "$EDGE_STREAM" save \
+  --db "$ORIGIN_DB" --archive "$EDGE_ARCHIVE" --registry "$INDEXER_REGISTRY" \
+  --audit "$AUDIT_ACTIVE_DIR" --key "$PRIVATE/writer.key" --target "$BACKUP"
+python3 tools/writer_backup.py --epoch "$EDGE_STREAM" recover \
+  --backup "$BACKUP" --key "$PRIVATE/writer.pem" --target "$RESTORED"
+```
+
+Both targets must be new directories with existing parents. Omit `--audit` when sampling is disabled. Save uses a consistent compact LMDB copy, including the raw cursor, aliases and any pending outbox. It copies immutable dictionaries, queued history, proof objects and optional audit samples. Already uploaded pages stay in the public archive. The backup excludes credentials, archive receipts, broker data and source spools. Back up those dependencies separately. Audit samples can be newer than the database copy.
+
+Recover verifies the signature, epoch and file digests before installing the tree. Fence the former writer. Confirm the retained observation window covers `raw_seq + 1`, and that the frame log still contains every sequence that must be reconciled, including a pending publication. Check the signed creation time and expected cursors independently. A signature alone cannot detect an old valid backup. Point the new writer at `origin`, `archive`, `registry.json` and `active` below the restored directory. Start the archive publisher first to rebuild receipts. Compare replay with retained broker frames and check chain parity before readmission. If the window is exhausted, seed a new epoch.
 
 ### Readers, backups and rollback
 

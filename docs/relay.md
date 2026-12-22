@@ -11,7 +11,6 @@ mkdir -p target/relay
 export PATH="$PWD/target/relay:$PATH"
 (
   cd services/proofs
-  go mod tidy
   go mod verify
   go test ./...
   for cmd in verify header update

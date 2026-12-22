@@ -96,7 +96,7 @@
         dest: "{{ bin_dir }}/{{ item }}"
         owner: root
         mode: "0644"
-      loop: [replica.py, storage.py]
+      loop: [replica.py, storage.py, writer_backup.py]
       register: installed_scripts
     - name: Install host-specific credentials and reviewed network registry
       ansible.builtin.copy:

@@ -51,6 +51,8 @@ jobs:
           rustup update stable --no-self-update
           rustup default stable
           rustup component add clippy rustfmt
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: extension
       - run: bash tools/check.sh
       - run: python3 tools/smoke.py
         id: smoke
@@ -77,8 +79,7 @@ jobs:
         if: ${{ !cancelled() && steps.smoke.outcome == 'success' }}
         working-directory: extension
         run: |
-          npm install --ignore-scripts --no-save --no-package-lock typescript@5.9.3 playwright@1.66.1
-          ./node_modules/.bin/tsc
+          npx --yes --package typescript@5.9.3 tsc
           ./node_modules/.bin/playwright install chromium --with-deps
           node tests/browser.mjs
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
@@ -110,8 +111,11 @@ jobs:
           go install github.com/nats-io/nats-server/v2@v2.15.4
       - run: cargo build --locked
       - run: cargo build --locked --manifest-path services/jetstream/Cargo.toml
-      - name: Exercise TLS replication and replica recovery
-        run: /usr/bin/python3 tools/broker_smoke.py
+      - name: Drive TLS replication and replica recovery with SDK plugin output
+        run: |
+          export ADR038_TEST_OUTPUT="$RUNNER_TEMP/finalized.jsonl"
+          (cd services/adr038 && go test -mod=readonly -count=1 -run '^TestPluginRoundTrip$' .)
+          /usr/bin/python3 tools/broker_smoke.py
 
   go:
     runs-on: ubuntu-24.04

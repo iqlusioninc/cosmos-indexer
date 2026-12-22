@@ -1,5 +1,4 @@
 import {verifyBalance} from "./proof.ts";
-import {startup} from "./startup.ts";
 import {Client,type Config} from "./client.ts";
 import {hasher,rawAddress} from "./key.ts";
 import {check,hex,unsigned} from "./wire.ts";
@@ -15,7 +14,8 @@ const pending=new Pending();
 let page="assets";
 let wallet:Portfolio|undefined;
 let active=new AbortController();
-let config:Config;
+declare const __COSMOS_CONFIG:Config;
+const config=__COSMOS_CONFIG;
 let client:Client;
 let editing=false;
 let reviewed:{chain:number;tx:Uint8Array;effects:Map<string,bigint>}|undefined;
@@ -34,11 +34,12 @@ function line(tag:string,value:string){
   el.textContent=value;
   return el;
 }
-function row(name:string,detail:string,value:string,note="",container:HTMLElement=list){
+function row(name:string,detail:string,value:string,note="",container:HTMLElement=list,first=false){
   const card=document.createElement("div");
   card.className="row";
   for(const [label,sub] of [[name,detail],[value,note]]){
     const cell=document.createElement("div");
+    if(first && card.childElementCount===1)cell.setAttribute("elementtiming","holding");
     cell.append(line("b",label),line("small",sub));
     card.append(cell);
   }
@@ -65,11 +66,8 @@ function assets(p:Portfolio){
     const amount=unsigned(value.amount);
     const estimate=pending.estimate(id,amount);
     row(label(p,value.denom_id),network(chain),formatUnits(estimate,meta?.decimals??0),
-        estimate!==amount?"Pending":badge(p,value.denom_id));
-    if(first){
-      list.lastElementChild?.querySelector("div:last-child b")?.setAttribute("elementtiming","holding");
-      first=false;
-    }
+        estimate!==amount?"Pending":badge(p,value.denom_id),list,first);
+    first=false;
   }
   if(p.margin.size)list.append(line("h3","Exchange collateral"));
   for(const {chain,value} of p.margin.values()){
@@ -267,8 +265,7 @@ async function review(){
 }
 
 async function main(){
-  const [settings,{cache,saved}]=await startup;
-  config=settings;
+  const {cache,saved}=await window.walletStartup;
   client=new Client(config,cache,authorize(config));
   $("endpoint").textContent=new URL(config.api).host;
   $("connect").hidden=!config.auth;

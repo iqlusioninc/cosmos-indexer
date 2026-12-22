@@ -1,0 +1,120 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+	"time"
+
+	streaming "cosmossdk.io/store/streaming/abci"
+	store "cosmossdk.io/store/types"
+	abci "github.com/cometbft/cometbft/abci/types"
+	"github.com/hashicorp/go-plugin"
+)
+
+// Run the real Serve path under the SDK's gRPC handshake in an isolated child.
+func TestPluginProcess(t *testing.T) {
+	if os.Getenv("INDEXER_ADR038_TEST_HELPER") == "1" {
+		main()
+	}
+}
+
+func TestPluginRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("INDEXER_ADR038_TEST_HELPER", "1")
+	t.Setenv("INDEXER_CHAIN_ID", "1")
+	t.Setenv("INDEXER_NETWORK", "hub-demo")
+	t.Setenv("INDEXER_SPOOL", dir)
+	client := plugin.NewClient(&plugin.ClientConfig{
+		HandshakeConfig:  streaming.Handshake,
+		Plugins:          map[string]plugin.Plugin{"abci": &streaming.ListenerGRPCPlugin{}},
+		AllowedProtocols: []plugin.Protocol{plugin.ProtocolGRPC},
+		Cmd:              exec.Command(os.Args[0], "-test.run=^TestPluginProcess$"),
+		StartTimeout:     15 * time.Second,
+	})
+	defer client.Kill()
+	rpc, err := client.Client()
+	if err != nil {
+		t.Fatal(err)
+	}
+	instance, err := rpc.Dispense("abci")
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener := instance.(store.ABCIListener)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if listener.ListenCommit(ctx, abci.ResponseCommit{}, nil) == nil {
+		t.Fatal("commit without FinalizeBlock")
+	}
+	key := append([]byte{2, 20}, bytes.Repeat([]byte{17}, 20)...)
+	key = append(key, []byte("uatom")...)
+	var records bytes.Buffer
+	for i := 1; i <= 3; i++ {
+		req := abci.RequestFinalizeBlock{Height: int64(100 + i), Hash: bytes.Repeat([]byte{byte(i)}, 32),
+			Time: time.UnixMilli(1800000000000 + int64(i)*6000)}
+		res := abci.ResponseFinalizeBlock{}
+		if i == 2 {
+			req.Txs = [][]byte{[]byte("synthetic transfer")}
+			res.TxResults = []*abci.ExecTxResult{{Events: []abci.Event{{Type: "transfer", Attributes: []abci.EventAttribute{
+				{Key: "recipient", Value: "cosmos1zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3pahzj0"},
+			}}}}}
+		}
+		if err = listener.ListenFinalizeBlock(ctx, req, res); err != nil {
+			t.Fatal(err)
+		}
+		name := filepath.Join(dir, fmt.Sprintf("%020d.json", req.Height))
+		if _, err = os.Stat(name); !os.IsNotExist(err) {
+			t.Fatal("published before commit")
+		}
+		kv := &store.StoreKVPair{StoreKey: "bank", Key: key, Value: []byte(fmt.Sprint((40 + i) * 1000000))}
+		if i == 3 {
+			kv.Value = nil
+			kv.Delete = true
+		}
+		if err = listener.ListenCommit(ctx, abci.ResponseCommit{}, []*store.StoreKVPair{kv, {StoreKey: "unrelated", Key: []byte{1}}}); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var b Block
+		if err = json.Unmarshal(raw, &b); err != nil {
+			t.Fatal(err)
+		}
+		if b.Chain != 1 || b.Network != "hub-demo" || b.Height != req.Height || b.Observed == 0 || b.Hash != hex.EncodeToString(req.Hash) ||
+			len(b.Changes) != 1 || b.Changes[0].Key != hex.EncodeToString(key) || b.Changes[0].Delete != kv.Delete {
+			t.Fatal("invalid committed changes")
+		}
+		if i == 2 {
+			h := sha256.Sum256(req.Txs[0])
+			if len(b.Executions) != 1 || b.Executions[0].Hash != hex.EncodeToString(h[:]) ||
+				b.Executions[0].Events[0].Attributes[0].Key != "recipient" {
+				t.Fatal("invalid transaction result")
+			}
+		}
+		records.Write(raw)
+		records.WriteByte('\n')
+	}
+	// Optional fixture for the TLS JetStream integration test in the same job.
+	if path := os.Getenv("ADR038_TEST_OUTPUT"); path != "" {
+		file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = file.Write(records.Bytes()); err != nil {
+			t.Fatal(err)
+		}
+		if err = file.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

@@ -153,6 +153,22 @@ fn consume(a: &App, mut stdin: impl Read) -> Result<()> {
         std::io::stdout().flush()?;
     }
 }
+fn wait_published(db: &Db, seq: u64, budget: Duration) -> Result<()> {
+    let start = Instant::now();
+    loop {
+        let current = db.begin(false)?;
+        let tip = current.number(b"seq")?;
+        ensure!(tip >= seq, "writer sequence regressed");
+        // The writer cannot prepare a later sequence while this one is pending.
+        if tip > seq || current.get(db::Table::Origin, b"outbox")?.is_none() {
+            return Ok(());
+        }
+        drop(current);
+        ensure!(start.elapsed() < budget, "unpublished frame in checkpoint");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
 fn checkpoint_file(db: &Db, path: &Path) -> Result<(u64, String)> {
     use sha2::{Digest, Sha256};
     let dir = tempfile::tempdir()?;
@@ -167,10 +183,9 @@ fn checkpoint_file(db: &Db, path: &Path) -> Result<(u64, String)> {
         // The origin DB contains private correlation, raw KV, and outbox data.
         // Drop it in a copy and then compact again to remove its freed pages.
         let mut tx = copy.begin(true)?;
-        ensure!(
-            tx.get(db::Table::Origin, b"outbox")?.is_none(),
-            "unpublished frame in checkpoint"
-        );
+        if tx.get(db::Table::Origin, b"outbox")?.is_some() {
+            wait_published(db, tx.number(b"seq")?, Duration::from_secs(5))?;
+        }
         tx.redact_origin()?;
         tx.commit()?;
         compact = tempfile::tempdir()?;

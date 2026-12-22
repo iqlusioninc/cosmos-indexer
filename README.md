@@ -10,6 +10,7 @@ Use 64-bit Linux with a current stable Rust toolchain, a C compiler, the LMDB ru
 
 ```sh
 cargo build --locked
+(cd extension && npm ci --ignore-scripts)
 node extension/build.mjs
 target/debug/cosmos-edge demo
 ```

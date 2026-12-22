@@ -1,13 +1,61 @@
 //! Offline recorded-input replay. Live JetStream publication uses the same Origin.
-use anyhow::{Context, Result};
-use cosmos_edge::origin::{Origin, registry::Registry};
+use anyhow::{Context, Result, ensure};
+use cosmos_edge::{
+    db::{Db, Table},
+    origin::{Origin, registry::Registry},
+    wire::DenomDictionary,
+};
+use prost::Message;
 use std::{
     io::{BufRead, Write},
     path::Path,
 };
 
+// The copy contains all private origin tables and the publication outbox.
+// This is never a source for the edge checkpoint publisher.
+fn private_copy(from: &Path, to: &Path) -> Result<()> {
+    ensure!(
+        from.join("data.mdb").is_file() && !to.exists(),
+        "private copy needs an existing writer and fresh target"
+    );
+    let tmp = tempfile::tempdir_in(to.parent().context("private backup parent")?)?;
+    Db::open(from)?.copy(tmp.path())?;
+    let metadata = {
+        let copy = Db::open(tmp.path())?;
+        let tx = copy.begin(false)?;
+        let dict = DenomDictionary::decode(
+            tx.get(Table::Origin, b"dictionary")?
+                .context("private origin data missing")?
+                .as_slice(),
+        )?;
+        let seq = tx.number(b"seq")?;
+        ensure!(
+            seq > 0 && dict.version > 0 && tx.get(Table::Origin, b"seed_chains")?.is_some(),
+            "expected a seeded private origin"
+        );
+        serde_json::json!({
+            "schema":tx.number(b"schema")?,
+            "seq":seq,
+            "raw_seq":tx.number(b"raw_seq")?,
+            "pending":tx.get(Table::Origin,b"outbox")?.is_some(),
+            "dictionary":dict.version,
+        })
+    };
+    std::fs::remove_file(tmp.path().join("lock.mdb"))?;
+    std::fs::File::open(tmp.path().join("data.mdb"))?.sync_all()?;
+    std::fs::File::open(tmp.path())?.sync_all()?;
+    std::fs::rename(tmp.path(), to)?;
+    println!("{metadata}");
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if let [cmd, db, target] = args.as_slice()
+        && cmd == "copy-private"
+    {
+        return private_copy(Path::new(db), Path::new(target));
+    }
     if let [cmd, config, db, archive] = args.as_slice()
         && cmd == "seed"
     {

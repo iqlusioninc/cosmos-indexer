@@ -22,3 +22,8 @@ node_modules/
 .wrangler/
 .deploy-secrets/
 *.key
+*.mdb
+*.lmdb.zst
+private-manifest.json
+.edge-checkpoint.json
+/backups/
