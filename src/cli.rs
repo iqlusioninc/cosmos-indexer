@@ -24,6 +24,8 @@ pub fn inspect(path: &Path) -> Result<()> {
             "seq":tx.number(b"seq")?,
             "dict":tx.number(b"dict")?,
             "schema":tx.number(b"schema")?,
+            "lmdb_file_bytes":db.file_bytes()?,
+            "lmdb_map_bytes":db::MAP_SIZE,
             "tips":state::tips(&tx)?
         })
     );

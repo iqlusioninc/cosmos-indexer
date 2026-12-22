@@ -15,7 +15,7 @@ const CREATE: u32 = 0x40000;
 const NEXT: u32 = 8;
 const SET_RANGE: u32 = 17;
 const SCHEMA: u64 = 2;
-const MAP_SIZE: usize = 64 << 30;
+pub const MAP_SIZE: usize = 64 << 30;
 
 #[repr(C)]
 struct Val(usize, Ptr);
@@ -95,7 +95,7 @@ const NAMES: [&CStr; 12] = [
     c"recent",
 ];
 
-pub struct Db(Ptr, [u32; NAMES.len()]);
+pub struct Db(Ptr, [u32; NAMES.len()], std::path::PathBuf);
 // LMDB documents that an environment and its committed DBI handles may be
 // shared. Tx and Cursor retain raw pointers and are deliberately !Send.
 unsafe impl Send for Db {}
@@ -123,12 +123,13 @@ impl Db {
     /// Open once per directory in a process. Share the handle by reference.
     pub fn open(path: &Path) -> Result<Self> {
         std::fs::create_dir_all(path)?;
+        let file = path.join("data.mdb");
         let path = CString::new(path.as_os_str().as_encoded_bytes())?;
         let mut ids = [0; NAMES.len()];
         let mut db = unsafe {
             let mut env = null_mut();
             check(mdb_env_create(&mut env))?;
-            let db = Self(env, ids);
+            let db = Self(env, ids, file);
             check(mdb_env_set_mapsize(env, MAP_SIZE))?;
             check(mdb_env_set_maxdbs(env, NAMES.len() as u32))?;
             check(mdb_env_set_maxreaders(env, 1024))?;
@@ -157,6 +158,10 @@ impl Db {
         Ok(db)
     }
 
+    /// File high-water mark. Some of these pages can be reused by LMDB.
+    pub fn file_bytes(&self) -> Result<u64> {
+        Ok(std::fs::metadata(&self.2)?.len())
+    }
     pub fn copy(&self, path: &Path) -> Result<()> {
         let path = CString::new(path.as_os_str().as_encoded_bytes())?;
         check(unsafe { mdb_env_copy2(self.0, path.as_ptr(), 1) })

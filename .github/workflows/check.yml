@@ -77,6 +77,10 @@ jobs:
           server=$!
           trap 'kill "$server" 2>/dev/null || true' EXIT
           curl -fsS --retry 12 --retry-delay 1 --retry-connrefused "http://127.0.0.1:$EDGE_PORT/healthz"
+          python3 tools/sample_budget.py --port "$EDGE_PORT" --chains 1 --duration 6 --interval 1 \
+            --min-summaries 1 > "$RUNNER_TEMP/sample.local.json"
+          node tools/cost.mjs launch base "$RUNNER_TEMP/sample.local.json" > "$RUNNER_TEMP/sample-quote.json"
+          python3 -c 'import json,sys; p=json.load(open(sys.argv[1]))["inputs"]; assert 0<p["summaries"]<2 and 0<p["framesKBps"]<2' "$RUNNER_TEMP/sample-quote.json"
           HOT_STREAMS=500 node --max-old-space-size=6144 tools/sse-load.mjs
           grep -E 'VmHWM|Threads' /proc/$server/status
           curl -fsS "http://127.0.0.1:$EDGE_PORT/healthz"

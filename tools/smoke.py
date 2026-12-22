@@ -40,6 +40,13 @@ with tempfile.TemporaryDirectory() as db:
             assert call("/v1/sync", key).read() == bytes.fromhex("080210011a2a") + change
             assert call("/v1/sync", key + b"\x10\x01").read() == b"\x10\x01"
             assert call("/v1/sync", b"").status == 400
+            report = call("/metrics").read().decode().splitlines()
+            assert f"cosmos_edge_frame_bytes_total {len(frame)}" in report
+            assert f"cosmos_edge_sync_bytes_total {len(change)+8}" in report
+            assert "cosmos_edge_summaries_total 0" in report
+            assert "cosmos_edge_stream_opens_total 1" in report
+            assert "cosmos_edge_sync_total 2" in report
+            assert f"cosmos_edge_lmdb_map_bytes {64 << 30}" in report
             for payload, expected in [(b"\xff"*4, 503), (bytes(11)+b"\x01", 200)]:
                 edge.stdin.write(payload)
                 edge.stdin.flush()

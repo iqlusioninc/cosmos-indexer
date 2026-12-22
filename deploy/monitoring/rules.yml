@@ -1,6 +1,12 @@
 groups:
   - name: cosmos-edge
     rules:
+      - alert: CosmosEdgeDatabaseGrowth
+        expr: cosmos_edge_lmdb_file_bytes / cosmos_edge_lmdb_map_bytes > 0.8
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "LMDB file exceeds 80% of the mapping on {{ $labels.instance }}. Check free pages and disk."
       - alert: CosmosEdgeUnavailable
         expr: up{job="cosmos-edge"} == 0 or cosmos_edge_ready == 0
         for: 10s

@@ -154,7 +154,8 @@ impl Demo {
             .prepare(self.origin.source_seq()? + 1, Input::Block(b))?
             .ok_or_else(|| anyhow::anyhow!("repeated demo input"))?;
         let seq = f.global_seq;
-        commit_frame(&self.app, f)?;
+        let size = f.encoded_len();
+        commit_frame(&self.app, f, size)?;
         self.origin.confirm(seq)
     }
     fn tick(&mut self) -> Result<()> {

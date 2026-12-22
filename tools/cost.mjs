@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import model from "../docs/cost-model.js";
 
-const [scenario,profile="base",overrideFile]=process.argv.slice(2);
+const [scenario,profile="base",...overrides]=process.argv.slice(2);
 if(scenario==="--html"){
   const load=name=>readFileSync(new URL("../docs/"+name,import.meta.url),"utf8");
   const marker='<script src="cost-model.js"></script>';
@@ -14,7 +14,11 @@ if(scenario==="--html"){
     .replace('href="costs.md"','href="'+link+'"'));
   console.log(path);
 }else if(scenario){
-  const inputs=overrideFile?JSON.parse(readFileSync(overrideFile)):{};
+  const inputs=overrides.reduce((values,path)=>{
+    const data=JSON.parse(readFileSync(path));
+    if(!data||typeof data!=="object"||Array.isArray(data))throw new Error("Expected a JSON object");
+    return {...values,...data};
+  },{});
   const output=model.estimate(scenario,profile,inputs);
   console.log(JSON.stringify({inputs:model.inputs(scenario,profile,inputs),...output},
     (_k,v)=>typeof v==="number"?Math.round(v*10000)/10000:v,2));

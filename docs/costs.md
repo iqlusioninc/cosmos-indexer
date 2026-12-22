@@ -52,6 +52,26 @@ node tools/cost.mjs --html /tmp/cosmos-indexer-costs.html
 
 The example credits 10 standard nodes, one Osmosis or dYdX node and one Injective node. It leaves 14 new chain hosts, taking the base launch to $2,127 per month plus $861 in setup. Credit only nodes with sufficient spare capacity. If adding indexing to an existing fleet increases bandwidth or disks, include that incremental cost.
 
+## Calibrate from a running replica
+
+Collect a representative window from **one** caught-up reader on its loopback interface. Every replica receives the same block stream. Adding counters across the fleet would multiply chain activity by the reader count. Replace the example chain IDs with the complete enabled set. Use a new output file.
+
+```sh
+python3 tools/sample_budget.py --chains 1,2,3,4 --duration 900 > observed.local.json
+node tools/cost.mjs pilot base observed.local.json
+# Apply private provider quotes first, then the measured values
+node tools/cost.mjs pilot base rates.local.json observed.local.json
+```
+
+The [sampler](../tools/sample_budget.py) checks readiness every five seconds. A counter reset, restart, discontinuity, stale block or a selected chain failing to advance rejects the window. It records aggregate Protobuf frame kB/s and the number of indexed account summaries per second. It reports observation counts, local file size and average sync body bytes on stderr. The JSON on stdout contains only calculator inputs. No wallet profile or request body is needed.
+
+* Below 50 summaries, the program preserves your previous summary rate. Use `--min-summaries` to adjust the minimum. Exclude historical replays and initial imports.
+* Use `--sync-overhead-bytes N` to add an observed transport allowance to average body size. Only windows with at least 100 successful syncs override `syncKB` by default. Vary `--min-syncs` if needed. Use a reader representative of production traffic.
+* Pass `--history DIR` with an offline sample of sealed pages for compressed bytes per summary. The tool inspects file sizes of up to 1,000 pages. A live upload spool can contain only the slowest pages.
+* Pass `--manifest FILE --key PUBLIC_PEM --stream EPOCH` with the latest signed private checkpoint manifest. The tool checks its Ed25519 signature, epoch, age and sequence before using its size. No R2 credentials or signing key are needed.
+
+Review several windows, including busy hours and quiet periods. Monthly user counts, sessions, regional distribution, RPC metering and provider invoices still need independent inputs. The file-to-map ratio on the [Grafana dashboard](../deploy/monitoring/dashboard.json) includes reusable pages. Investigate an 80% warning with LMDB free-page and filesystem checks before changing capacity.
+
 ## What the $3,322 buys
 
 | Line | Monthly | Base assumption |

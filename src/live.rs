@@ -5,6 +5,10 @@ use std::collections::BTreeSet;
 
 #[derive(Default)]
 pub struct Feed {
+    pub started: metrics::Started,
+    pub frame_bytes: u64,
+    pub summaries: u64,
+    pub sync_bytes: u64,
     pub tip: Option<(u64, Instant)>,
     pub applied: u64,
     pub listeners: HashMap<Vec<u8>, HashMap<u64, watch::Sender<u64>>>,

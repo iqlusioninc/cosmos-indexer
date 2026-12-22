@@ -1,6 +1,6 @@
 """Gate an uninterrupted replica soak using its loopback Prometheus counters."""
 import argparse
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import http.client
 import json
 import re
@@ -19,6 +19,11 @@ class Sample:
     heights: dict
     max_lag: int
     syncs: int
+    usage: dict = field(default_factory=dict)
+
+
+USAGE = {"started_timestamp_ms", "summaries_total", "frame_bytes_total", "sync_bytes_total",
+         "stream_opens_total", "lmdb_file_bytes", "lmdb_map_bytes"}
 
 
 def metrics(body, now_ms, chains, max_age):
@@ -31,22 +36,30 @@ def metrics(body, now_ms, chains, max_age):
         key, value = line[12:].split(" ", 1)
         label = re.fullmatch(r'(height|block_timestamp_ms)\{chain="(\d+)"\}', key)
         if label:
-            (heights if label[1] == 'height' else times)[int(label[2])] = int(value)
-        elif key in {"ready", "applied_seq", "commits_total", "lag_frames",
+            rows = heights if label[1] == 'height' else times
+            require(int(label[2]) not in rows, "duplicate chain metric")
+            rows[int(label[2])] = int(value)
+        elif key in USAGE or key in {"ready", "applied_seq", "commits_total", "lag_frames",
                      "heartbeat_age_ms", "sync_total", "future_observations_total"}:
             require(key not in values, "duplicate metric")
             values[key] = int(value)
+            require(values[key] >= 0, "negative metric")
     require(values["ready"] == 1 and values["heartbeat_age_ms"] < 5000, "stale heartbeat")
     require(values["lag_frames"] < 15 and values["applied_seq"] > 0, "unhealthy log")
     require(values["future_observations_total"] == 0, "unsynchronized source clock")
     for chain in chains:
         require(heights.get(chain, 0) > 0 and chain in times, f"missing chain {chain}")
         require(-5000 <= now_ms - times[chain] < max_age, f"stale height on chain {chain}")
-    return Sample(values["applied_seq"], values["commits_total"], heights,
-                  values["lag_frames"], values["sync_total"])
+    return Sample(values["applied_seq"], values["commits_total"], {c:heights[c] for c in chains},
+                  values["lag_frames"], values["sync_total"], {k:values[k] for k in USAGE if k in values})
 
 
 def advance(before, after):
+    require(before.usage.get("started_timestamp_ms") == after.usage.get("started_timestamp_ms"),
+            "replica restarted")
+    for key, value in before.usage.items():
+        if key.endswith("_total"):
+            require(after.usage.get(key, -1) >= value, "usage counter reset")
     require(after.seq >= before.seq and after.commits >= before.commits, "replica restarted")
     require(after.seq - before.seq == after.commits - before.commits, "cursor/commit discontinuity")
     require(after.syncs >= before.syncs, "sync counter reset")
@@ -60,7 +73,9 @@ def read(port, chains, age):
         connection.request("GET", "/metrics")
         response = connection.getresponse()
         require(response.status == 200, "scrape failed")
-        return metrics(response.read().decode(), int(time.time()*1000), chains, age)
+        body = response.read(1_048_577)
+        require(len(body) <= 1_048_576, "oversized metrics response")
+        return metrics(body.decode(), int(time.time()*1000), chains, age)
     finally:
         connection.close()
 

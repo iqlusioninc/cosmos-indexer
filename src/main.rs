@@ -71,10 +71,12 @@ async fn sync(State(a): State<App>, body: Bytes) -> Result<impl IntoResponse, Co
     if !a.feed.lock().unwrap().ready() {
         return Err(Code::SERVICE_UNAVAILABLE);
     }
-    let out = tokio::task::spawn_blocking(move || state::sync(&a.db, &q))
-        .await
-        .map_err(|_| Code::INTERNAL_SERVER_ERROR)?
-        .map_err(|_| Code::SERVICE_UNAVAILABLE)?;
+    let (status, encoded) = tokio::task::spawn_blocking(move || {
+        state::sync(&a.db, &q).map(|response| (response.status, response.encode_to_vec()))
+    })
+    .await
+    .map_err(|_| Code::INTERNAL_SERVER_ERROR)?
+    .map_err(|_| Code::SERVICE_UNAVAILABLE)?;
     {
         let mut feed = a.feed.lock().unwrap();
         if !feed.ready() {
@@ -82,26 +84,34 @@ async fn sync(State(a): State<App>, body: Bytes) -> Result<impl IntoResponse, Co
         }
         feed.syncs += 1;
         feed.sync_time.observe(start.elapsed().as_micros() as u64);
-        feed.unchanged += u64::from(out.status == 0);
+        feed.unchanged += u64::from(status == 0);
+        feed.sync_bytes += encoded.len() as u64;
     }
     Ok((
         [
             (header::CONTENT_TYPE, "application/x-protobuf"),
             (header::CACHE_CONTROL, "private, no-store"),
         ],
-        out.encode_to_vec(),
+        encoded,
     ))
 }
-fn commit_frame(a: &App, frame: BlockFrame) -> Result<()> {
+fn commit_frame(a: &App, frame: BlockFrame, encoded_len: usize) -> Result<()> {
     let seq = frame.global_seq;
     let start = Instant::now();
     let chain = frame.chain_id;
     let time_ms = frame.time_ms;
     let observed = frame.observed_ms;
+    let summaries = frame
+        .changes
+        .iter()
+        .map(|delta| delta.transactions.len() as u64)
+        .sum::<u64>();
     let changes = state::apply_to(&a.db, frame, a.options.archive.as_deref())?;
     {
         let mut f = a.feed.lock().unwrap();
         f.commits += 1;
+        f.frame_bytes += encoded_len as u64;
+        f.summaries += summaries;
         let elapsed = start.elapsed().as_micros() as u64;
         f.commit_us += elapsed;
         f.commit_time.observe(elapsed);
@@ -149,7 +159,7 @@ fn consume(a: &App, mut stdin: impl Read) -> Result<()> {
         stdin.read_exact(&mut buf)?;
         let frame = BlockFrame::decode(&buf[..])?;
         let seq = frame.global_seq;
-        commit_frame(a, frame)?;
+        commit_frame(a, frame, n)?;
         println!("{seq}");
         std::io::stdout().flush()?;
     }
@@ -249,16 +259,25 @@ fn install_replica(
 }
 async fn metrics(State(a): State<App>) -> Result<String, Code> {
     use std::fmt::Write as _;
-    let tips = tokio::task::spawn_blocking(move || state::tips(&a.db.begin(false)?))
-        .await
-        .map_err(|_| Code::INTERNAL_SERVER_ERROR)?
-        .map_err(|_| Code::SERVICE_UNAVAILABLE)?;
+    let (tips, file_bytes) = tokio::task::spawn_blocking(move || -> Result<_> {
+        Ok((state::tips(&a.db.begin(false)?)?, a.db.file_bytes()?))
+    })
+    .await
+    .map_err(|_| Code::INTERNAL_SERVER_ERROR)?
+    .map_err(|_| Code::SERVICE_UNAVAILABLE)?;
     let f = a.feed.lock().unwrap();
     let mut out = String::new();
     f.sync_time.report(&mut out, "sync");
     f.commit_time.report(&mut out, "commit");
     f.source_time.report(&mut out, "source_to_commit");
     for (key, value) in [
+        ("started_timestamp_ms", f.started.0),
+        ("frame_bytes_total", f.frame_bytes),
+        ("summaries_total", f.summaries),
+        ("sync_bytes_total", f.sync_bytes),
+        ("stream_opens_total", f.next),
+        ("lmdb_file_bytes", file_bytes),
+        ("lmdb_map_bytes", db::MAP_SIZE as u64),
         ("future_observations_total", f.skew),
         ("ready", u64::from(f.ready())),
         ("applied_seq", f.applied),

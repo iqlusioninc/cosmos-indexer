@@ -76,7 +76,7 @@ flowchart LR
 
 Budget about **$3,320/month** for 25 chains across four regions, or **$760/month** incremental if compatible pruned nodes are already running. A four-chain pilot is about **$1,540/month**. The five-million-wallet workload with recent history increases the estimate to **$3,650/month** with larger readers and a larger writer. These hardware and service estimates exclude labor and setup.
 
-Open [the calculator](docs/costs.html) locally, run `node tools/cost.mjs` to compare scenarios, or export a portable HTML file with `node tools/cost.mjs --html target/cosmos-indexer-costs.html` after building. [Rates and assumptions](docs/costs.md) include storage growth, RPC usage and optional relay fee sponsorship.
+Open [the calculator](docs/costs.html) locally, run `node tools/cost.mjs` to compare scenarios, or export a portable HTML file with `node tools/cost.mjs --html target/cosmos-indexer-costs.html` after building. [Rates and assumptions](docs/costs.md) include wallet traffic through 10 million monthly users, history growth, RPC usage and optional relay fee sponsorship. [Calibrate a quote](docs/costs.md#calibrate-from-a-running-replica) with aggregate counters from a running replica.
 
 ## Check a change
 

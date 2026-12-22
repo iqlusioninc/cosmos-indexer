@@ -1,6 +1,13 @@
 //! Prometheus histograms use microseconds for counters, seconds on the wire.
 use std::fmt::Write;
 
+pub struct Started(pub u64);
+impl Default for Started {
+    fn default() -> Self {
+        Self(chrono::Utc::now().timestamp_millis() as u64)
+    }
+}
+
 const BOUNDS_US: [u64; 19] = [
     25, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000, 35000, 50000, 60000, 100000, 150000,
     200000, 300000, 500000, 1000000,
