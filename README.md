@@ -40,7 +40,7 @@ EDGE_DB="$work/replica" target/debug/cosmos-edge inspect
 
 Save packet references in Transfers or start with a transaction hash and block height. The local tools recover the original packet, inspect both channels and verify an ICS-23 proof against the on-chain IBC client. Review the resulting single-message transaction and fee, sign with your own wallet and explicitly choose whether to broadcast.
 
-[Follow the self-relay guide](docs/relay.md) for receive, acknowledgement, unordered timeout and client updates. No server needs your seed phrase. The operator can disable transaction submission entirely.
+[Follow the self-relay guide](docs/relay.md) to prepare a receive, acknowledgement or unordered timeout with [one local command](tools/self_relay.py). The guide also covers updating a client. No server needs your seed phrase. The operator can disable transaction submission entirely.
 
 ## Data flow
 

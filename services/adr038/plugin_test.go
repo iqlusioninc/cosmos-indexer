@@ -13,11 +13,23 @@ import (
 	"testing"
 	"time"
 
+	"cosmossdk.io/log"
 	streaming "cosmossdk.io/store/streaming/abci"
 	store "cosmossdk.io/store/types"
 	abci "github.com/cometbft/cometbft/abci/types"
 	"github.com/hashicorp/go-plugin"
 )
+
+type blockContext struct {
+	context.Context
+	height int64
+}
+
+var _ store.Context = (*blockContext)(nil)
+
+func (c *blockContext) BlockHeight() int64                     { return c.height }
+func (*blockContext) Logger() log.Logger                       { return log.NewNopLogger() }
+func (*blockContext) StreamingManager() store.StreamingManager { return store.StreamingManager{} }
 
 // Run the real Serve path under the SDK's gRPC handshake in an isolated child.
 func TestPluginProcess(t *testing.T) {
@@ -49,7 +61,8 @@ func TestPluginRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	listener := instance.(store.ABCIListener)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	parent, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx := &blockContext{Context: parent, height: 100}
 	defer cancel()
 	if listener.ListenCommit(ctx, abci.ResponseCommit{}, nil) == nil {
 		t.Fatal("commit without FinalizeBlock")
@@ -58,6 +71,7 @@ func TestPluginRoundTrip(t *testing.T) {
 	key = append(key, []byte("uatom")...)
 	var records bytes.Buffer
 	for i := 1; i <= 3; i++ {
+		ctx.height = int64(100 + i)
 		req := abci.RequestFinalizeBlock{Height: int64(100 + i), Hash: bytes.Repeat([]byte{byte(i)}, 32),
 			Time: time.UnixMilli(1800000000000 + int64(i)*6000)}
 		res := abci.ResponseFinalizeBlock{}

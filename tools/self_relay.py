@@ -1,0 +1,107 @@
+"""Prepare a verified unsigned IBC transaction from a wallet journey export.
+
+Only the operator's endpoint map chooses network locations. This program
+cannot sign, broadcast or access a keyring.
+"""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+from tempfile import TemporaryDirectory
+import urllib.error
+
+import events
+import packet
+import route
+from address import decode
+from storage import require, sync_directory
+
+
+def positive(value):
+    return (isinstance(value, str) and re.fullmatch(r"[1-9][0-9]{0,19}", value)
+            and int(value) < 2**64)
+
+
+def reference(record):
+    require(isinstance(record, dict) and set(record) == {"height", "hash"} and
+            positive(record["height"]) and isinstance(record["hash"], str) and
+            re.fullmatch("[a-fA-F0-9]{64}", record["hash"]), "missing or invalid packet reference")
+    return int(record["height"]), record["hash"]
+
+
+def plan_relay(mode, record, signer, fee, gas, out, endpoints=None, legacy=False):
+    require(mode in ("recv", "ack", "timeout"), "unknown relay action")
+    require(not out.exists() and not out.is_symlink() and out.parent.is_dir(), "use a fresh output directory")
+    require(isinstance(record, dict) and set(record) == {"source_id","channel","sequence","packet","ack"} and
+            type(record["source_id"]) is int and isinstance(record["channel"], str) and
+            positive(record["sequence"]), "invalid wallet reference")
+    seq = int(record["sequence"])
+    channel = record["channel"]
+    send = reference(record["packet"])
+    acknowledgement = reference(record["ack"]) if mode == "ack" else None
+    selected = route.select(*route.read_config(), record["source_id"], channel, endpoints)
+    src, dst = selected["source"], selected["destination"]
+    signing = dst if mode == "recv" else src
+    decode(signer, signing["hrp"])
+    original = events.extract(src, *send, "send_packet", channel, seq, legacy)
+    require(original["sequence"] == record["sequence"] and original["source_channel"] == channel and
+            original["destination_channel"] == dst["channel"], "wallet reference and packet mismatch")
+    raw_ack = (events.extract(dst, *acknowledgement, "write_acknowledgement", channel, seq, legacy)
+               if acknowledgement else None)
+    checked = packet.prepare(packet.Endpoint(src), packet.Endpoint(dst), original, mode, signer, raw_ack)
+    require(checked["network"] == signing["network"] and checked["chain_id"] == signing["id"],
+            "unexpected signing network")
+    review, unsigned = packet.priced(checked, fee, gas)
+    # Exclude endpoint maps, which may contain private RPC credentials.
+    with TemporaryDirectory(dir=out.parent) as tmp:
+        stage = Path(tmp)
+        for name, value in (("plan.json", review), ("unsigned.json", unsigned)):
+            with (stage / name).open("x") as file:
+                json.dump(value, file, indent=2)
+                file.write("\n")
+                file.flush()
+                os.fsync(file.fileno())
+        sync_directory(stage)
+        require(not out.exists() and not out.is_symlink(), "use a fresh output directory")
+        stage.rename(out)
+        sync_directory(out.parent)
+    return review
+
+
+def main():
+    os.umask(0o077)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=["recv","ack","timeout"])
+    parser.add_argument("--journey", type=Path, required=True, help="packet references from Transfers")
+    parser.add_argument("--signer", required=True, help="public relayer address on the signing chain")
+    parser.add_argument("--fee", required=True, help="one base-unit coin such as 2500uatom")
+    parser.add_argument("--gas-limit", type=int, required=True)
+    parser.add_argument("--out", type=Path, required=True, help="new private directory under an existing parent")
+    parser.add_argument("--endpoints", type=Path, help="trusted local JSON map of networks to rpc and rest")
+    parser.add_argument("--legacy", action="store_true", help="base64 Comet event attributes on both chains")
+    args = parser.parse_args()
+    try:
+        require(args.journey.stat().st_size <= 8192, "oversized packet reference")
+        end = json.loads(args.endpoints.read_bytes()) if args.endpoints else None
+        require(not args.endpoints or isinstance(end, dict), "invalid trusted endpoint map")
+        review = plan_relay(args.action, json.loads(args.journey.read_bytes()), args.signer, args.fee,
+                            args.gas_limit, args.out, end, args.legacy)
+    except urllib.error.HTTPError as exc:
+        parser.error(f"gateway returned HTTP {exc.code}. Check the packet and client state.")
+    except urllib.error.URLError:
+        parser.error("cannot reach a trusted endpoint")
+    except subprocess.CalledProcessError:
+        parser.error("ICS-23 proof verification failed")
+    except FileNotFoundError as exc:
+        parser.error(f"missing file or verifier {exc.filename}")
+    except (TypeError, KeyError, IndexError, OverflowError):
+        parser.error("invalid references or an unexpected node response")
+    except ValueError as exc:
+        parser.error(str(exc))
+    print(f'Prepared {args.action} for {review["network"]} in {args.out}. Review both files before signing.')
+
+
+if __name__ == "__main__":
+    main()

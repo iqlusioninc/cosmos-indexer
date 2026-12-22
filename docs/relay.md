@@ -28,6 +28,22 @@ Use your own synchronized nodes or explicitly trusted gateways. The signing chai
 
 Open **Transfers → Save packet references**. Keep the resulting file private. Set `JOURNEY` to its local path. The default generated route assumes local source RPC and REST ports 26657 and 1317 and destination ports 36657 and 11317. Override them with `--endpoints my-endpoints.local.json`, keyed by the full network names, each with `rpc` and `rest` fields. Use HTTPS or loopback.
 
+### From a wallet export in one command
+
+Use the [action table](#3-select-one-action) to set `ACTION`, `SIGNER`, `FEE` and `GAS`. For an acknowledgement, save a fresh export after the destination writes the acknowledgement. Set `ACTION=recv` to receive a packet before its deadline.
+
+```sh
+python3 tools/self_relay.py "$ACTION" --journey "$JOURNEY" \
+  --signer "$SIGNER" --fee "$FEE" --gas-limit "$GAS" --out "$work/ready"
+work="$work/ready"
+```
+
+Continue with [local review and signing](#4-sign-locally-and-review) only after the command succeeds. It creates a new private directory with `plan.json` and `unsigned.json` together after verifying the proof. Wallet exports supply only references. Network endpoints must come from the local configuration. The command never signs or submits a transaction.
+
+### Inspect each step separately
+
+To save the route for a client update or examine the recovered packet before choosing an action, run the following instead.
+
 ```sh
 python3 tools/route.py --journey "$JOURNEY" > "$work/route.json"
 python3 tools/events.py packet "$work/route.json" --journey "$JOURNEY" > "$work/packet.json"
