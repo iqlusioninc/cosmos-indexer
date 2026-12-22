@@ -2,6 +2,7 @@
 import {chromium} from "playwright";
 import {mkdtempSync,cpSync,writeFileSync,readFileSync,rmSync} from "node:fs";
 import {join} from "node:path";
+import {pathToFileURL} from "node:url";
 import {tmpdir} from "node:os";
 import {createHash,generateKeyPairSync} from "node:crypto";
 import {spawn} from "node:child_process";
@@ -32,11 +33,20 @@ try{
   });
   const page=await context.newPage();
   const errors=[];
-  page.on("pageerror",err=>errors.push(err.message));
+  page.on("pageerror",err=>{errors.push(err.message);console.error(err.message);});
+  page.on("console",message=>{
+    if(message.type()==="error")console.error("Chromium",message.text());
+  });
+  page.on("response",response=>{
+    if(response.url().startsWith(api))console.log(new URL(response.url()).pathname,response.status());
+  });
   await page.goto("chrome-extension://"+id+"/popup.html");
   await page.fill("#addresses","cosmos1zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3pahzj0\n0x"+"11".repeat(20));
   await page.click("#profile button[type=submit]");
-  await page.getByText("5 wallet assets").waitFor();
+  await page.waitForFunction(()=>document.querySelector("#summary").innerText==="5 wallet assets" ||
+    !document.querySelector("#notice").hidden,undefined,{timeout:12000});
+  assert.equal(await page.locator("#summary").innerText(),"5 wallet assets",
+    await page.locator("#notice").innerText());
   assert.match(await page.locator("#list").innerText(),/Exchange collateral/i);
   const time=await page.locator("#updated").innerText();
   await page.waitForFunction(old=>document.querySelector("#updated").innerText!==old,time,{timeout:10000});
@@ -59,6 +69,15 @@ try{
   await page.locator("#forget").waitFor({state:"hidden"});
   await page.reload();
   await page.locator("#addresses").waitFor();
+  await page.goto(pathToFileURL(join(process.cwd(),"../target/cosmos-indexer-costs.html")).href);
+  assert.equal(await page.locator("#cost").innerText(),"$3,322.03");
+  await page.check("#reuseNodes");
+  assert.equal(await page.locator("#cost").innerText(),"$762.03");
+  await page.selectOption("#scenario","pilot");
+  assert.equal(await page.locator("#cost").innerText(),"$1,537.03");
+  await page.setViewportSize({width:360,height:740});
+  await page.locator("summary").first().click();
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   assert.deepEqual(errors,[]);
 }finally{
   if(context)await context.close();

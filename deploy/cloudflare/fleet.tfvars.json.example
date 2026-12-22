@@ -2,6 +2,7 @@
   "account_id": "replace-account",
   "zone_id": "replace-zone",
   "zone": "example.org",
+  "checkpoint_retention_days": 2,
   "metros": {
     "iad":["iad1","iad2"],"sjc":["sjc1","sjc2"],"fra":["fra1","fra2"],"nrt":["nrt1","nrt2"],
     "icn":["icn1","icn2"],"sin":["sin1","sin2"],"gru":["gru1","gru2"],"lhr":["lhr1","lhr2"]

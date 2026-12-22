@@ -97,7 +97,8 @@ export class Client {
     this.config=config;
     this.cache=cache;
     this.auth=auth;
-    this.request=request;
+    // Window.fetch rejects calls with a Client instance as the receiver.
+    this.request=request.bind(globalThis);
   }
 
   async post(path:string,body:Uint8Array,signal:AbortSignal,scope:"read"|"relay"="read"){

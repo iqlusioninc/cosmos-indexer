@@ -77,6 +77,16 @@ test("SSE split frames, CRLF and comments",async()=>{
   assert.deepEqual(await Array.fromAsync(events),[17n,21n]);
 });
 
+test("browser fetch receives the global object as its receiver",async()=>{
+  const cache=memory();
+  const client=new Client(conf,cache,undefined,async function(){
+    if(this!==globalThis)throw new TypeError("Illegal invocation");
+    return new Response(encode("SyncResponse",response(3,19)));
+  });
+  const next=await client.sync(await cache.load(),new AbortController().signal);
+  assert.equal(next.seq,3n);
+});
+
 test("one warm request, persisted cursor and no wallet data in URLs",async()=>{
   const cache=memory();
   const calls=[];

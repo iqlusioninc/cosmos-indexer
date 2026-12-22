@@ -71,6 +71,12 @@ flowchart LR
 
 [Protocol and privacy](docs/protocol.md) · [Operator guide](docs/operations.md) · [Benchmarks and launch gates](docs/benchmarks.md) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md)
 
+## Estimate operating costs
+
+Budget about **$3,320/month** for 25 chains across four regions, or **$760/month** incremental if compatible pruned nodes are already running. A four-chain pilot is about **$1,540/month**. These are hardware and service assumptions, excluding labor and setup.
+
+Open [the calculator](docs/costs.html) locally, run `node tools/cost.mjs` to compare scenarios, or export a portable HTML file with `node tools/cost.mjs --html target/cosmos-indexer-costs.html` after building. [Rates and assumptions](docs/costs.md) include storage growth, RPC usage and optional relay fee sponsorship.
+
 ## Check a change
 
 ```sh

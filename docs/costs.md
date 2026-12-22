@@ -1,0 +1,59 @@
+# Operating budget
+
+For a 25-chain launch, allow **$3,320 a month**, or about **$39,900 a year** at that run rate. Reusing compatible, already-funded nodes cuts the incremental bill to about **$760 a month**. Start with the Hub, Osmosis, dYdX and Injective to measure the most expensive workloads before buying the rest of the fleet.
+
+These are monthly USD planning estimates using public rates checked on December 22, 2026 and a forward R2 storage rate. They are sensitive to node sizing, location, traffic and contract terms. The low and high columns represent different usage and hardware assumptions.
+
+| Scenario | Lean | Base | High |
+| --- | ---: | ---: | ---: |
+| Four chains, four regions | $1,074 | $1,537 | $3,767 |
+| 25 chains, four regions | $2,544 | $3,322 | $6,917 |
+| Same launch using existing nodes | $510 | $762 | $2,621 |
+| All 30 candidates, four regions | $2,894 | $3,747 | $7,667 |
+| 30 chains, eight regions, two readers each | $3,675 | $4,523 | $8,509 |
+
+The fleet scenario includes a Business plan and higher request volumes. It still has a single writer. The profiles in [cost-model.js](cost-model.js) keep assumptions for chain traffic and wallet traffic separate. The pilot deliberately keeps the four-region public infrastructure and the same traffic budget as launch.
+
+## Adjust the estimate
+
+Open [costs.html](costs.html) from the checkout. The browser calculator makes no network calls. You can also print the scenarios, get the detailed launch budget, use a local JSON file for overrides, or export an all-in-one file.
+
+```sh
+node tools/cost.mjs
+node tools/cost.mjs launch base
+printf '%s\n' '{"standard":115,"regions":4,"perRegion":2}' > rates.local.json
+node tools/cost.mjs launch base rates.local.json
+node tools/cost.mjs --html /tmp/cosmos-indexer-costs.html
+```
+
+## What the $3,322 buys
+
+| Line | Monthly | Base assumption |
+| --- | ---: | --- |
+| Pruned node hosts | $2,560 | 22 standard at $85, Osmosis and dYdX at $147 each, two Injective at $198 each |
+| Broker cluster and origin | $357 | Three $70 JetStream servers and one $147 writer, also running the archive and snapshot jobs |
+| Regional readers | $100 | Four $25 VPS instances with local NVMe and included transit |
+| External listeners and RPC | $158 | Four $8.50 hosts, 150 million EVM compute units and a $49 Solana plan |
+| Public ingress and access tokens | $56.50 | $25 Pro, $26.50 load balancing with geographic steering and DNS, $5 Workers |
+| R2 | $30.53 | $8.03 storage at month 12 and $22.50 in Class A operations |
+| Operations allowance | $60 | Metrics, logs and off-host backups |
+| Operator-paid transaction fees | $0 | Users sign and pay gas on the chain where each message executes |
+
+**Node sizing drives the bill.** Each $25 change in the standard host rate changes the total by $550. Adding a second reader in each of the four regions costs about $120 including load balancing. A second set of the 24 non-Injective nodes would add $2,164. A standby writer adds at least $147 before storage, replication and fencing. Existing-node savings assume sufficient memory, disk, network, historical state and permission to run the required ingestion adapter. Use separate non-signing hosts for workloads that could interfere with validators.
+
+**Self-relay has two cost owners.** The service pays for RPC and proof queries. Users normally pay their own transaction fees. Client updates, receives, acknowledgements and timeouts can require separate transactions on different chains. Sponsoring 20,000 transactions at an illustrative $0.05 per transaction adds $1,000 per month. This is a sensitivity input only. The software does not keep a funded operator wallet.
+
+## Usage assumptions and checks
+
+* **Storage.** With 100 account summaries per second and 50 compressed bytes each, history grows by 12.96 GB every 30 days. A transaction affecting multiple accounts creates multiple summaries. Pages of 50 produce 5.184 million immutable PUTs per month at steady state. After 12 months, 155.52 GB of history and 192 compressed checkpoints at 1.5 GB each total 443.52 GB. The model prices that end-of-year footprint for a full month.
+* **Retention.** Publishing every 15 minutes writes 4.32 TB of checkpoints per month. The estimate assumes two days retained. Without expiration, the monthly storage bill grows by roughly $80 every 30 days. Apply the [private checkpoint rule](../deploy/cloudflare/retention.tf) on a dedicated bucket and allow for delayed deletion. Checkpoint uploads assume 8 MiB parts plus start, completion and the latest pointer. Including 3,000 metadata writes gives 5.71 million Class A operations. One million Class B operations fit inside the free tier. The model assumes the account's free allowances are available.
+* **Networking.** A 100 kB/s frame feed copied to four readers sends 1,037 GB per month before TLS overhead. Each reader adds 259 GB. The estimate assumes bundled bandwidth and excludes separate inter-zone charges. Measure the raw observation stream, quorum replication, peer traffic, uploads, recovery, SSE keepalives and HTTP responses independently. Enter uncovered charges as extra transit.
+* **Demand.** Launch uses 1.5 million wallet sessions, two Worker calls per session at 3 CPU-ms each and 2 million metered DNS queries. The eight-region fleet uses 60 million sessions, 30 million DNS queries and 20 million Class B operations. Sync and SSE bypass the issuer Worker. Size RPC from actual log volume, polling, retry and backfill rates. Solana transaction lookups can exhaust a small plan.
+* **Excluded.** Engineering and on-call time, tax, setup fees, dedicated validator sentries, archive nodes, enterprise support, failover contracts, additional RPC throughput and premium analytics are outside the estimate. If all dedicated hosts charged a month's setup fee, budget another $2,917 upfront. The default 60-second health monitor cannot establish a ten-second regional failover SLO. Faster monitoring may require add-ons or an enterprise quote.
+
+## Public rates behind the inputs
+
+* [OVHcloud US VPS](https://us.ovhcloud.com/vps/), [Rise](https://eco.us.ovhcloud.com/rise/) and [Advance](https://us.ovhcloud.com/bare-metal/advance/) anchor the hardware allowances. The standard $85 rate is a blend. Availability, RAID capacity, location and installation fees vary. Check [Osmosis node requirements](https://docs.osmosis.zone/overview/validate/joining-mainnet/) and benchmark each chain on its intended hardware.
+* [Cloudflare plans](https://www.cloudflare.com/plans/) and [application services](https://www.cloudflare.com/plans/application-services/) give monthly plan and load balancer rates. The model allows $5 for two origins, $5 per additional origin, $10 for geographic steering and $0.50 per additional half million DNS requests after the first 500,000. Check the billed origin count and monitor options for the deployed tunnels.
+* [Workers Paid](https://developers.cloudflare.com/workers/platform/pricing/) starts at $5 including 10 million requests and 30 million CPU-ms. [R2 Standard](https://developers.cloudflare.com/r2/pricing/) uses the announced $0.0185/GB-month for new subscriptions from January 1, 2027. If eligible for $0.015, set `r2GB` accordingly. The model rounds billed R2 units up after free allowances and uses $4.50 and $0.36 per million Class A and B operations respectively. [Lifecycle expiration](https://developers.cloudflare.com/r2/buckets/object-lifecycles/) runs asynchronously.
+* [Alchemy PAYG](https://support.alchemy.com/articles/2300474614-understanding-alchemy-s-pay-as-you-go-billing-model) uses $0.50 per million compute units through 300 million and $0.45 thereafter. [Helius](https://www.helius.dev/pricing) supplies the $49 and $499 Solana reference tiers. Neither quota has been validated against a live listener here.

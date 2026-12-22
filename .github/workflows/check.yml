@@ -15,19 +15,35 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version: stable
           cache: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: "26"
-      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29
-        with:
-          version: 0.15.2
+          package-manager-cache: false
+      - name: Install Zig 0.15.2 for Linux x86_64
+        timeout-minutes: 5
+        working-directory: ${{ runner.temp }}
+        run: |
+          base="zig-x86_64-linux-0.15.2"
+          if curl --proto '=https' --proto-redir '=https' -fsSL --max-time 90 \
+              "https://ziglang.org/download/0.15.2/$base.tar.xz" -o zig.tar.xz; then
+            echo '02aa270f183da276e5b5920b1dac44a63f1a49e55050ebde3aecc9eb82f93239  zig.tar.xz' | sha256sum -c -
+            tar -xf zig.tar.xz
+            tool="$RUNNER_TEMP/$base"
+          else
+            # Alternative distribution of the same compiler for a mirror outage.
+            echo 'ziglang==0.15.2 --hash=sha256:806316453d1ede7174ed3fefb8e5348154629089c3bb5fe812dfd0e172fac130' > zig.txt
+            python3 -m pip install --target "$RUNNER_TEMP/zig-tools" --only-binary=:all: --no-deps --require-hashes -r zig.txt
+            tool="$RUNNER_TEMP/zig-tools/ziglang"
+          fi
+          test "$("$tool/zig" version)" = 0.15.2
+          echo "$tool" >> "$GITHUB_PATH"
       - name: Install build tools
         run: |
           sudo apt-get update
@@ -37,6 +53,20 @@ jobs:
           rustup component add clippy rustfmt
       - run: bash tools/check.sh
       - run: python3 tools/smoke.py
+      - name: Hold 50,000 loopback TCP streams
+        timeout-minutes: 4
+        run: |
+          ulimit -n 131072
+          nproc
+          grep MemTotal /proc/meminfo
+          export EDGE_PORT=18081
+          target/debug/cosmos-edge demo &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          curl -fsS --retry 12 --retry-delay 1 --retry-connrefused "http://127.0.0.1:$EDGE_PORT/healthz"
+          node --max-old-space-size=6144 tools/sse-load.mjs
+          grep -E 'VmHWM|Threads' /proc/$server/status
+          curl -fsS "http://127.0.0.1:$EDGE_PORT/healthz"
       - name: Verify the typed SDK and exercise a real MV3 browser
         working-directory: extension
         run: |
@@ -44,15 +74,23 @@ jobs:
           ./node_modules/.bin/tsc
           ./node_modules/.bin/playwright install chromium --with-deps
           node tests/browser.mjs
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: local-demo-and-budget
+          path: |
+            target/cosmos-indexer-mv3.zip
+            target/cosmos-indexer-costs.html
+          if-no-files-found: error
+          retention-days: 14
 
   broker:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version: stable
           cache: false
@@ -72,10 +110,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version: stable
           cache: false
@@ -91,10 +129,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4
         with:
           terraform_wrapper: false
       - run: terraform -chdir=deploy/cloudflare init -backend=false -input=false

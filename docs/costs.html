@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Cosmos Indexer · Monthly cost calculator</title>
+<style>
+:root{font:16px/1.45 system-ui,sans-serif;background:#f0f4f1;color:#163631;--accent:#006a55;--line:#dbe5de}
+*{box-sizing:border-box}
+body{max-width:1040px;padding:32px 22px;margin:auto}
+header,footer,.total,li,.options{display:flex;align-items:center;justify-content:space-between;gap:14px}
+header{font-weight:650}
+h1{font-size:clamp(24px,4vw,40px);letter-spacing:-.035em;margin:34px 0 10px;line-height:1.07}
+h2{font-size:17px;margin:0 0 12px}
+h3{font-size:14px;margin:25px 0 0}
+p{max-width:760px;margin:8px 0 20px}
+small,footer,p{color:#516e67}
+button,select,input{border:1px solid #a8bfb4;border-radius:7px;background:white;padding:8px;color:inherit;font:inherit}
+input{width:108px;text-align:right;min-height:34px;font-variant-numeric:tabular-nums}
+input[type=checkbox]{width:20px;accent-color:var(--accent)}
+button,select,input[type=checkbox]{cursor:pointer}
+button:hover{background:var(--line)}
+:focus-visible{outline:3px solid #5b98e8;outline-offset:2px}
+.options{flex-wrap:wrap;justify-content:flex-start;margin:18px 0}
+.options label{font-size:14px}
+.options select{margin-left:5px}
+main{display:grid;grid-template-columns:1fr 1.15fr;gap:18px;align-items:start}
+section{background:white;padding:22px;border-radius:16px;border:1px solid var(--line)}
+#quote{position:sticky;top:18px}
+#inputs label{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:14px;margin:8px 0}
+details{margin-top:18px;padding-top:16px;border-top:1px solid var(--line)}
+summary{cursor:pointer;font-weight:580;font-size:15px;color:var(--accent)}
+.total{display:block;padding:17px 20px;background:#073f36;border-radius:10px;color:#e7fff8}
+.total strong{font-size:clamp(28px,4.5vw,48px);display:block;letter-spacing:-.04em}
+.total small{color:#b3e6d8}
+strong,output{font-variant-numeric:tabular-nums}
+ul{padding:0;margin:22px 0 0;list-style:none}
+li{font-size:14px;margin:13px 0;background:linear-gradient(#c8e9da 0 0) bottom left/var(--width) 4px no-repeat;padding-bottom:9px}
+#volume{font-size:14px;padding-top:16px;border-top:1px solid var(--line);margin-bottom:0}
+#warning{font-size:14px;color:#8c3703}
+footer{margin-top:18px;flex-wrap:wrap;font-size:13px}
+a{color:var(--accent)}
+@media(max-width:720px){main{grid-template-columns:1fr}#quote{position:static;grid-row:1}section{padding:15px}body{padding:20px 12px}.options{gap:8px}}
+</style>
+</head>
+<body>
+<header><span>Cosmos Indexer</span><small>Infrastructure · USD</small></header>
+<h1>Monthly operating cost</h1>
+<p>Choose a deployment and adjust the assumptions. Everything runs locally. Changes stay in this tab.</p>
+<div class="options">
+<label>Deployment <select id="scenario">
+<option value="pilot">Four-chain pilot</option><option value="launch" selected>25-chain launch</option>
+<option value="existing">Existing node fleet</option><option value="all">All 30 candidates</option>
+<option value="fleet">Eight-region HA</option>
+</select></label>
+<label>Prices <select id="profile"><option value="lean">Lean</option><option value="base" selected>Base</option><option value="high">High</option></select></label>
+<button type="button" id="reset">Reset inputs</button>
+</div>
+<main>
+<section id="inputs">
+<h2>Deployment assumptions</h2>
+<small>Includes Hub, Osmosis, dYdX and two independent Injective nodes. Other chains use one standard node each.</small>
+</section>
+<section id="quote">
+<div class="total" aria-live="polite"><small>Per month</small><strong id="cost">—</strong><small id="annual"></small></div>
+<div id="warning" role="alert"></div>
+<ul id="lines"></ul>
+<p id="volume"></p>
+</section>
+</main>
+<footer>
+<span>30-day month · Excludes staffing, tax, installation charges and dedicated sentry fleets.</span>
+<a href="costs.md">Rates and assumptions</a>
+</footer>
+<script src="cost-model.js"></script>
+<script>
+"use strict";
+const groups = [
+  ["",["chains","Active chains",4,30],["reuseNodes","Reuse the entire node fleet"],
+    ["regions","Regions",1,10],["perRegion","Readers per region",1,2]],
+  ["Server rates in USD per month",["standard","Standard node"],["busy","Osmosis or dYdX node"],
+    ["injective","Each Injective node"],["broker","Each of three brokers"],["writer","Single origin"],
+    ["edge","Each reader"],["observer","Each external listener"],["operations","Monitoring and backups"],
+    ["extraTransit","Extra traffic charges"]],
+  ["External RPC and ingress",["alchemyMillions","EVM compute units, millions"],["solana","Solana RPC, USD"],
+    ["plan","Cloudflare plan, USD"],["dnsMillions","DNS queries, millions"],
+    ["sessionsMillions","Wallet sessions, millions"],["framesKBps","Frame feed, decimal kB/s"]],
+  ["History and checkpoints",["summaries","Account summaries per second"],["summaryBytes","Compressed bytes per entry"],
+    ["months","Accumulated history, months",1,120],["checkpointGB","Compressed GB per checkpoint"],
+    ["checkpointDays","Retained days",1,30],["classBMillions","Class B requests, millions"],["r2GB","Storage, USD per GB-month"]],
+  ["Optional fee sponsorship",["sponsorships","Sponsored transactions"],["gasUSD","Average USD per transaction"]]
+];
+const byId=id=>document.getElementById(id);
+const usd=n=>n.toLocaleString("en-US",{style:"currency",currency:"USD",maximumFractionDigits:2});
+const fields=new Map();
+function render(){
+  const rows=byId("lines");
+  rows.replaceChildren();
+  try{
+    const config=Object.fromEntries([...fields].map(([name,input])=>[name,input.type==="checkbox"?input.checked:input.valueAsNumber]));
+    const m=CosmosCosts.estimate("launch","base",config);
+    byId("warning").textContent="";
+    byId("cost").textContent=usd(m.total);
+    byId("annual").textContent=usd(m.total*12)+" annualized at this run rate";
+    for(const [line,cost] of Object.entries(m.costs).sort((a,b)=>b[1]-a[1])){
+      const item=document.createElement("li");
+      const value=document.createElement("strong");
+      value.textContent=usd(cost);
+      item.append(line,value);
+      item.style.setProperty("--width",100*cost/m.total+"%");
+      rows.append(item);
+    }
+    byId("volume").textContent=m.chainNodes+" additional chain hosts · "+m.readers+" readers · "+
+      m.monthlyFramesGB.toFixed(0)+" GB/month frame fan-out · "+(m.historyGB+m.retainedGB).toFixed(0)+
+      " GB stored · "+(m.opsA/1e6).toFixed(2)+"M Class A operations/month.";
+  }catch(e){
+    byId("cost").textContent="—";
+    byId("annual").textContent=byId("volume").textContent="";
+    byId("warning").textContent=e.message;
+  }
+}
+function reset(){
+  const p=CosmosCosts.inputs(byId("scenario").value,byId("profile").value);
+  for(const [key,input] of fields){
+    if(input.type==="checkbox")input.checked=p[key];
+    else input.value=p[key];
+  }
+  render();
+}
+for(const [title,...members] of groups){
+  const container=document.createElement(title?"details":"div");
+  if(title){
+    const summary=document.createElement("summary");
+    summary.textContent=title;
+    container.append(summary);
+  }
+  for(const [key,caption,min=0,max] of members){
+    const label=document.createElement("label"),input=document.createElement("input");
+    input.type=key==="reuseNodes"?"checkbox":"number";
+    if(input.type==="number"){
+      input.min=String(min);
+      input.step=max?"1":"any";
+      if(max)input.max=String(max);
+    }
+    input.id=key;
+    label.append(caption,input);
+    input.addEventListener("input",render);
+    container.append(label);
+    fields.set(key,input);
+  }
+  byId("inputs").append(container);
+}
+for(const id of ["scenario","profile"])byId(id).addEventListener("change",reset);
+byId("reset").addEventListener("click",reset);
+reset();
+</script>
+</body>
+</html>

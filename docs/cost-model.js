@@ -1,0 +1,81 @@
+// USD planning inputs for a 30-day month. Replace assumptions with regional
+// quotes and measurements. The same model runs in the browser and the CLI.
+const CosmosCosts = (() => {
+  const base = Object.freeze({
+    chains: 25, reuseNodes: false, regions: 4, perRegion: 1, edge: 25,
+    standard: 85, busy: 147, injective: 198, broker: 70, writer: 147,
+    observer: 8.50, operations: 60, plan: 25, dnsMillions: 2,
+    sessionsMillions: 1.5, alchemyMillions: 150, solana: 49,
+    summaries: 100, summaryBytes: 50, months: 12,
+    checkpointGB: 1.5, checkpointDays: 2, classBMillions: 1,
+    r2GB: 0.0185, framesKBps: 100, extraTransit: 0,
+    sponsorships: 0, gasUSD: 0,
+  });
+  const cases = {
+    lean: {standard:70, busy:100, injective:147, broker:40, writer:85, operations:35,
+      edge:23.37, observer:4.54, alchemyMillions:80, summaries:50, checkpointGB:0.6},
+    base: {},
+    high: {standard:150, busy:198, injective:300, broker:147, writer:250, operations:250,
+      edge:65, observer:25, plan:250, alchemyMillions:500, solana:499,
+      summaries:500, checkpointGB:4, extraTransit:150},
+  };
+  const scenarios = {
+    pilot: {chains:4},
+    launch: {chains:25},
+    existing: {chains:25, reuseNodes:true},
+    all: {chains:30},
+    fleet: {chains:30, regions:8, perRegion:2, plan:250, sessionsMillions:60,
+      dnsMillions:30, classBMillions:20, operations:180},
+  };
+  const integer = (v, min, max) => Number.isInteger(v) && v>=min && v<=max;
+  function inputs(scenario="launch", profile="base", overrides={}) {
+    if(!Object.hasOwn(cases,profile) || !Object.hasOwn(scenarios,scenario))
+      throw new Error("Unknown scenario or profile");
+    const options={...base,...cases[profile],...scenarios[scenario],...overrides};
+    for(const [key,value] of Object.entries(options)){
+      if(!Object.hasOwn(base,key) ||
+        (key==="reuseNodes"? typeof value!=="boolean" : !Number.isFinite(value) || value<0))
+        throw new Error("Invalid input "+key);
+    }
+    if(!integer(options.chains,4,30)||!integer(options.regions,1,10)||!integer(options.perRegion,1,2)||
+       !integer(options.months,1,120)||!integer(options.checkpointDays,1,30))
+      throw new Error("Use 4–30 chains, 1–10 regions, 1–2 readers, 1–120 months and 1–30 checkpoint days");
+    return options;
+  }
+  function estimate(scenario, profile, overrides) {
+    const p=inputs(scenario,profile,overrides);
+    const seconds=30*86400, readers=p.regions*p.perRegion;
+    const summaries=p.summaries*seconds;
+    const pages=Math.ceil(summaries/50);
+    const historyGB=summaries*p.summaryBytes/1e9*p.months;
+    const retainedGB=96*p.checkpointDays*p.checkpointGB;
+    const chunks=p.checkpointGB*1e9/(8*1024*1024);
+    // 15-minute checkpoints, multipart start + completion, latest manifest.
+    const checkpointOps=96*30*(Math.ceil(chunks)+3);
+    const opsA=pages+checkpointOps+3000;
+    const r2=Math.ceil(Math.max(0,historyGB+retainedGB-10))*p.r2GB+
+      Math.ceil(Math.max(0,opsA-1000000)/1000000)*4.5+
+      Math.ceil(Math.max(0,p.classBMillions-10))*.36;
+    const loadBalancer=5+Math.max(0,readers-2)*5+10+
+      Math.ceil(Math.max(0,p.dnsMillions-.5)*2)*.5;
+    const workerRequests=p.sessionsMillions*2;
+    const worker=5+Math.max(0,workerRequests-10)*.30+Math.max(0,workerRequests*3-30)*.02;
+    const evm=Math.min(300,p.alchemyMillions)*.50+Math.max(0,p.alchemyMillions-300)*.45;
+    const costs={
+      "Chain nodes":p.reuseNodes?0:(p.chains-3)*p.standard+2*p.busy+2*p.injective,
+      "Brokers and origin":3*p.broker+p.writer,
+      "Regional readers":readers*p.edge,
+      "External listeners and RPC":4*p.observer+evm+p.solana,
+      "Cloudflare plan, LB and issuer":p.plan+loadBalancer+worker,
+      "R2 history and checkpoints":r2,
+      "Monitoring, backups and extra transit":p.operations+p.extraTransit,
+      "Sponsored gas":p.sponsorships*p.gasUSD,
+    };
+    const total=Object.values(costs).reduce((a,b)=>a+b,0);
+    if(!Number.isFinite(total)) throw new Error("Input too large");
+    return {costs,total,monthlyFramesGB:readers*p.framesKBps*seconds/1e6,
+      historyGB,retainedGB,opsA,readers,chainNodes:p.reuseNodes?0:p.chains+1};
+  }
+  return {base,cases,scenarios,inputs,estimate};
+})();
+if(typeof module!=="undefined")module.exports=CosmosCosts;
