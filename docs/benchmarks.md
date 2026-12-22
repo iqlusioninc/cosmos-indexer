@@ -48,6 +48,8 @@ On the same host and CPU affinity, `BENCH_PROFILE=wallet` at 5 million accounts 
 
 Add `BENCH_PROFILE=varied` or `BENCH_PROFILE=wallet` to the command above and reserve at least 80 GiB on disk. Set `BENCH_KEEP=1` to retain the synthetic checkpoint for repeated restores. These timings used the original streaming compressor. The test starts with a replica database and omits any extra pass to redact an origin. Shared-host load varies between runs. The lookup target held with warm pages. With history the file exceeds a 16 GiB machine's RAM and recovery missed both the 15 s and 30 s targets even before remote transfer. See the [dense budget](costs.md#check-upload-and-recovery-capacity).
 
+A repeat with the [seekable codec](../src/checkpoint.rs) and `EDGE_CHECKPOINT_WORKERS=4` used the same wallet inputs and produced the same database size and response lengths. Compacting and compressing took **52.69 s**. The checkpoint was **8,588,944,276 B** and local verification and restore took **21.61 s**. Full reads measured 17.790 µs p50 and 31.260 µs p99. Unchanged reads measured 1.044 µs and 1.324 µs. The 15 s target remains open. The calculator rounds the object size to 8.6 GB.
+
 ## TCP and browser measurements
 
 The [December 22 hosted core job](https://github.com/iqlusioninc/cosmos-indexer/actions/runs/51173200909/job/158048172223) ran the debug demo on a four-CPU Linux runner with 16,367,488 KiB of memory. It admitted 50,000 separate loopback TCP streams in 40.03 seconds. All stayed open through a further 30 seconds, with zero unexpected closes and a server peak RSS of 1,092,304 KiB. Each stream used a random synthetic key. This tests mostly idle connections. The five-million-account test ran separately.
@@ -60,10 +62,10 @@ Run `target/release/cosmos-edge demo` with a sufficiently high file descriptor l
 
 ```sh
 ulimit -Sn 65536
-CONNECTIONS=50000 HOLD_SECONDS=120 node tools/sse-load.mjs
+CONNECTIONS=50000 HOLD_SECONDS=120 HOT_STREAMS=500 node tools/sse-load.mjs
 ```
 
-The load tool distributes connections across local loopback addresses. Check admission, unplanned closes, CPU, RSS, open descriptors and reactor latency during ramp and hold. This measures TCP without a public TLS proxy. Repeat behind the actual ingress under controlled load.
+The load tool distributes connections across local loopback addresses. When `HOT_STREAMS` is nonzero, that many subscriptions watch the demo's changing account. Each must receive an update during the hold. The tool also makes 100 full reads through the same client event loop. Check admission, unplanned closes, CPU, RSS, open descriptors and reactor latency during ramp and hold. This measures TCP without a public TLS proxy. Repeat behind the actual ingress under controlled load.
 
 The [browser smoke test](../extension/tests/browser.mjs) starts a disposable demo and profile on port 8080. On a desktop or CI runner with Playwright and Chromium installed, run `cd extension && node tests/browser.mjs`. Record both the DOM marker and browser-reported first contentful paint. Paint of a logo or empty shell is insufficient evidence for a cached portfolio.
 

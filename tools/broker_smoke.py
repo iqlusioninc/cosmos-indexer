@@ -104,8 +104,8 @@ def cluster(root,start,passwords):
 
 
 def test(root,stack):
-    def start(args,env=None):
-        proc=subprocess.Popen(args,env=env,start_new_session=True)
+    def start(args,env=None,stderr=None):
+        proc=subprocess.Popen(args,env=env,stderr=stderr,start_new_session=True)
         stack.callback(stop,proc)
         return proc
     certificates(root)
@@ -147,15 +147,27 @@ def test(root,stack):
     subprocess.run([ORIGIN,"seed",config,db,archive],input=data+seal,check=True)
     store=Directory(root/"objects")
     publish(store,EDGE,db,"test",root/"checkpoint.key")
+    # Force a publish while no stream exists, before the cluster can accept
+    # observations. A missing route must preserve both the process and file.
+    stage(1,lines[1].decode())
+    log=root/"forward.log"
+    forward=start([STREAM,"forward"],environment("forward"),stack.enter_context(log.open("wb")))
+    def retrying():
+        require(forward.poll() is None,"forwarder exited before the stream was available")
+        return b"JetStream publish retry" in log.read_bytes()
+    eventually(retrying,10)
+    os.kill(forward.pid,signal.SIGSTOP)
+    require(len(list(spool.glob("*.json")))==1,"lost unacknowledged observation")
     subprocess.run([STREAM,"provision"],env=environment("admin"),check=True,timeout=30)
     require(bounds()==(2,1),"wrong seeded stream")
     recover(store,EDGE,edge,"test",root/"checkpoint.pem",*bounds())
     writer=launch("aggregate")
     reader=launch("replica")
-    launch("forward")
     eventually(lambda:ready(1))
-    stage(1,lines[1].decode())
+    os.kill(forward.pid,signal.SIGCONT)
     eventually(lambda:ready(2))
+    require(forward.poll() is None,"forwarder failed to recover")
+    print("Initial publication retried in the same forwarder and committed at sequence 2",flush=True)
     key=b"\x0a\x10"+bytes.fromhex(run(EDGE,db,"key","118","11"*20))
     status,body=call(port,"/v1/sync",key)
     require(status==200 and (42000000).to_bytes(16,"big") in body,"missing committed balance")

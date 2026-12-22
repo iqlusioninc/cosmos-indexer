@@ -69,7 +69,7 @@ The [five-million-wallet benchmark](benchmarks.md) with recent activity measured
 | R2 total including history | $69.24 | $44.98 |
 | Total monthly cost before any upload overage | $3,651.74 | $3,627.48 |
 
-Reusing the chain hosts drops the 15-minute case to **$1,092 per month**. Using the redundant host counts raises it to **$6,374 per month**. A single checkpoint download takes at least 68.8 s at 1 Gbit/s or 22.9 s at 3 Gbit/s. The local restore alone took 32.34 s. Carry spare serving capacity for failover and price full rebuilds separately from rerouting.
+Reusing the chain hosts drops the 15-minute case to **$1,092 per month**. Using the redundant host counts raises it to **$6,374 per month**. A single checkpoint download takes at least 68.8 s at 1 Gbit/s or 22.9 s at 3 Gbit/s. Local restore alone took 32.34 s with the original streaming format and 21.61 s with four workers and a seekable file. Carry spare serving capacity for failover and price full rebuilds separately from rerouting.
 
 Use `checkpointMinutes` to match the publisher timer. At 15 minutes a 1.5 GB checkpoint costs 4.32 TB of writer uploads every 30 days plus 12.96 GB of new history. The calculator estimates this traffic separately from broker fan-out. Its illustrative 20 TB included allowance applies only to the publisher. Set `writerIncludedTB` and `overagePerTB` from the host contract. A zero overage rate excludes those charges. Include other metered traffic, such as cross-region replication or off-site backups, in `extraTransit`.
 

@@ -9,6 +9,8 @@ import {spawn} from "node:child_process";
 import {setTimeout as pause} from "node:timers/promises";
 import assert from "node:assert/strict";
 import {checkRelay} from "./relay-browser.mjs";
+import {decode,unsigned} from "../dist/wire.js";
+import {formatUnits} from "../dist/portfolio.js";
 
 const root=mkdtempSync(join(tmpdir(),"indexer-browser-"));
 const dist=join(root,"dist");
@@ -50,8 +52,38 @@ try{
   assert.equal(await page.locator("#summary").innerText(),"5 wallet assets",
     await page.locator("#notice").innerText());
   assert.match(await page.locator("#list").innerText(),/Exchange collateral/i);
-  const time=await page.locator("#updated").innerText();
-  await page.waitForFunction(old=>document.querySelector("#updated").innerText!==old,time,{timeout:10000});
+  // The demo gives each tick a unique ATOM value and stamps its summary
+  // before projection. Match the visible row to that timestamp, even if
+  // the page is refreshed by some unrelated request in the meantime.
+  const updates=new Map();
+  const onSync=async r=>{
+    if(r.url()!==api+"/v1/sync" || r.status()!==200)return;
+    const result=decode("SyncResponse",new Uint8Array(await r.body()));
+    if(result.status!==1)return;
+    const coin=result.chains.find(c=>c.chain_id===1)?.balances.find(c=>c.denom_id===1);
+    const last=result.history.flatMap(h=>h.entries).filter(tx=>tx.chain_id===1).at(-1);
+    if(coin && last)updates.set(formatUnits(unsigned(coin.amount),6),Number(last.time_ms));
+  };
+  await page.evaluate(()=>{
+    window.paints=[];
+    new PerformanceObserver(list=>{
+      for(const entry of list.getEntries()){
+        const amount=entry.element?.querySelector("b")?.textContent;
+        if(entry.identifier==="holding" && amount && entry.renderTime>0){
+          window.paints.push([amount,performance.timeOrigin+entry.renderTime]);
+        }
+      }
+    }).observe({type:"element"});
+  });
+  page.on("response",onSync);
+  await page.waitForFunction(()=>new Set(window.paints.map(([amount])=>amount)).size>=6,undefined,{timeout:22000});
+  page.off("response",onSync);
+  const live=new Map();
+  for(const [value,at] of await page.evaluate(()=>window.paints)){
+    if(updates.has(value) && !live.has(value))live.set(value,Number((at-updates.get(value)).toFixed(1)));
+  }
+  console.log("Demo source to holding paint (ms)",JSON.stringify([...live.values()]));
+  assert.ok(live.size>=4 && [...live.values()].every(ms=>ms>=0));
   await page.click("[data-page=transfers]");
   await page.getByText("Save packet references").waitFor();
   await checkRelay(page,api);

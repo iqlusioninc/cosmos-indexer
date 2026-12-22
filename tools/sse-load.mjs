@@ -3,17 +3,23 @@
 import http from "node:http";
 import {setTimeout as pause} from "node:timers/promises";
 import {randomBytes} from "node:crypto";
-import {encode} from "../extension/dist/wire.js";
+import {decode,encode,unhex} from "../extension/dist/wire.js";
 
 const requested=Number(process.env.CONNECTIONS??50000);
 const port=Number(process.env.EDGE_PORT??8080);
 const hold=Number(process.env.HOLD_SECONDS??30);
+const hot=Number(process.env.HOT_STREAMS??0);
+const hub=unhex("4d7ade3dcf34a76b044836df26453f24");
+const notified=new Set();
+let measuring=false;
+if(!Number.isInteger(hot)||hot<0||hot>requested||hot>0 && hold<6)
+  throw new Error("Choose 0 to CONNECTIONS hot streams with at least six seconds of hold time");
 if(!Number.isInteger(requested)||requested<1||requested>50000||!Number.isInteger(hold)||hold<1)
   throw new Error("Invalid connection count or duration");
 const all=new Set();
 let accepted=0,closed=0,events=0,stopping=false;
 function open(i){
-  const body=encode("SyncRequest",{addr_keys:[randomBytes(16)]});
+  const body=encode("SyncRequest",{addr_keys:[i<hot?hub:randomBytes(16)]});
   return new Promise((resolve,reject)=>{
     const request=http.request({host:"127.0.0.1",port,localAddress:"127.0.0."+(1+Math.floor(i/15000)),
       path:"/v1/stream",method:"POST",agent:false,headers:{"Content-Type":"application/x-protobuf",
@@ -22,7 +28,12 @@ function open(i){
         reject(new Error("Expected SSE, got "+res.statusCode));return;
       }
       accepted++;
-      res.on("data",chunk=>{if(chunk.includes("event: sync"))events++});
+      res.on("data",chunk=>{
+        if(chunk.includes("event: sync")){
+          events++;
+          if(measuring && i<hot)notified.add(i);
+        }
+      });
       res.on("error",()=>{});
       resolve();
     });
@@ -36,6 +47,29 @@ function open(i){
     request.end(body);
   });
 }
+async function mixedLoad(){
+  // The client and the many open streams share an event loop. This is an
+  // end-to-end loopback sample under contention, including client scheduling.
+  const full=encode("SyncRequest",{addr_keys:[hub],include_history:true,include_journeys:true});
+  const times=[];
+  const start=performance.now();
+  let last=0n;
+  for(let i=0;i<100;i++){
+    const time=performance.now();
+    const response=await fetch("http://127.0.0.1:"+port+"/v1/sync",{
+      method:"POST",body:full,headers:{"Content-Type":"application/x-protobuf"},
+      signal:AbortSignal.timeout(5000),redirect:"error"});
+    if(!response.ok)throw new Error("Sync returned "+response.status);
+    const result=decode("SyncResponse",new Uint8Array(await response.arrayBuffer()));
+    if(result.status!==2 || result.global_seq<last || !result.chains.some(c=>c.balances.length))
+      throw new Error("Missing or stale demo portfolio");
+    last=result.global_seq;
+    times.push(performance.now()-time);
+    await pause(Math.max(0,start+(i+1)*hold*10-performance.now()));
+  }
+  times.sort((a,b)=>a-b);
+  return {hot,notified:notified.size,full_reads:times.length,p50_ms:times[49],p99_ms:times[98]};
+}
 const start=performance.now();
 try{
   for(let offset=0;offset<requested;offset+=200){
@@ -43,9 +77,10 @@ try{
     if(closed)throw new Error("Stream dropped during ramp");
   }
   const ramp_ms=performance.now()-start;
-  await pause(hold*1000);
-  console.log(JSON.stringify({requested,accepted,open:all.size,closed,events,ramp_ms,hold_seconds:hold}));
-  if(closed || all.size!==requested || accepted!==requested)process.exitCode=1;
+  measuring=true;
+  const traffic=hot?await mixedLoad():await pause(hold*1000);
+  console.log(JSON.stringify({requested,accepted,open:all.size,closed,events,ramp_ms,hold_seconds:hold,traffic}));
+  if(closed || all.size!==requested || accepted!==requested || notified.size!==hot)process.exitCode=1;
 }finally{
   stopping=true;
   for(const req of all)req.destroy();

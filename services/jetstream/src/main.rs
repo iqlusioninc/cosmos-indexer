@@ -5,6 +5,8 @@ use async_nats::{
     jetstream::{
         self,
         consumer::{AckPolicy, DeliverPolicy, pull},
+        context::{PublishError, PublishErrorKind},
+        publish::PublishAck,
         stream::Stream,
     },
 };
@@ -18,7 +20,7 @@ use cosmos_edge::{
     wire::BlockFrame,
 };
 use futures_util::StreamExt;
-use prost::Message;
+use prost::{Message, bytes::Bytes};
 use std::{
     env::var,
     path::{Path, PathBuf},
@@ -95,6 +97,20 @@ fn bounds(stream: &Stream) -> (u64, u64) {
     let state = &stream.cached_info().state;
     (state.first_sequence, state.last_sequence)
 }
+
+// Starting on a surviving broker during a stream election is normal. Do
+// not serve reads or alter the cursor until the stream returns its bounds.
+async fn block_stream(js: &jetstream::Context) -> Result<Stream> {
+    let started = std::time::Instant::now();
+    loop {
+        match js.get_stream(BLOCK_STREAM).await {
+            Ok(stream) => return Ok(stream),
+            Err(error) if started.elapsed() >= Duration::from_secs(15) => return Err(error.into()),
+            Err(_) => tokio::time::sleep(Duration::from_millis(250)).await,
+        }
+    }
+}
+
 async fn tail(stream: &Stream, applied: u64) -> Result<pull::Stream> {
     let (first, last) = bounds(stream);
     let start_sequence = resume(applied, first, last)?;
@@ -190,6 +206,47 @@ async fn replicate(js: jetstream::Context) -> Result<()> {
     }
 }
 
+// A broker can have a metadata leader before the routes for the stream
+// have converged. Keep the exact message ID and bytes until a PubAck. The
+// retry window stays well inside the ten-minute stream deduplication window.
+async fn publish(
+    js: &jetstream::Context,
+    subject: &'static str,
+    headers: HeaderMap,
+    payload: Bytes,
+) -> Result<PublishAck, PublishError> {
+    let started = std::time::Instant::now();
+    let mut delay = Duration::from_millis(100);
+    loop {
+        let result = match js
+            .publish_with_headers(subject, headers.clone(), payload.clone())
+            .await
+        {
+            Ok(future) => future.await,
+            Err(error) => Err(error),
+        };
+        let Err(ref error) = result else {
+            return result;
+        };
+        if !matches!(
+            error.kind(),
+            PublishErrorKind::StreamNotFound
+                | PublishErrorKind::TimedOut
+                | PublishErrorKind::BrokenPipe
+                | PublishErrorKind::MaxAckPending
+        ) || started.elapsed() + delay > Duration::from_secs(20)
+        {
+            return result;
+        }
+        eprintln!(
+            "JetStream publish retry for {subject}: {:?} in {delay:?}",
+            error.kind()
+        );
+        tokio::time::sleep(delay).await;
+        delay = (delay * 2).min(Duration::from_secs(2));
+    }
+}
+
 async fn publish_frame(
     js: &jetstream::Context,
     log: &mut Stream,
@@ -203,36 +260,35 @@ async fn publish_frame(
     }
     let seq = frame.global_seq;
     frame.global_seq = 0;
-    let payload = frame.encode_to_vec();
+    let payload = Bytes::from(frame.encode_to_vec());
     let last = bounds(log).1;
-    if last >= seq {
-        // Recovery after PubAck was lost. A second writer or different stream
-        // must never silently advance the origin cursor.
-        let stored = log.get_raw_message(seq).await?;
-        ensure!(
-            stored.sequence == seq && stored.payload.as_ref() == payload.as_slice(),
-            "publication conflict"
-        );
+    let verify = if last >= seq {
+        true
     } else {
         let mut headers = HeaderMap::new();
         headers.insert(header::NATS_EXPECTED_STREAM, BLOCK_STREAM);
         headers.insert(header::NATS_EXPECTED_LAST_SEQUENCE, (seq - 1).to_string());
         headers.insert(header::NATS_MESSAGE_ID, format!("frame-{seq}"));
-        let ack = js
-            .publish_with_headers(BLOCK_SUBJECT, headers, payload.into())
-            .await?
-            .await?;
-        ensure!(
-            ack.sequence == seq && ack.stream == BLOCK_STREAM,
-            "wrong stream acknowledgement"
-        );
-        if ack.duplicate {
-            let stored = log.get_raw_message(seq).await?;
-            ensure!(
-                BlockFrame::decode(stored.payload)? == frame,
-                "duplicate sequence has conflicting bytes"
-            );
+        match publish(js, BLOCK_SUBJECT, headers, payload.clone()).await {
+            Ok(ack) => {
+                ensure!(
+                    ack.sequence == seq && ack.stream == BLOCK_STREAM,
+                    "wrong stream acknowledgement"
+                );
+                ack.duplicate
+            }
+            Err(error) if matches!(error.kind(), PublishErrorKind::WrongLastSequence) => true,
+            Err(error) => return Err(error.into()),
         }
+    };
+    if verify {
+        // An earlier attempt may have committed while its PubAck was lost.
+        // A conflict must never silently advance the origin cursor.
+        let stored = log.get_raw_message(seq).await?;
+        ensure!(
+            stored.sequence == seq && stored.payload == payload,
+            "publication conflict"
+        );
     }
     origin.confirm(seq)
 }
@@ -257,7 +313,7 @@ async fn aggregate(js: jetstream::Context) -> Result<()> {
     let mut sampler = std::env::var_os("AUDIT_ACTIVE_DIR")
         .map(|dir| Sampler::new(dir.into(), MAX_SAMPLE))
         .transpose()?;
-    let mut log = js.get_stream(BLOCK_STREAM).await?;
+    let mut log = block_stream(&js).await?;
     if let Some(f) = origin.pending()? {
         publish_frame(&js, &mut log, &origin, &mut gate, f).await?;
     }
@@ -322,10 +378,7 @@ async fn forward(js: jetstream::Context) -> Result<()> {
             headers.insert(header::NATS_EXPECTED_STREAM, INPUT_STREAM);
             headers.insert(header::NATS_MESSAGE_ID, input.message_id()?);
             let payload = serde_json::to_vec(&input)?;
-            let ack = js
-                .publish_with_headers(INPUT_SUBJECT, headers, payload.into())
-                .await?
-                .await?;
+            let ack = publish(&js, INPUT_SUBJECT, headers, payload.into()).await?;
             ensure!(ack.stream == INPUT_STREAM);
             std::fs::remove_file(file)?;
         }
@@ -341,7 +394,7 @@ async fn main() -> Result<()> {
         Some("aggregate") => aggregate(js).await,
         Some("replica") => replicate(js).await,
         Some("bounds") => {
-            let (first, last) = bounds(&js.get_stream(BLOCK_STREAM).await?);
+            let (first, last) = bounds(&block_stream(&js).await?);
             println!("{first} {last}");
             Ok(())
         }

@@ -75,7 +75,7 @@ jobs:
           server=$!
           trap 'kill "$server" 2>/dev/null || true' EXIT
           curl -fsS --retry 12 --retry-delay 1 --retry-connrefused "http://127.0.0.1:$EDGE_PORT/healthz"
-          node --max-old-space-size=6144 tools/sse-load.mjs
+          HOT_STREAMS=500 node --max-old-space-size=6144 tools/sse-load.mjs
           grep -E 'VmHWM|Threads' /proc/$server/status
           curl -fsS "http://127.0.0.1:$EDGE_PORT/healthz"
       - name: Verify the typed SDK and exercise a real MV3 browser
