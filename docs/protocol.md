@@ -39,7 +39,7 @@ Normal operation sends a tip every second. Stream closure, protocol errors, miss
 
 ## LMDB and immutable objects
 
-A single writer commits one frame and its sequence atomically before waking subscribers. Each read sees one LMDB transaction. [The binding](../src/db.rs) targets 64-bit Linux and the system LMDB 0.9 ABI. It uses a 64 GiB virtual map and 1,024 reader slots. Read transactions close before waiting on SSE. Do not open multiple handles to the same environment in one process.
+A single writer commits one frame and its sequence atomically before waking subscribers. Each read sees one LMDB transaction. [The binding](../src/db.rs) targets 64-bit Linux and the system LMDB 0.9 ABI. It uses a [configurable virtual map](operations.md#database-capacity) of 64–512 GiB and 1,024 reader slots. Read transactions close before waiting on SSE. Do not open multiple handles to the same environment in one process.
 
 | Tables | Keys or contents |
 | --- | --- |

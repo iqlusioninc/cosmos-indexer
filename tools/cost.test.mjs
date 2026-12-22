@@ -36,6 +36,18 @@ test("writer transfer allowance, download floor and checkpoint cadence",()=>{
   for(const p of [{linkGbps:0},{checkpointMinutes:17},{overagePerTB:-1}])assert.throws(()=>quote(p));
 });
 
+test("R2 multipart size grows to keep uploads within 10,000 parts",()=>{
+  const writes=bytes=>model.estimate("launch","base",{checkpointGB:bytes/1e9,summaries:0}).opsA;
+  const part=8*1024*1024;
+  assert.equal(writes(part-1),3000+2880*3);
+  assert.equal(writes(part),3000+2880*5);
+  assert.equal(writes(10000*part),3000+2880*10004);
+  assert.equal(writes(10000*part+1),3000+2880*5005);
+  assert.equal(writes(512*2**30),3000+2880*8196);
+  assert.throws(()=>writes(512*2**30+1),/512/);
+  assert.throws(()=>writes(Number.MAX_VALUE));
+});
+
 test("measured high-occupancy checkpoint and larger readers",()=>{
   const dense=model.estimate("dense","base");
   assert.equal(dense.total.toFixed(2),"3651.74");

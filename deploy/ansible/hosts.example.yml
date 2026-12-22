@@ -1,4 +1,6 @@
 all:
+  vars:
+    edge_map_gib: 64
   children:
     brokers:
       vars:

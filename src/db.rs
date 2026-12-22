@@ -15,7 +15,21 @@ const CREATE: u32 = 0x40000;
 const NEXT: u32 = 8;
 const SET_RANGE: u32 = 17;
 const SCHEMA: u64 = 2;
-pub const MAP_SIZE: usize = 64 << 30;
+/// Shared bound for LMDB and both sides of checkpoint transfers. LMDB
+/// reserves virtual address space and allocates actual pages on demand.
+pub fn map_size() -> Result<usize> {
+    let value = match std::env::var("EDGE_MAP_GIB") {
+        Err(std::env::VarError::NotPresent) => return Ok(64 << 30),
+        Err(error) => return Err(error.into()),
+        Ok(value) => value,
+    };
+    let gib = value.parse::<usize>().unwrap_or_default();
+    ensure!(
+        (64..=512).contains(&gib) && gib.to_string() == value,
+        "EDGE_MAP_GIB must be a decimal integer from 64 to 512"
+    );
+    Ok(gib << 30)
+}
 
 #[repr(C)]
 struct Val(usize, Ptr);
@@ -95,7 +109,7 @@ const NAMES: [&CStr; 12] = [
     c"recent",
 ];
 
-pub struct Db(Ptr, [u32; NAMES.len()], std::path::PathBuf);
+pub struct Db(Ptr, [u32; NAMES.len()], std::path::PathBuf, usize);
 // LMDB documents that an environment and its committed DBI handles may be
 // shared. Tx and Cursor retain raw pointers and are deliberately !Send.
 unsafe impl Send for Db {}
@@ -122,15 +136,24 @@ impl Drop for Cursor {
 impl Db {
     /// Open once per directory in a process. Share the handle by reference.
     pub fn open(path: &Path) -> Result<Self> {
+        let limit = map_size()?;
         std::fs::create_dir_all(path)?;
         let file = path.join("data.mdb");
+        match std::fs::metadata(&file) {
+            Ok(info) => ensure!(
+                info.len() <= limit as u64,
+                "existing LMDB exceeds EDGE_MAP_GIB"
+            ),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e.into()),
+        }
         let path = CString::new(path.as_os_str().as_encoded_bytes())?;
         let mut ids = [0; NAMES.len()];
         let mut db = unsafe {
             let mut env = null_mut();
             check(mdb_env_create(&mut env))?;
-            let db = Self(env, ids, file);
-            check(mdb_env_set_mapsize(env, MAP_SIZE))?;
+            let db = Self(env, ids, file, limit);
+            check(mdb_env_set_mapsize(env, limit))?;
             check(mdb_env_set_maxdbs(env, NAMES.len() as u32))?;
             check(mdb_env_set_maxreaders(env, 1024))?;
             check(mdb_env_open(env, path.as_ptr(), NO_TLS, 0o600))?;
@@ -161,6 +184,9 @@ impl Db {
     /// File high-water mark. Some of these pages can be reused by LMDB.
     pub fn file_bytes(&self) -> Result<u64> {
         Ok(std::fs::metadata(&self.2)?.len())
+    }
+    pub fn map_bytes(&self) -> u64 {
+        self.3 as u64
     }
     pub fn copy(&self, path: &Path) -> Result<()> {
         let path = CString::new(path.as_os_str().as_encoded_bytes())?;

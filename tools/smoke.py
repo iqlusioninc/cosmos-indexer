@@ -14,7 +14,7 @@ def call(path, body=None):
 
 with tempfile.TemporaryDirectory() as db:
     with subprocess.Popen(["target/debug/cosmos-edge", "serve"],
-                          env=dict(os.environ, EDGE_DB=db),
+                          env=dict(os.environ, EDGE_DB=db, EDGE_MAP_GIB="96"),
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as edge:
         try:
             assert edge.stdout.readline() == b"0\n"
@@ -46,7 +46,7 @@ with tempfile.TemporaryDirectory() as db:
             assert "cosmos_edge_summaries_total 0" in report
             assert "cosmos_edge_stream_opens_total 1" in report
             assert "cosmos_edge_sync_total 2" in report
-            assert f"cosmos_edge_lmdb_map_bytes {64 << 30}" in report
+            assert f"cosmos_edge_lmdb_map_bytes {96 << 30}" in report
             for payload, expected in [(b"\xff"*4, 503), (bytes(11)+b"\x01", 200)]:
                 edge.stdin.write(payload)
                 edge.stdin.flush()

@@ -9,7 +9,7 @@ import sys
 import time
 
 from soak import USAGE, advance, read, require
-from storage import verify_identity
+from storage import map_bytes, verify_identity
 
 
 def observe(first, last, elapsed, min_summaries=50, sync_overhead_bytes=None, min_syncs=100):
@@ -63,7 +63,7 @@ def checkpoint_size(manifest, key, stream, seq):
     require(key and stream, "supply the pinned public key and stream for the manifest")
     data = verify_identity(manifest, stream, key)
     size = data.get("size")
-    require(type(size) is int and 0 < size <= 64 << 30 and data["snapshot_seq"] <= seq,
+    require(type(size) is int and 0 < size <= map_bytes() and data["snapshot_seq"] <= seq,
             "invalid checkpoint size or sequence")
     require(-30 <= time.time() - data["created"] <= 10800, "stale or future snapshot")
     return size / 1e9

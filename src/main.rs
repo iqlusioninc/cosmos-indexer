@@ -259,6 +259,7 @@ fn install_replica(
 }
 async fn metrics(State(a): State<App>) -> Result<String, Code> {
     use std::fmt::Write as _;
+    let map_bytes = a.db.map_bytes();
     let (tips, file_bytes) = tokio::task::spawn_blocking(move || -> Result<_> {
         Ok((state::tips(&a.db.begin(false)?)?, a.db.file_bytes()?))
     })
@@ -277,7 +278,7 @@ async fn metrics(State(a): State<App>) -> Result<String, Code> {
         ("sync_bytes_total", f.sync_bytes),
         ("stream_opens_total", f.next),
         ("lmdb_file_bytes", file_bytes),
-        ("lmdb_map_bytes", db::MAP_SIZE as u64),
+        ("lmdb_map_bytes", map_bytes),
         ("future_observations_total", f.skew),
         ("ready", u64::from(f.ready())),
         ("applied_seq", f.applied),

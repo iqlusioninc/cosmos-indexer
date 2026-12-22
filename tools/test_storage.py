@@ -1,15 +1,41 @@
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from replica import recover
-from storage import Directory, MANIFEST, SizedWriter, canonical, publish, restore, run, signature, upload_archive
+from storage import (Directory, MANIFEST, SizedWriter, canonical, map_bytes, max_index, publish,
+                     restore, run, signature, upload_archive)
 
 
 class Checkpoints(unittest.TestCase):
+    def test_map_and_checkpoint_limits_agree(self):
+        binary = "target/debug/cosmos-edge"
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ):
+            db = Path(tmp) / "db"
+            for value in ["", "0", "63", "513", "x", "064", " 96", "+64", "９６"]:
+                os.environ["EDGE_MAP_GIB"] = value
+                with self.assertRaisesRegex(ValueError, "EDGE_MAP_GIB"):
+                    restore(None, binary, db, "BLOCKS", None)
+                status = subprocess.run([binary, "inspect"], env=dict(os.environ, EDGE_DB=str(db)),
+                                        capture_output=True)
+                self.assertNotEqual(status.returncode, 0)
+                self.assertIn(b"EDGE_MAP_GIB", status.stderr)
+                self.assertFalse(db.exists())
+            del os.environ["EDGE_MAP_GIB"]
+            self.assertEqual(map_bytes(), 64 << 30)
+            for gib in (64, 96, 128, 512):
+                os.environ["EDGE_MAP_GIB"] = str(gib)
+                report = json.loads(run(binary, db, "inspect"))
+                self.assertEqual(map_bytes(), gib << 30)
+                self.assertEqual(report["lmdb_map_bytes"], map_bytes())
+                self.assertLess(report["lmdb_file_bytes"], 1 << 20)
+                self.assertEqual(max_index(), gib * 128 * 40 + 17)
+
     def test_stream_enforces_exact_byte_count_and_short_writes(self):
         out = io.BytesIO()
         sink = SizedWriter(out, 3)
@@ -62,6 +88,7 @@ class Checkpoints(unittest.TestCase):
             self.assertEqual(restore(store, binary, boot, "BLOCKS", public), payload)
             self.assertEqual(json.loads(run(binary, boot, "inspect"))["seq"], 1)
 
+    @patch.dict(os.environ, EDGE_MAP_GIB="128")
     def test_signed_restore_and_tail(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

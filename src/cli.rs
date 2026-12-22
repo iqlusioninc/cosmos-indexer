@@ -25,7 +25,7 @@ pub fn inspect(path: &Path) -> Result<()> {
             "dict":tx.number(b"dict")?,
             "schema":tx.number(b"schema")?,
             "lmdb_file_bytes":db.file_bytes()?,
-            "lmdb_map_bytes":db::MAP_SIZE,
+            "lmdb_map_bytes":db.map_bytes(),
             "tips":state::tips(&tx)?
         })
     );

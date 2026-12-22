@@ -10,6 +10,7 @@ Group=cosmos-indexer
 WorkingDirectory={{ home_dir }}
 Environment=PATH=/opt/cosmos-indexer:/usr/bin:/bin
 Environment=TMPDIR={{ home_dir }}/tmp
+Environment=EDGE_MAP_GIB={{ edge_map_gib | default(64) | int }}
 EnvironmentFile={{ config_dir }}/{{ item }}.env
 ExecStart={{ units[item] }}
 {% if item in intervals %}

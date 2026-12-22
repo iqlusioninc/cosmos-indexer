@@ -73,6 +73,8 @@ const CosmosCosts = (() => {
       throw new Error("Use one or two node copies and one or two origin hosts");
     if(![5,10,15,20,30,60].includes(options.checkpointMinutes))
       throw new Error("Choose 5, 10, 15, 20, 30 or 60 minutes between checkpoints");
+    if(options.checkpointGB>512*2**30/1e9)
+      throw new Error("Checkpoint exceeds the 512 GiB maximum map size");
     if(options.linkGbps<=0)throw new Error("Enter a positive download speed");
     if(!Number.isSafeInteger(options.monthlyUsers))throw new Error("Enter a whole user count");
     if(!options.reuseNodes && (!integer(options.reuseStandard,0,(options.chains-3)*options.copies) ||
@@ -99,7 +101,9 @@ const CosmosCosts = (() => {
     const overageTB=Math.max(0,writerUploadTB-p.writerIncludedTB);
     const downloadSeconds=8*p.checkpointGB/p.linkGbps;
     const tailMB=p.framesKBps*p.checkpointMinutes*60/1000;
-    const chunks=p.checkpointGB*1e9/(8*1024*1024);
+    // Match s3transfer's ChunksizeAdjuster and the R2 limit of 10,000 parts.
+    let chunks=p.checkpointGB*1e9/(8*1024*1024);
+    while(chunks>10000)chunks/=2;
     // Includes the frame index, signed manifest and any multipart start and completion.
     const checkpointOps=perDay*30*(chunks===0?0:chunks<1?3:Math.ceil(chunks)+4);
     const opsA=pages+checkpointOps+3000;

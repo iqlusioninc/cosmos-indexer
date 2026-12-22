@@ -2,6 +2,7 @@
 //! of the compact LMDB. Old streaming decoders skip the final seek table.
 //! https://github.com/facebook/zstd/blob/dev/contrib/seekable_format/zstd_seekable_compression_format.md
 use anyhow::{Context, Result, ensure};
+use cosmos_edge::db::map_size;
 use sha2::{Digest, Sha256};
 use std::{
     fs::File,
@@ -12,12 +13,10 @@ use std::{
 };
 
 const BLOCK: usize = 8 << 20;
-const LIMIT: usize = 64 << 30;
 const SKIPPABLE: u32 = 0x184D_2A5E;
 const SEEKABLE: u32 = 0x8F92_EAB1;
 const FOOTER: usize = 9;
 const HEADER: usize = 8;
-const INDEX_LIMIT: usize = (LIMIT / BLOCK) * 40 + HEADER + FOOTER;
 
 fn workers(frames: usize) -> Result<usize> {
     let n = match std::env::var("EDGE_CHECKPOINT_WORKERS") {
@@ -37,8 +36,9 @@ fn emit(file: &mut File, hash: &mut Sha256, bytes: &[u8]) -> Result<()> {
 }
 
 pub(super) fn pack(source: &File, target: &mut File) -> Result<(String, Vec<u8>)> {
+    let limit = map_size()?;
     let size = usize::try_from(source.metadata()?.len())?;
-    ensure!((8192..=LIMIT).contains(&size), "invalid LMDB size");
+    ensure!((8192..=limit).contains(&size), "invalid LMDB size");
     let frames = size.div_ceil(BLOCK);
     let count = workers(frames)?;
     let mut index_bytes = Vec::with_capacity(HEADER + frames * 40 + FOOTER);
@@ -91,7 +91,7 @@ pub(super) fn pack(source: &File, target: &mut File) -> Result<(String, Vec<u8>)
     table.extend(SEEKABLE.to_le_bytes());
     emit(target, &mut hash, &table)?;
     ensure!(
-        target.metadata()?.len() <= LIMIT as u64,
+        target.metadata()?.len() <= limit as u64,
         "checkpoint exceeds object limit"
     );
     // The signed manifest commits separately to this optional index. A reader
@@ -113,6 +113,7 @@ fn word(data: &[u8]) -> usize {
 }
 
 fn seek_table(file: &File, length: usize) -> Result<Option<Vec<Frame>>> {
+    let limit = map_size()?;
     if length < FOOTER {
         return Ok(None);
     }
@@ -123,7 +124,7 @@ fn seek_table(file: &File, length: usize) -> Result<Option<Vec<Frame>>> {
     }
     let n = word(&footer);
     ensure!(
-        footer[4] == 0 && (1..=LIMIT / BLOCK).contains(&n),
+        footer[4] == 0 && (1..=limit / BLOCK).contains(&n),
         "invalid checkpoint index"
     );
     let mut table = vec![0; HEADER + n * 8 + FOOTER];
@@ -131,17 +132,17 @@ fn seek_table(file: &File, length: usize) -> Result<Option<Vec<Frame>>> {
         .checked_sub(table.len())
         .context("truncated seek table")?;
     file.read_exact_at(&mut table, start as u64)?;
-    let (frames, covered) = parse_table(&table)?;
+    let (frames, covered) = parse_table(&table, limit)?;
     ensure!(covered == start, "seek table does not cover checkpoint");
     Ok(Some(frames))
 }
 
-fn parse_table(table: &[u8]) -> Result<(Vec<Frame>, usize)> {
+fn parse_table(table: &[u8], limit: usize) -> Result<(Vec<Frame>, usize)> {
     ensure!(table.len() >= HEADER + FOOTER);
     let (entries, footer) = table.split_at(table.len() - FOOTER);
     let n = word(footer);
     ensure!(
-        (1..=LIMIT / BLOCK).contains(&n)
+        (1..=limit / BLOCK).contains(&n)
             && entries.len() == HEADER + n * 8
             && footer[4] == 0
             && word(&footer[5..]) == SEEKABLE as usize
@@ -168,7 +169,7 @@ fn parse_table(table: &[u8]) -> Result<(Vec<Frame>, usize)> {
         pos += packed;
     }
     ensure!(
-        pos + table.len() <= LIMIT,
+        pos + table.len() <= limit,
         "checkpoint exceeds object limit"
     );
     Ok((frames, pos))
@@ -234,10 +235,12 @@ pub(super) fn stream(
     index_digest: &str,
     target: &File,
 ) -> Result<()> {
+    let limit = map_size()?;
+    let index_limit = limit / BLOCK * 40 + HEADER + FOOTER;
     let mut data = Vec::new();
-    index.take(INDEX_LIMIT as u64 + 1).read_to_end(&mut data)?;
+    index.take(index_limit as u64 + 1).read_to_end(&mut data)?;
     ensure!(
-        (HEADER + FOOTER + 40..=INDEX_LIMIT).contains(&data.len()),
+        (HEADER + FOOTER + 40..=index_limit).contains(&data.len()),
         "bad index size"
     );
     ensure!(
@@ -246,13 +249,13 @@ pub(super) fn stream(
     );
     let n = word(&data[data.len() - FOOTER..]);
     ensure!(
-        (1..=LIMIT / BLOCK).contains(&n) && n * 40 + HEADER + FOOTER == data.len(),
+        (1..=limit / BLOCK).contains(&n) && n * 40 + HEADER + FOOTER == data.len(),
         "bad index length"
     );
     let (hashes, table) = data.split_at(n * 32);
-    let (frames, _) = parse_table(table)?;
+    let (frames, _) = parse_table(table, limit)?;
     let size = (n - 1) * BLOCK + frames[n - 1].raw;
-    ensure!((8192..=LIMIT).contains(&size), "invalid LMDB size");
+    ensure!((8192..=limit).contains(&size), "invalid LMDB size");
     target.set_len(size as u64)?;
     let count = workers(n)?;
     let mut hash = Sha256::new();
@@ -334,8 +337,9 @@ pub(super) fn stream(
 
 pub(super) fn unpack(mut source: &File, digest: &str, mut target: &File) -> Result<()> {
     use std::io::Seek;
+    let limit = map_size()?;
     let len = usize::try_from(source.metadata()?.len())?;
-    ensure!((1..=LIMIT).contains(&len), "invalid checkpoint size");
+    ensure!((1..=limit).contains(&len), "invalid checkpoint size");
     // Verify before passing data to the decoder or opening an LMDB environment.
     let mut hash = Sha256::new();
     source.rewind()?;
@@ -353,10 +357,10 @@ pub(super) fn unpack(mut source: &File, digest: &str, mut target: &File) -> Resu
         None => {
             source.rewind()?;
             let decoder = zstd::Decoder::new(source)?;
-            std::io::copy(&mut decoder.take(LIMIT as u64 + 1), &mut target)?
+            std::io::copy(&mut decoder.take(limit as u64 + 1), &mut target)?
         }
     };
-    ensure!((8192..=LIMIT as u64).contains(&size), "invalid LMDB size");
+    ensure!((8192..=limit as u64).contains(&size), "invalid LMDB size");
     target.sync_all()?;
     Ok(())
 }

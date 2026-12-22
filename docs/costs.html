@@ -124,6 +124,7 @@ function render(){
     if(m.overageTB>0)warnings.push("Writer uploads exceed the allowance by "+m.overageTB.toFixed(2)+
       " TB."+(config.overagePerTB===0?" Check the overage rate.":""));
     if(m.downloadSeconds>=15)warnings.push("The checkpoint download alone misses the 15-second recovery goal.");
+    if(config.checkpointGB>=64*2**30/1e9)warnings.push("Check the uncompressed size and increase EDGE_MAP_GIB before publishing.");
     if(m.readers===20)warnings.push("This uses all 20 standard load balancer endpoints.");
     if(m.readerOverageTB>0)warnings.push("Reader traffic exceeds the allowance by "+m.readerOverageTB.toFixed(2)+" TB.");
     byId("warning").textContent=warnings.join(" ");

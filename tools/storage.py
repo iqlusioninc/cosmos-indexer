@@ -26,12 +26,23 @@ MANIFEST = "v2/latest.json"
 LOCAL_IDENTITY = ".edge-checkpoint.json"
 MAX_MANIFEST = 8192
 PART_BYTES = 8 * 1024 * 1024
-MAX_INDEX = 40 * 8192 + 17
+FRAME_BYTES = 8 * 1024 * 1024
 
 
 def require(condition, reason):
     if not condition:
         raise ValueError(reason)
+
+
+def map_bytes():
+    value = os.environ.get("EDGE_MAP_GIB", "64")
+    require(re.fullmatch(r"[1-9][0-9]{1,2}", value) and 64 <= int(value) <= 512,
+            "EDGE_MAP_GIB must be a decimal integer from 64 to 512")
+    return int(value) << 30
+
+
+def max_index():
+    return 40 * (map_bytes() // FRAME_BYTES) + 17
 
 
 def canonical(value):
@@ -174,13 +185,15 @@ def run(binary, db, *args):
 
 
 def publish(store, binary, db, stream, key):
+    limit = map_bytes()
     require((db / "data.mdb").is_file(), "source database missing")
     with tempfile.TemporaryDirectory() as tmp:
         file = Path(tmp) / "snapshot.zst"
         index = Path(tmp) / "snapshot.idx"
         seq, digest = run(binary, db, "snapshot", file, index).split()
         require(int(seq) > 0, "refusing to publish empty replica")
-        require(57 <= index.stat().st_size <= MAX_INDEX, "invalid checkpoint index")
+        require(57 <= index.stat().st_size <= max_index(), "invalid checkpoint index")
+        require(0 < file.stat().st_size <= limit, "invalid checkpoint size")
         index_hash = hashlib.sha256(index.read_bytes()).hexdigest()
         payload = dict(schema=2, snapshot_seq=int(seq), sha256=digest, index_sha256=index_hash,
                        size=file.stat().st_size, created=int(time.time()), stream=stream)
@@ -212,6 +225,7 @@ def sync_directory(path):
 
 
 def restore(store, binary, db, stream, key, minimum=1, max_age=10800, maximum=None):
+    limit = map_bytes()
     require(not db.exists(), "restore requires a new directory")
     db.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=db.parent) as tmp:
@@ -222,7 +236,7 @@ def restore(store, binary, db, stream, key, minimum=1, max_age=10800, maximum=No
         require(maximum is None or seq <= maximum, "checkpoint ahead of stream")
         require(1 <= minimum <= seq and -30 <= time.time() - payload["created"] <= max_age,
                 "old or future checkpoint")
-        require(re.fullmatch("[0-9a-f]{64}", digest) and type(size) is int and 0 < size <= (64 << 30),
+        require(re.fullmatch("[0-9a-f]{64}", digest) and type(size) is int and 0 < size <= limit,
                 "bad snapshot descriptor")
         snapshot = f"v2/checkpoints/{digest}.lmdb.zst"
         staged = Path(tmp) / "unpacked"
@@ -230,7 +244,7 @@ def restore(store, binary, db, stream, key, minimum=1, max_age=10800, maximum=No
             index_hash = payload["index_sha256"]
             require(re.fullmatch("[0-9a-f]{64}", index_hash), "bad index descriptor")
             index = Path(tmp) / "snapshot.idx"
-            store.get(f"v2/checkpoints/{index_hash}.idx", index, MAX_INDEX)
+            store.get(f"v2/checkpoints/{index_hash}.idx", index, max_index())
             require(hashlib.sha256(index.read_bytes()).hexdigest() == index_hash, "bad index digest")
             # The child authenticates each compressed frame against the index
             # before decoding it. A partial object cannot pass the final hash.

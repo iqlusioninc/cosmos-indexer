@@ -103,7 +103,7 @@ def cluster(root,start,passwords):
     return servers,",".join("tls://"+v["broker_dns"]+":4222" for v in hosts.values())
 
 
-def test(root,stack):
+def start_cluster(root,stack):
     def start(args,env=None,stderr=None):
         proc=subprocess.Popen(args,env=env,stderr=stderr,start_new_session=True)
         stack.callback(stop,proc)
@@ -113,6 +113,17 @@ def test(root,stack):
     for role,value in passwords.items():
         (root/(role+".password")).write_text(value)
     servers,url=cluster(root,start,passwords)
+    def environment(role):
+        return dict(os.environ,NATS_URL=url,NATS_USER=role,NATS_PASSWORD_FILE=str(root/(role+".password")),
+                    NATS_CA=str(root/"broker-ca.pem"),STREAM_BOOTSTRAP="seeded",EDGE_BINARY=EDGE,
+                    INDEXER_SPOOL=str(root/"spool"),INDEXER_REGISTRY=str(root/"registry.json"),
+                    ORIGIN_DB=str(root/"writer"),EDGE_DB=str(root/"reader"),
+                    EDGE_ARCHIVE=str(root/"archive"),EDGE_PORT="18080")
+    return servers,start,environment
+
+
+def test(root,stack):
+    servers,start,environment=start_cluster(root,stack)
     registry=json.loads(Path("examples/registry.json").read_bytes())
     for c in registry["chains"]:
         c["enabled"]=c["id"]==1
@@ -122,11 +133,6 @@ def test(root,stack):
     spool.mkdir()
     port=18080
     db,edge,archive=root/"writer",root/"reader",root/"archive"
-    def environment(role):
-        return dict(os.environ,NATS_URL=url,NATS_USER=role,NATS_PASSWORD_FILE=str(root/(role+".password")),
-                    NATS_CA=str(root/"broker-ca.pem"),STREAM_BOOTSTRAP="seeded",EDGE_BINARY=EDGE,
-                    INDEXER_SPOOL=str(spool),INDEXER_REGISTRY=str(config),ORIGIN_DB=str(db),
-                    EDGE_DB=str(edge), EDGE_ARCHIVE=str(archive),EDGE_PORT=str(port))
     def launch(role):
         return start([STREAM,role],environment(role))
     def bounds():

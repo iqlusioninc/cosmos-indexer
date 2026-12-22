@@ -39,6 +39,8 @@
           - services | difference(units.keys() | list) | length == 0
           - services | unique | length == services | length
           - (checkpoint_minutes | default(15) | string) in ['5', '10', '15', '20', '30', '60']
+          - (edge_map_gib | default(64) | string) is match('^[1-9][0-9]{1,2}$')
+          - (edge_map_gib | default(64) | int) >= 64 and (edge_map_gib | default(64) | int) <= 512
           - "'replica' not in services or ('aggregate' not in services and 'checkpoint' not in services)"
           - "'tunnel' not in services or 'replica' in services"
           - "'broker' not in services or groups['brokers'] | length == 3"

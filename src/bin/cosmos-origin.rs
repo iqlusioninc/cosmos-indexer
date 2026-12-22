@@ -52,6 +52,28 @@ fn private_copy(from: &Path, to: &Path) -> Result<()> {
 
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if let [cmd, config] = args.as_slice()
+        && cmd == "check-registry"
+    {
+        let registry = Registry::load(Path::new(config))?;
+        ensure!(
+            registry.dictionary.version == 1,
+            "expected the initial dictionary"
+        );
+        let staging = tempfile::tempdir()?;
+        cosmos_edge::archive::dictionary(staging.path(), registry.dictionary)?;
+        let enabled: Vec<_> = registry
+            .chains
+            .iter()
+            .filter(|c| c.enabled)
+            .map(|c| c.id)
+            .collect();
+        println!(
+            "{}",
+            serde_json::json!({"enabled":enabled,"chains":registry.chains.len()})
+        );
+        return Ok(());
+    }
     if let [cmd, db, target] = args.as_slice()
         && cmd == "copy-private"
     {
