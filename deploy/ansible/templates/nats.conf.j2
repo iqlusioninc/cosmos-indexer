@@ -1,0 +1,69 @@
+server_name: "{{ inventory_hostname }}"
+listen: "{{ broker_address }}:4222"
+client_advertise: "{{ broker_dns }}:4222"
+http: "127.0.0.1:8222"
+max_payload: 33554432
+max_pending: 134217728
+jetstream {
+  store_dir: "/var/lib/cosmos-indexer/jetstream"
+  max_file_store: {{ nats_store_bytes }}
+}
+tls {
+  cert_file: "/etc/cosmos-indexer/broker.pem"
+  key_file: "/etc/cosmos-indexer/broker.key"
+  ca_file: "/etc/cosmos-indexer/broker-ca.pem"
+  timeout: 5
+}
+cluster {
+  name: "COSMOS"
+  listen: "{{ broker_address }}:6222"
+  advertise: "{{ broker_dns }}:6222"
+  routes: [
+{% for peer in groups['brokers'] | difference([inventory_hostname]) %}
+    "nats-route://{{ hostvars[peer].broker_dns }}:6222",
+{% endfor %}
+  ]
+  tls {
+    cert_file: "/etc/cosmos-indexer/broker.pem"
+    key_file: "/etc/cosmos-indexer/broker.key"
+    ca_file: "/etc/cosmos-indexer/broker-ca.pem"
+    verify: true
+    timeout: 5
+  }
+}
+# Use bcrypt hashes from a private inventory. Only admins can create streams.
+authorization {
+  users: [
+    { user: "admin", password: "{{ admin_hash }}" },
+    {
+      user: "forward", password: "{{ forward_hash }}",
+      permissions: {
+        publish: ["cosmos.observations"]
+        subscribe: ["_INBOX.forward.>"]
+      }
+    },
+    {
+      user: "aggregate", password: "{{ aggregate_hash }}",
+      permissions: {
+        publish: [
+          "$JS.API.STREAM.INFO.OBSERVATIONS", "$JS.API.CONSUMER.CREATE.OBSERVATIONS",
+          "$JS.API.CONSUMER.CREATE.OBSERVATIONS.>", "$JS.API.CONSUMER.INFO.OBSERVATIONS.*",
+          "$JS.API.CONSUMER.MSG.NEXT.OBSERVATIONS.*", "$JS.API.CONSUMER.DELETE.OBSERVATIONS.*",
+          "$JS.API.STREAM.INFO.BLOCKS", "$JS.API.STREAM.MSG.GET.BLOCKS", "cosmos.frames"
+        ]
+        subscribe: ["_INBOX.aggregate.>"]
+      }
+    },
+    {
+      user: "replica", password: "{{ replica_hash }}",
+      permissions: {
+        publish: [
+          "$JS.API.STREAM.INFO.BLOCKS", "$JS.API.CONSUMER.CREATE.BLOCKS",
+          "$JS.API.CONSUMER.CREATE.BLOCKS.>", "$JS.API.CONSUMER.INFO.BLOCKS.*",
+          "$JS.API.CONSUMER.MSG.NEXT.BLOCKS.*", "$JS.API.CONSUMER.DELETE.BLOCKS.*"
+        ]
+        subscribe: ["_INBOX.replica.>"]
+      }
+    }
+  ]
+}

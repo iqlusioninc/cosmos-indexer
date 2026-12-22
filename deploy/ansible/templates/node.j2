@@ -1,0 +1,32 @@
+[Unit]
+Description=Cosmos non-signing index node {{ chain_number }}
+After=network-online.target cosmos-forward.service
+Wants=network-online.target cosmos-forward.service
+
+[Service]
+User=cosmos-indexer
+Group=cosmos-indexer
+WorkingDirectory={{ node_home }}
+Environment=HOME={{ node_home }}
+EnvironmentFile={{ config_dir }}/node.env
+ExecStart={{ bin_dir }}/chain-node start --home {{ node_home }}
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=120
+LimitNOFILE=262144
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ReadWritePaths={{ node_home }} {{ home_dir }}/spool
+InaccessiblePaths={{ config_dir }}
+
+[Install]
+WantedBy=multi-user.target

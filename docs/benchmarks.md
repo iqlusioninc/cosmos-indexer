@@ -1,0 +1,72 @@
+# Performance evidence and launch gates
+
+## Local measurements
+
+These are two development runs on 2026-12-22. Both used an Intel Xeon Gold 6334 Linux x86-64 host with about 125 GiB of RAM, CPU affinity restricted to logical CPUs 0–3 and the release profile. The second run followed changes to integer encoding. Filesystem caching, background load and build revisions can change tails. Neither run imposed a 16 GiB memory limit.
+
+| Workload | First run | Second run |
+| --- | ---: | ---: |
+| Build 5 million accounts × 25 chains | 363.03 s | 362.34 s |
+| LMDB data file | 10,425,212,928 B | 10,425,212,928 B |
+| Full portfolio read p50 | 9.438 µs | 8.203 µs |
+| Full portfolio read p99 | 785.837 µs | 15.368 µs |
+| Unchanged read p50 | 0.961 µs | 0.940 µs |
+| Unchanged read p99 | 5.584 µs | 1.192 µs |
+| Compact and compress | 30.92 s | 30.57 s |
+| Compressed file | 542,292,080 B | 542,293,918 B |
+| Verify and restore local file | 9.99 s | 10.15 s |
+| Open 50,000 in-process SSE response bodies | 565 ms | 618 ms |
+| Notify one subscriber | 806 µs | 861 µs |
+
+[The benchmark](../src/tests.rs) writes one identical nonzero balance per account per chain in batches of 5,000. Each of 10,000 deterministic keys gets a full read followed by an unchanged read. Timings include the read transaction and portfolio construction. They exclude network, encoding, authentication and simultaneous writes. Highly repetitive values compress especially well. The synthetic population has no staking, transaction history or transfers. Real account skew and entropy matter. A fast local restore leaves little margin for downloading a checkpoint and applying a tail within 15 seconds.
+
+```sh
+mkdir -p target/bench-tmp
+export TMPDIR="$PWD/target/bench-tmp"
+ACCOUNTS=5000000 BENCH_CHECKPOINT=1 taskset -c 0-3 cargo test --locked --release \
+  lookup_benchmark -- --ignored --nocapture
+STREAMS=50000 taskset -c 0-3 cargo test --locked --release \
+  streams_benchmark -- --ignored --nocapture
+```
+
+Choose CPUs in your allowed set. Reserve at least 40 GiB of temporary storage. For a smoke run use `ACCOUNTS=10000` and omit `BENCH_CHECKPOINT`. Measure a real checkpoint from request start until `/healthz` becomes ready. Retain download, verification, decompression, tail size, replay time and total wall time separately.
+
+## TCP and browser measurements
+
+Run `target/release/cosmos-edge demo` with a sufficiently high file descriptor limit in an isolated environment. Build the extension first. Run the load client on loopback with its own matching descriptor limit.
+
+```sh
+ulimit -n 131072
+CONNECTIONS=50000 HOLD_SECONDS=120 node tools/sse-load.mjs
+```
+
+The load tool distributes connections across local loopback addresses. Check admission, unplanned closes, CPU, RSS, open descriptors and reactor latency during ramp and hold. This measures TCP without a public TLS proxy. Repeat behind the actual ingress under controlled load.
+
+The [browser smoke test](../extension/tests/browser.mjs) starts a disposable demo and profile on port 8080. On a desktop or CI runner with Playwright and Chromium installed, run `cd extension && node tests/browser.mjs`. Record both the DOM marker and browser-reported first contentful paint. Paint of a logo or empty shell is insufficient evidence for a cached portfolio.
+
+For a paired comparison, use [the sample configuration](../examples/compare.json) and two dedicated Chromium test profiles with identical public test accounts and chains. Use a locally installed, versioned reference build you are authorized to benchmark. Never copy personal profiles or funded keys. Configure CSS selectors that match the first **populated holding** in each extension. Confirm the selection visually for each version. The runner opens the given profiles, so keep both browsers closed before starting.
+
+```sh
+node extension/tests/compare.mjs target/compare.local.json > target/results.jsonl
+```
+
+Runs alternate browser order and include a newly started browser with a persisted account and a warm popup reopen. They do not measure onboarding or clearing a wallet. The runner records versions, region, first populated DOM time and FCP separately. A timeout invalidates the batch. Use at least 100 paired rounds per region for exploratory p99 and more for tail decisions. Repeat in the US, EU and APAC, documenting hardware, network, cache state, authentication and wallet versions. No reference-wallet speedup has been measured here.
+
+## Network probes and fault injection
+
+* Use a curl build with HTTP/3 and Zstandard support. Run `PROBE_REGION=fra PROBE_ORIGIN=https://edge.example.org PROBE_TOKEN_FILE=/run/secrets/probe node tools/probe.mjs` from each controlled probe location. Provide a **synthetic** `PROBE_KEY` and set `PROBE_SEQ` and `PROBE_DICT` for a warm-cursor trial. Omit the bearer and use `PROBE_ORIGIN=https://assets.example.org PROBE_HISTORY=$DIGEST` for a sealed page. The probe requires genuine HTTP/3, verifies responses and separates the first request.
+* Run `python3 tools/broker_smoke.py` with the two debug builds, Jinja2, OpenSSL and `nats-server` on PATH. This uses a disposable three-member TLS cluster, simulates a stalled feed, stops the writer and a broker, then recovers a replica from an earlier signed checkpoint. It does not alter production state.
+* Run `python3 tools/soak.py --chains 1,2,3` on a replica under controlled synthetic load. Specify **every** enabled chain for launch. The default duration is seven days. It checks availability, height progression, lag, heartbeat and agreement between counter deltas and sequence changes. Retain the daily audit results too. An interrupted or stale sample fails the run.
+
+## Release criteria
+
+| Phase | Evidence still required for launch |
+| --- | --- |
+| 1. Replica | Repeat p99 below 1 ms, R2-to-ready below 15 s and 50,000 live connections on the intended 4 vCPU / 16 GiB machine |
+| 2. Collection | Exercise real Hub, Osmosis and dYdX nodes. Measure finality to commit below 200 ms and full parity for 10,000 active accounts per chain at matched heights. |
+| 3. Journeys | Observe a controlled Base → Injective → Osmosis or dYdX transfer with actual logs, Iris, IBC and bank state. Check deduplication and late events. |
+| 4. Regions | Verify launch sync below 35 ms p50 and 60 ms p99, historical pages below 25 ms and end-to-end drain below 10 s with no stale reads. Target steady state of 20/50 ms. |
+| 5. Wallet | Measure cached portfolio paint below 10 ms and finality to visible update within 150–300 ms. Establish any claimed 10–30× advantage with paired results. |
+| 6. Expansion | Verify each adapter and upgrade, deploy 25+ networks, run a seven-day zero-gap soak and establish discrepancies below 0.001% with enough distinct observations. |
+
+The edge source-to-commit histogram starts at an observed callback. It omits the upstream consensus path and browser rendering. A 10,000-account sample with zero mismatches cannot establish a population discrepancy rate below 0.001%. Report counts, failures, sampling method and confidence interval. Reprice the actual fleet using measured storage, retention, connection counts, egress, R2 operations and contracted Cloudflare features before scaling.

@@ -1,6 +1,3 @@
-mod db;
-mod state;
-pub mod wire;
 use anyhow::{Result, ensure};
 use axum::{
     Router,
@@ -13,6 +10,7 @@ use axum::{
     },
     routing::{get, post},
 };
+use cosmos_edge::{db, state, wire};
 use db::Db;
 use prost::Message;
 use std::{
@@ -25,22 +23,32 @@ use std::{
 use tokio::sync::watch;
 use wire::*;
 
-#[derive(Default)]
-struct Feed {
-    tip: Option<(u64, Instant)>,
-    applied: u64,
-    listeners: HashMap<Vec<u8>, watch::Sender<u64>>,
+mod access;
+mod cli;
+mod demo;
+mod live;
+mod metrics;
+use live::{Feed, stream};
+struct Options {
+    access: access::Access,
+    stream_limit: usize,
+    archive: Option<std::path::PathBuf>,
+    private_buckets: bool,
 }
-impl Feed {
-    fn ready(&self) -> bool {
-        self.tip.is_some_and(|(n, t)| {
-            t.elapsed() < Duration::from_secs(5) && n >= self.applied && n - self.applied < 15
-        })
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            stream_limit: 60000,
+            access: Default::default(),
+            archive: None,
+            private_buckets: false,
+        }
     }
 }
 #[derive(Clone)]
 struct App {
     db: Arc<Db>,
+    options: Arc<Options>,
     feed: Arc<Mutex<Feed>>,
 }
 async fn health(State(a): State<App>) -> Code {
@@ -57,6 +65,7 @@ fn query(body: Bytes) -> Result<SyncRequest, Code> {
         .ok_or(Code::BAD_REQUEST)
 }
 async fn sync(State(a): State<App>, body: Bytes) -> Result<impl IntoResponse, Code> {
+    let start = Instant::now();
     let q = query(body)?;
     if !a.feed.lock().unwrap().ready() {
         return Err(Code::SERVICE_UNAVAILABLE);
@@ -65,6 +74,15 @@ async fn sync(State(a): State<App>, body: Bytes) -> Result<impl IntoResponse, Co
         .await
         .map_err(|_| Code::INTERNAL_SERVER_ERROR)?
         .map_err(|_| Code::SERVICE_UNAVAILABLE)?;
+    {
+        let mut feed = a.feed.lock().unwrap();
+        if !feed.ready() {
+            return Err(Code::SERVICE_UNAVAILABLE);
+        }
+        feed.syncs += 1;
+        feed.sync_time.observe(start.elapsed().as_micros() as u64);
+        feed.unchanged += u64::from(out.status == 0);
+    }
     Ok((
         [
             (header::CONTENT_TYPE, "application/x-protobuf"),
@@ -73,61 +91,34 @@ async fn sync(State(a): State<App>, body: Bytes) -> Result<impl IntoResponse, Co
         out.encode_to_vec(),
     ))
 }
-struct Subscription(App, Vec<Vec<u8>>, Vec<watch::Receiver<u64>>);
-impl Drop for Subscription {
-    fn drop(&mut self) {
-        self.2.clear();
-        let mut f = self.0.feed.lock().unwrap();
-        for k in &self.1 {
-            if f.listeners.get(k).is_some_and(|s| s.receiver_count() == 0) {
-                f.listeners.remove(k);
+fn commit_frame(a: &App, frame: BlockFrame) -> Result<()> {
+    let seq = frame.global_seq;
+    let start = Instant::now();
+    let chain = frame.chain_id;
+    let time_ms = frame.time_ms;
+    let observed = frame.observed_ms;
+    let changes = state::apply_to(&a.db, frame, a.options.archive.as_deref())?;
+    {
+        let mut f = a.feed.lock().unwrap();
+        f.commits += 1;
+        let elapsed = start.elapsed().as_micros() as u64;
+        f.commit_us += elapsed;
+        f.commit_time.observe(elapsed);
+        f.last_commit_ms = chrono::Utc::now().timestamp_millis();
+        if observed != 0 {
+            if let Some(ms) = (f.last_commit_ms as u64).checked_sub(observed) {
+                f.source_time.observe(ms.saturating_mul(1000));
+            } else {
+                f.skew += 1;
             }
         }
-    }
-}
-async fn changed(rx: &mut [watch::Receiver<u64>]) {
-    match rx {
-        [a] => {
-            let _ = a.changed().await;
+        if let Some(time) = f.required.get_mut(&chain) {
+            *time = time_ms;
         }
-        [a, b] => tokio::select! {_=a.changed()=>{},_=b.changed()=>{}},
-        [a, b, c] => tokio::select! {_=a.changed()=>{},_=b.changed()=>{},_=c.changed()=>{}},
-        _ => unreachable!(),
+        f.notify(changes, seq);
     }
-}
-async fn stream(State(a): State<App>, body: Bytes) -> Result<impl IntoResponse, Code> {
-    let q = query(body)?;
-    let mut f = a.feed.lock().unwrap();
-    if !f.ready() || q.known_global_seq > f.applied {
-        return Err(Code::SERVICE_UNAVAILABLE);
-    }
-    let receivers = q
-        .addr_keys
-        .iter()
-        .map(|k| {
-            f.listeners
-                .entry(k.clone())
-                .or_insert_with(|| watch::channel(0).0)
-                .subscribe()
-        })
-        .collect();
-    let mut sub = Subscription(a.clone(), q.addr_keys, receivers);
-    let initial = f.applied;
-    drop(f);
-    let events = async_stream::stream! {
-    let mut last=q.known_global_seq;
-    if initial>last{yield Ok::<_,std::convert::Infallible>(Event::default().event("sync").data(initial.to_string()));last=initial;}
-    loop{
-    let notified=tokio::time::timeout(Duration::from_secs(2),changed(&mut sub.2)).await.is_ok();
-    let (ready,n)={let f=a.feed.lock().unwrap();(f.ready(),f.applied)};
-    if !ready{break}
-    if notified && n>last{last=n;yield Ok(Event::default().event("sync").data(n.to_string()));}
-    }
-    };
-    Ok((
-        [(header::CACHE_CONTROL, "private, no-store")],
-        Sse::new(events).keep_alive(KeepAlive::default()),
-    ))
+
+    Ok(())
 }
 // Private stdin protocol: length-prefixed frames; zero length introduces a tip heartbeat.
 fn consume(a: &App, mut stdin: impl Read) -> Result<()> {
@@ -152,52 +143,54 @@ fn consume(a: &App, mut stdin: impl Read) -> Result<()> {
         stdin.read_exact(&mut buf)?;
         let frame = BlockFrame::decode(&buf[..])?;
         let seq = frame.global_seq;
-        let dict = frame.denom_dict_ver != 0
-            && u64::from(frame.denom_dict_ver) != a.db.begin(false)?.number(b"dict")?;
-        let keys = state::apply(&a.db, frame)?;
-        {
-            let mut f = a.feed.lock().unwrap();
-            f.applied = seq;
-            if let Some((tip, _)) = &mut f.tip {
-                *tip = (*tip).max(seq);
-            }
-            if dict {
-                for s in f.listeners.values() {
-                    s.send_replace(seq);
-                }
-            } else {
-                for k in keys {
-                    if let Some(s) = f.listeners.get(&k) {
-                        s.send_replace(seq);
-                    }
-                }
-            }
-        }
+        commit_frame(a, frame)?;
         println!("{seq}");
         std::io::stdout().flush()?;
     }
 }
-fn snapshot(db: &Db, path: &Path) -> Result<()> {
+fn checkpoint_file(db: &Db, path: &Path) -> Result<(u64, String)> {
     use sha2::{Digest, Sha256};
     let dir = tempfile::tempdir()?;
     db.copy(dir.path())?;
     let copy = Db::open(dir.path())?;
+    let compact;
+    let source = if copy
+        .begin(false)?
+        .get(db::Table::Origin, b"dictionary")?
+        .is_some()
+    {
+        // The origin DB contains private correlation, raw KV, and outbox data.
+        // Drop it in a copy and then compact again to remove its freed pages.
+        let mut tx = copy.begin(true)?;
+        ensure!(
+            tx.get(db::Table::Origin, b"outbox")?.is_none(),
+            "unpublished frame in checkpoint"
+        );
+        tx.redact_origin()?;
+        tx.commit()?;
+        compact = tempfile::tempdir()?;
+        copy.copy(compact.path())?;
+        compact.path()
+    } else {
+        dir.path()
+    };
     let seq = copy.begin(false)?.number(b"seq")?;
     let mut file = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
-    zstd::stream::copy_encode(
-        std::fs::File::open(dir.path().join("data.mdb"))?,
-        &mut file,
-        3,
-    )?;
+    zstd::stream::copy_encode(std::fs::File::open(source.join("data.mdb"))?, &mut file, 3)?;
     let mut hash = Sha256::new();
     std::io::copy(&mut std::fs::File::open(file.path())?, &mut hash)?;
+    file.as_file().sync_all()?;
     file.persist_noclobber(path)?;
-    println!("{seq} {}", hex::encode(hash.finalize()));
+    Ok((seq, hex::encode(hash.finalize())))
+}
+fn snapshot(db: &Db, path: &Path) -> Result<()> {
+    let (seq, digest) = checkpoint_file(db, path)?;
+    println!("{seq} {digest}");
     Ok(())
 }
 fn restore(target: &Path, path: &Path, digest: &str, seq: u64) -> Result<()> {
     use sha2::{Digest, Sha256};
-    ensure!(!target.exists());
+    ensure!(!target.exists() && path.is_file());
     let dir = tempfile::tempdir_in(target.parent().unwrap())?;
     let mut hash = Sha256::new();
     let mut src = std::fs::File::open(path)?;
@@ -205,7 +198,9 @@ fn restore(target: &Path, path: &Path, digest: &str, seq: u64) -> Result<()> {
     ensure!(hex::encode(hash.finalize()) == digest, "digest mismatch");
     std::io::Seek::rewind(&mut src)?;
     let mut file = std::fs::File::create(dir.path().join("data.mdb"))?;
-    zstd::stream::copy_decode(src, &mut file)?;
+    let decoder = zstd::Decoder::new(src)?;
+    let size = std::io::copy(&mut decoder.take((64 << 30) + 1), &mut file)?;
+    ensure!((8192..=64 << 30).contains(&size), "invalid LMDB size");
     file.sync_all()?;
     {
         let db = Db::open(dir.path())?;
@@ -214,12 +209,104 @@ fn restore(target: &Path, path: &Path, digest: &str, seq: u64) -> Result<()> {
     std::fs::rename(dir.path(), target)?;
     Ok(())
 }
+async fn metrics(State(a): State<App>) -> Result<String, Code> {
+    use std::fmt::Write as _;
+    let tips = tokio::task::spawn_blocking(move || state::tips(&a.db.begin(false)?))
+        .await
+        .map_err(|_| Code::INTERNAL_SERVER_ERROR)?
+        .map_err(|_| Code::SERVICE_UNAVAILABLE)?;
+    let f = a.feed.lock().unwrap();
+    let mut out = String::new();
+    f.sync_time.report(&mut out, "sync");
+    f.commit_time.report(&mut out, "commit");
+    f.source_time.report(&mut out, "source_to_commit");
+    for (key, value) in [
+        ("future_observations_total", f.skew),
+        ("ready", u64::from(f.ready())),
+        ("applied_seq", f.applied),
+        (
+            "lag_frames",
+            f.tip.map_or(0, |(n, _)| n.saturating_sub(f.applied)),
+        ),
+        ("streams", f.active as u64),
+        ("sync_total", f.syncs),
+        ("unchanged_total", f.unchanged),
+        ("commits_total", f.commits),
+        ("commit_microseconds_total", f.commit_us),
+        ("last_commit_timestamp_ms", f.last_commit_ms as u64),
+        (
+            "heartbeat_age_ms",
+            f.tip
+                .map_or(u64::MAX, |(_, t)| t.elapsed().as_millis() as u64),
+        ),
+    ] {
+        writeln!(out, "cosmos_edge_{key} {value}").unwrap();
+    }
+    for t in tips {
+        writeln!(
+            out,
+            r#"cosmos_edge_height{{chain="{}"}} {}"#,
+            t.chain_id, t.height
+        )
+        .unwrap();
+        writeln!(
+            out,
+            r#"cosmos_edge_block_timestamp_ms{{chain="{}"}} {}"#,
+            t.chain_id, t.time_ms
+        )
+        .unwrap();
+    }
+    Ok(out)
+}
+
+async fn bucket(
+    State(a): State<App>,
+    axum::extract::Path(prefix): axum::extract::Path<String>,
+) -> Result<impl IntoResponse, Code> {
+    if !a.options.private_buckets {
+        return Err(Code::NOT_FOUND);
+    }
+    if prefix.len() != 5
+        || !prefix
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    {
+        return Err(Code::BAD_REQUEST);
+    }
+    let value = u32::from_str_radix(&prefix, 16).map_err(|_| Code::BAD_REQUEST)?;
+    if !a.feed.lock().unwrap().ready() {
+        return Err(Code::SERVICE_UNAVAILABLE);
+    }
+    let out = tokio::task::spawn_blocking(move || state::bucket(&a.db, value, 5, 64))
+        .await
+        .map_err(|_| Code::INTERNAL_SERVER_ERROR)?
+        .map_err(|_| Code::SERVICE_UNAVAILABLE)?
+        .ok_or(Code::NOT_FOUND)?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/x-protobuf"),
+            (header::CACHE_CONTROL, "public, max-age=1, s-maxage=2"),
+        ],
+        out.encode_to_vec(),
+    ))
+}
 fn routes(app: App) -> Router {
+    let transactions = Router::new()
+        .route("/v1/simulate", post(access::submit))
+        .route("/v1/broadcast", post(access::submit))
+        .layer(DefaultBodyLimit::max(256 * 1024));
     Router::new()
-        .route("/healthz", get(health))
+        .route("/v1/bucket/{prefix}", get(bucket))
         .route("/v1/sync", post(sync))
         .route("/v1/stream", post(stream))
         .layer(DefaultBodyLimit::max(1024))
+        .merge(transactions)
+        .route_layer(axum::middleware::from_fn_with_state(
+            app.clone(),
+            access::authorize,
+        ))
+        .route("/healthz", get(health))
+        .route("/metrics", get(metrics))
         .with_state(app)
 }
 #[tokio::main]
@@ -228,6 +315,10 @@ async fn main() -> Result<()> {
     let path = std::env::var("EDGE_DB").unwrap_or("./data".into());
     let path = Path::new(&path);
     match args.as_slice() {
+        [op, file] if op == "replay" => cli::replay(path, Path::new(file))?,
+        [op] if op == "inspect" => cli::inspect(path)?,
+        [op] if op == "query" => cli::query_json(path)?,
+        [op, file, dir] if op == "dictionary" => cli::dictionary(Path::new(file), Path::new(dir))?,
         [op, coin, raw] if op == "key" => println!(
             "{}",
             hex::encode(state::address(coin.parse()?, &hex::decode(raw)?)?)
@@ -236,17 +327,50 @@ async fn main() -> Result<()> {
         [op, file, digest, seq] if op == "restore" => {
             restore(path, Path::new(file), digest, seq.parse()?)?
         }
+        [op] if op == "demo" => demo::serve().await?,
         [op] if op == "serve" => {
             let db = Arc::new(Db::open(path)?);
             let applied = db.begin(false)?.number(b"seq")?;
+            let options = Options {
+                access: access::Access::load()?,
+                stream_limit: std::env::var("EDGE_MAX_STREAMS")
+                    .unwrap_or("60000".into())
+                    .parse()?,
+                archive: std::env::var_os("EDGE_ARCHIVE").map(Into::into),
+                private_buckets: std::env::var("EDGE_PREFIX_BUCKETS").as_deref() == Ok("1"),
+            };
+            let mut required = HashMap::new();
+            for chain in std::env::var("EDGE_REQUIRED_CHAINS")
+                .unwrap_or_default()
+                .split(',')
+                .filter(|s| !s.is_empty())
+            {
+                required.insert(chain.parse::<u32>()?, 0);
+            }
+            for tip in state::tips(&db.begin(false)?)? {
+                if let Some(time) = required.get_mut(&tip.chain_id) {
+                    *time = tip.time_ms;
+                }
+            }
             let app = App {
                 db,
+                options: Arc::new(options),
                 feed: Arc::new(Mutex::new(Feed {
                     applied,
+                    required,
+                    max_age_ms: std::env::var("EDGE_MAX_CHAIN_AGE_MS")
+                        .unwrap_or("60000".into())
+                        .parse()?,
                     ..Default::default()
                 })),
             };
-            let listener = tokio::net::TcpListener::bind(("127.0.0.1", 8080)).await?;
+            let listener = tokio::net::TcpListener::bind((
+                "127.0.0.1",
+                std::env::var("EDGE_PORT")
+                    .unwrap_or("8080".into())
+                    .parse::<u16>()?,
+            ))
+            .await?;
             println!("{applied}");
             std::io::stdout().flush()?;
             let worker = app.clone();
@@ -259,7 +383,9 @@ async fn main() -> Result<()> {
             axum::serve(listener, routes(app)).await?;
         }
         _ => {
-            anyhow::bail!("expected serve | key COIN HEX | snapshot FILE | restore FILE SHA256 SEQ")
+            anyhow::bail!(
+                "expected demo | serve | inspect | query | replay FILE | dictionary FILE DIR | key COIN HEX | snapshot FILE | restore FILE SHA256 SEQ"
+            )
         }
     }
     Ok(())

@@ -1,43 +1,103 @@
-// Minimal Linux LMDB binding. Values are copied before returning to safe Rust.
+//! Narrow Linux LMDB binding. Read data never escapes its transaction.
+//! Numeric constants and ABI follow the LMDB 0.9 lmdb.h header.
 use anyhow::{Result, ensure};
 use std::{
-    ffi::{CStr, CString, c_void},
-    marker::PhantomData,
+    ffi::{CStr, CString, c_char, c_void},
     path::Path,
     ptr::{null, null_mut},
 };
 
 type Ptr = *mut c_void;
+const NOT_FOUND: i32 = -30798;
+const READ_ONLY: u32 = 0x20000;
+const NO_TLS: u32 = 0x200000;
+const CREATE: u32 = 0x40000;
+const NEXT: u32 = 8;
+const SET_RANGE: u32 = 17;
+const SCHEMA: u64 = 2;
+const MAP_SIZE: usize = 64 << 30;
+
 #[repr(C)]
 struct Val(usize, Ptr);
+
 impl From<&[u8]> for Val {
     fn from(b: &[u8]) -> Self {
         Self(b.len(), b.as_ptr().cast_mut().cast())
     }
 }
+
+impl Val {
+    // Caller must hold a live transaction and may not advance or write to it
+    // until the borrow ends. Empty values are forbidden at the storage layer.
+    unsafe fn bytes(&self) -> Result<&[u8]> {
+        ensure!(self.0 != 0 && !self.1.is_null(), "empty LMDB record");
+        Ok(unsafe { std::slice::from_raw_parts(self.1.cast(), self.0) })
+    }
+}
+
 #[link(name = "liblmdb.so.0", kind = "dylib", modifiers = "+verbatim")]
 unsafe extern "C" {
     fn mdb_env_create(p: *mut Ptr) -> i32;
     fn mdb_env_set_mapsize(p: Ptr, n: usize) -> i32;
-    fn mdb_env_open(p: Ptr, path: *const i8, flags: u32, mode: u32) -> i32;
+    fn mdb_env_set_maxdbs(p: Ptr, n: u32) -> i32;
+    fn mdb_env_set_maxreaders(p: Ptr, n: u32) -> i32;
+    fn mdb_env_open(p: Ptr, path: *const c_char, flags: u32, mode: u32) -> i32;
     fn mdb_env_close(p: Ptr);
-    fn mdb_env_copy2(p: Ptr, path: *const i8, flags: u32) -> i32;
+    fn mdb_env_copy2(p: Ptr, path: *const c_char, flags: u32) -> i32;
     fn mdb_txn_begin(p: Ptr, parent: Ptr, flags: u32, t: *mut Ptr) -> i32;
-    fn mdb_dbi_open(t: Ptr, name: *const i8, flags: u32, d: *mut u32) -> i32;
+    fn mdb_dbi_open(t: Ptr, name: *const c_char, flags: u32, d: *mut u32) -> i32;
     fn mdb_txn_commit(t: Ptr) -> i32;
     fn mdb_txn_abort(t: Ptr);
     fn mdb_get(t: Ptr, d: u32, k: *mut Val, v: *mut Val) -> i32;
     fn mdb_put(t: Ptr, d: u32, k: *mut Val, v: *mut Val, flags: u32) -> i32;
-    fn mdb_strerror(code: i32) -> *const i8;
+    fn mdb_drop(t: Ptr, d: u32, del: i32) -> i32;
+    fn mdb_del(t: Ptr, d: u32, k: *mut Val, v: *mut Val) -> i32;
+    fn mdb_cursor_open(t: Ptr, d: u32, c: *mut Ptr) -> i32;
+    fn mdb_cursor_get(c: Ptr, k: *mut Val, v: *mut Val, op: u32) -> i32;
+    fn mdb_cursor_close(c: Ptr);
+    fn mdb_strerror(code: i32) -> *const c_char;
 }
+
 fn check(code: i32) -> Result<()> {
     ensure!(code == 0, "LMDB {:?}", unsafe {
         CStr::from_ptr(mdb_strerror(code))
     });
     Ok(())
 }
-pub struct Db(Ptr, u32);
-// LMDB environments and committed DBIs are shared across threads. Transactions stay thread local.
+
+#[derive(Clone, Copy)]
+pub enum Table {
+    Sys,
+    Meta,
+    Balance,
+    Subaccount,
+    Staking,
+    Rate,
+    Journey,
+    Head,
+    Tip,
+    Degraded,
+    Origin,
+    Recent,
+}
+const NAMES: [&CStr; 12] = [
+    c"sys_meta",
+    c"addr_meta",
+    c"balances",
+    c"subaccounts",
+    c"staking",
+    c"val_rates",
+    c"journeys",
+    c"tx_head",
+    c"tips",
+    c"degraded",
+    c"origin",
+    c"recent",
+];
+
+pub struct Db(Ptr, [u32; NAMES.len()]);
+// LMDB documents that an environment and its committed DBI handles may be
+// shared. Tx and Cursor retain raw pointers and are deliberately !Send.
 unsafe impl Send for Db {}
 unsafe impl Sync for Db {}
 impl Drop for Db {
@@ -45,66 +105,158 @@ impl Drop for Db {
         unsafe { mdb_env_close(self.0) }
     }
 }
-pub struct Tx<'a>(Ptr, u32, PhantomData<&'a Db>);
+
+pub struct Tx<'a>(Ptr, &'a Db);
 impl Drop for Tx<'_> {
     fn drop(&mut self) {
         unsafe { mdb_txn_abort(self.0) }
     }
 }
+struct Cursor(Ptr);
+impl Drop for Cursor {
+    fn drop(&mut self) {
+        unsafe { mdb_cursor_close(self.0) }
+    }
+}
+
 impl Db {
+    /// Open once per directory in a process. Share the handle by reference.
     pub fn open(path: &Path) -> Result<Self> {
         std::fs::create_dir_all(path)?;
         let path = CString::new(path.as_os_str().as_encoded_bytes())?;
-        unsafe {
-            let mut p = null_mut();
-            check(mdb_env_create(&mut p))?;
-            let mut db = Self(p, 0);
-            check(mdb_env_set_mapsize(p, 64 << 30))?;
-            check(mdb_env_open(p, path.as_ptr(), 0, 0o600))?;
+        let mut ids = [0; NAMES.len()];
+        let mut db = unsafe {
+            let mut env = null_mut();
+            check(mdb_env_create(&mut env))?;
+            let db = Self(env, ids);
+            check(mdb_env_set_mapsize(env, MAP_SIZE))?;
+            check(mdb_env_set_maxdbs(env, NAMES.len() as u32))?;
+            check(mdb_env_set_maxreaders(env, 1024))?;
+            check(mdb_env_open(env, path.as_ptr(), NO_TLS, 0o600))?;
             let tx = db.begin(true)?;
-            let mut id = 0;
-            check(mdb_dbi_open(tx.0, null(), 0, &mut id))?;
+            let mut main = 0;
+            check(mdb_dbi_open(tx.0, null(), 0, &mut main))?;
+            ensure!(
+                tx.raw_get(main, b"seq")?.is_none(),
+                "v1 database requires a clean bootstrap"
+            );
+            for (name, id) in NAMES.iter().zip(&mut ids) {
+                check(mdb_dbi_open(tx.0, name.as_ptr(), CREATE, id))?;
+            }
             tx.commit()?;
-            db.1 = id;
-            Ok(db)
+            db
+        };
+        db.1 = ids;
+        let mut tx = db.begin(true)?;
+        match tx.number(b"schema")? {
+            SCHEMA => (),
+            0 => tx.put(Table::Sys, b"schema", &SCHEMA.to_be_bytes())?,
+            _ => anyhow::bail!("unknown LMDB schema"),
         }
+        tx.commit()?;
+        Ok(db)
     }
+
     pub fn copy(&self, path: &Path) -> Result<()> {
         let path = CString::new(path.as_os_str().as_encoded_bytes())?;
         check(unsafe { mdb_env_copy2(self.0, path.as_ptr(), 1) })
     }
+
     pub fn begin(&self, write: bool) -> Result<Tx<'_>> {
         let mut t = null_mut();
         check(unsafe {
-            mdb_txn_begin(self.0, null_mut(), if write { 0 } else { 0x20000 }, &mut t)
+            mdb_txn_begin(
+                self.0,
+                null_mut(),
+                if write { 0 } else { READ_ONLY },
+                &mut t,
+            )
         })?;
-        Ok(Tx(t, self.1, PhantomData))
+        Ok(Tx(t, self))
     }
 }
+
 impl Tx<'_> {
-    pub fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
+    fn id(&self, table: Table) -> u32 {
+        self.1.1[table as usize]
+    }
+
+    fn raw_get(&self, id: u32, key: &[u8]) -> Result<Option<Vec<u8>>> {
         let mut v = Val(0, null_mut());
-        let rc = unsafe { mdb_get(self.0, self.1, &mut key.into(), &mut v) };
-        if rc == -30798 {
+        let rc = unsafe { mdb_get(self.0, id, &mut key.into(), &mut v) };
+        if rc == NOT_FOUND {
             return Ok(None);
         }
         check(rc)?;
-        ensure!(v.0 > 0, "empty LMDB record");
-        Ok(Some(
-            unsafe { std::slice::from_raw_parts(v.1.cast(), v.0) }.to_vec(),
-        ))
+        Ok(Some(unsafe { v.bytes()? }.to_vec()))
     }
-    pub fn put(&mut self, key: &[u8], value: &[u8]) -> Result<()> {
-        ensure!(!value.is_empty());
-        check(unsafe { mdb_put(self.0, self.1, &mut key.into(), &mut value.into(), 0) })
+
+    pub fn get(&self, table: Table, key: &[u8]) -> Result<Option<Vec<u8>>> {
+        self.raw_get(self.id(table), key)
     }
+
+    pub fn put(&mut self, table: Table, key: &[u8], value: &[u8]) -> Result<()> {
+        ensure!(!value.is_empty() && !key.is_empty());
+        check(unsafe {
+            mdb_put(
+                self.0,
+                self.id(table),
+                &mut key.into(),
+                &mut value.into(),
+                0,
+            )
+        })
+    }
+
+    pub fn redact_origin(&mut self) -> Result<()> {
+        check(unsafe { mdb_drop(self.0, self.id(Table::Origin), 0) })?;
+        self.delete(Table::Sys, b"raw_seq")
+    }
+
+    pub fn delete(&mut self, table: Table, key: &[u8]) -> Result<()> {
+        match unsafe { mdb_del(self.0, self.id(table), &mut key.into(), null_mut()) } {
+            NOT_FOUND => Ok(()),
+            code => check(code),
+        }
+    }
+
+    /// Visits sorted records until the prefix changes or the visitor returns false.
+    pub fn scan(
+        &self,
+        table: Table,
+        prefix: &[u8],
+        mut visit: impl FnMut(&[u8], &[u8]) -> Result<bool>,
+    ) -> Result<()> {
+        let mut ptr = null_mut();
+        check(unsafe { mdb_cursor_open(self.0, self.id(table), &mut ptr) })?;
+        let cursor = Cursor(ptr);
+        let mut op = if prefix.is_empty() { 0 } else { SET_RANGE };
+        let mut k = Val::from(prefix);
+        let mut v = Val(0, null_mut());
+        loop {
+            let rc = unsafe { mdb_cursor_get(cursor.0, &mut k, &mut v, op) };
+            if rc == NOT_FOUND {
+                break;
+            }
+            check(rc)?;
+            let key = unsafe { k.bytes()? };
+            if !key.starts_with(prefix) || !visit(key, unsafe { v.bytes()? })? {
+                break;
+            }
+            op = NEXT;
+        }
+        Ok(())
+    }
+
     pub fn number(&self, k: &[u8]) -> Result<u64> {
-        match self.get(k)? {
+        match self.get(Table::Sys, k)? {
             None => Ok(0),
             Some(b) => Ok(u64::from_be_bytes(b[..].try_into()?)),
         }
     }
+
     pub fn commit(self) -> Result<()> {
+        // LMDB consumes the transaction even if commit reports a failure.
         let rc = unsafe { mdb_txn_commit(self.0) };
         std::mem::forget(self);
         check(rc)

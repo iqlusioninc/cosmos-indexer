@@ -1,0 +1,161 @@
+{
+  "repo": "https://github.com/cosmos/chain-registry",
+  "retrieved": "2026-12-22",
+  "chains": [
+    {
+      "name": "cosmoshub",
+      "chain_sha": "38422c3b8772886fa2b9d47bddedf55b8fe3cb7b",
+      "assets_sha": "6c00eee2994ef0d67376776b69be68eebc177234"
+    },
+    {
+      "name": "osmosis",
+      "chain_sha": "2b385d7a2cb305eca052b6f870a82589147cfd42",
+      "assets_sha": "27bf51fdbc2418f29642db94de972f787cea5718"
+    },
+    {
+      "name": "dydx",
+      "chain_sha": "45f486703f93b3f51b862b3a749f48313827a562",
+      "assets_sha": "da4cdfb98a1d5d4e503de864755c8b90e1a4d3fc"
+    },
+    {
+      "name": "injective",
+      "chain_sha": "8a43a9de03559107b62016962354da31222b7cd8",
+      "assets_sha": "1c014c3ef3bf9f93a9e175c0428715e3dd605d3a"
+    },
+    {
+      "name": "celestia",
+      "chain_sha": "f9a540fdba0083f069a94d96cc4832f667e59e12",
+      "assets_sha": "fd8a667a19314a235e96d0e4e3edb3a2bc02f6eb"
+    },
+    {
+      "name": "neutron",
+      "chain_sha": "09b0f40d88abbf31275c62b38bda67fe7e4ee8b6",
+      "assets_sha": "5c634d4af79a8e878761e68ff8ea92a6f5763d59"
+    },
+    {
+      "name": "akash",
+      "chain_sha": "10cf5b6bab6a0eddbaed00a46369a45bd6df52e8",
+      "assets_sha": "2ecb2f50b87c9d43ab720564b6cfb5aa6db941a0"
+    },
+    {
+      "name": "stride",
+      "chain_sha": "07aa124382b5224088581e5d6e9d8ff4b1708a85",
+      "assets_sha": "9fd211b6a0f88dc5b0f01da11b385436fb716d35"
+    },
+    {
+      "name": "agoric",
+      "chain_sha": "dfad41609e84caef4ff8470e9dab45ddc93fc4fa",
+      "assets_sha": "24b265ccae7e08c3325a2cfea3490cb8358d5813"
+    },
+    {
+      "name": "terra2",
+      "chain_sha": "80d747d02c484bc845640ed6cfc2ab930777fbb0",
+      "assets_sha": "796143dc1f15e88fbe76005b15bc9a6c6480999a"
+    },
+    {
+      "name": "noble",
+      "chain_sha": "c1a86c0f47baa9ca3ac38a6782c043933cb3b7df",
+      "assets_sha": "ee2b001bf94e6e445062726bab4ba77825477499"
+    },
+    {
+      "name": "juno",
+      "chain_sha": "32a8fc0a6b40f56f4c8bb74f6c214f534f3b4105",
+      "assets_sha": "4fe808506d0892406d3cb8b076aa9ee1a83e3fd1"
+    },
+    {
+      "name": "kava",
+      "chain_sha": "ac0915c5f9e28db054c5d60cc2c5b357f55268b7",
+      "assets_sha": "823319270c5da22224c063472617a7f97dd0ec84"
+    },
+    {
+      "name": "persistence",
+      "chain_sha": "d45635e0f9e3c6f53119d7bee9f7dad465a7acc9",
+      "assets_sha": "97fcbda6b16326a07f0703c4d9820e38fc4a78a2"
+    },
+    {
+      "name": "coreum",
+      "chain_sha": "fbde3c0c7a9d3c0a3431a77c244cede01840eec7",
+      "assets_sha": "5c8f94a23bf468419542fd2ff20a7ccdad79eda0"
+    },
+    {
+      "name": "axelar",
+      "chain_sha": "87acae8341925cdddb9c96ae0939bfc51e1f961f",
+      "assets_sha": "b969a0f541fb207b2f48c57bb795022cb679c563"
+    },
+    {
+      "name": "bandchain",
+      "chain_sha": "114eb73852be9eecd40d3e7e86f1668c95657dfa",
+      "assets_sha": "eaba621a25697cb9a481225898d59ec324f6c89f"
+    },
+    {
+      "name": "sentinel",
+      "chain_sha": "48b63c9320e68c986100c724a64fe2f42aa6541c",
+      "assets_sha": "36516dd80aa641103e8816b5296c246d1ae32b90"
+    },
+    {
+      "name": "fetchhub",
+      "chain_sha": "b74a4dae0c00dc4fe4023aa3bc50f2eec3130b6a",
+      "assets_sha": "efde5969472f40a7e20cccb58489584ff2bab41d"
+    },
+    {
+      "name": "chihuahua",
+      "chain_sha": "356179c55079cecdcf26df618cc90ad60d479552",
+      "assets_sha": "a10cfe99c3a960685900c8e038b2521b21c99152"
+    },
+    {
+      "name": "archway",
+      "chain_sha": "91bc60f517eb2396031b7ab37b5ca42772b74131",
+      "assets_sha": "660ca1e8439dc0ca39b87e917d7022566edba771"
+    },
+    {
+      "name": "sei",
+      "chain_sha": "15682bbfb8edbfdeba478f09cd3b7bee6191cb47",
+      "assets_sha": "4f841af138c9c03977b6786d5cba22de394d888d"
+    },
+    {
+      "name": "bitsong",
+      "chain_sha": "aa02cb1bfe75db69dcb449bfafcdcba773fc4b98",
+      "assets_sha": "c67e7acad26380653a1a8a11b39932c1ed2dc7f3"
+    },
+    {
+      "name": "lava",
+      "chain_sha": "6faaff638873a4ffa67a7e303199173e52d83e2d",
+      "assets_sha": "08cf484de83d4a7172a032aa40466e0d9c08af70"
+    },
+    {
+      "name": "mantrachain",
+      "chain_sha": "47a8823a2e089f12e7826f0abd58e3bc95215f37",
+      "assets_sha": "f203dadff0dc802a1991a62b76edff1cb0de7797"
+    },
+    {
+      "name": "regen",
+      "chain_sha": "687e5e062a46d258eb5bf9ca5c765602e8b5a2de",
+      "assets_sha": "aa57fd5e727480444c9e95aa9b6bd2d5f29dc3a3"
+    },
+    {
+      "name": "cheqd",
+      "chain_sha": "1f6506867be63877d743769205848b4728d0634d",
+      "assets_sha": "22ada15db42a1627b370c4f4e87f45ab5b267b3e"
+    },
+    {
+      "name": "xion",
+      "chain_sha": "f00f6efe639ee77e5403c6ede9efd89977dc3d42",
+      "assets_sha": "896184c26b0cbffc2f8f385e107192a7f1d78309"
+    },
+    {
+      "name": "babylon",
+      "chain_sha": "6266c85b7a417295c9095bbecf45ea25e731aab0",
+      "assets_sha": "7e674f288d8480c745a305e4ca290f6f19baf2a4"
+    },
+    {
+      "name": "seda",
+      "chain_sha": "a3d1bf70c9ad812cb49ddca167ea9c3a04b1e8de",
+      "assets_sha": "759c077aa560395c522b84da8ecf20e9fdf36827"
+    }
+  ],
+  "channels": "routes.json",
+  "injective_deposits": "https://github.com/InjectiveLabs/sdk-go/blob/753a6aee5be6644e495a374ce2e5e6bdc943d84a/chain/exchange/types/key.go",
+  "reserved_chain_ids": [
+    21
+  ]
+}

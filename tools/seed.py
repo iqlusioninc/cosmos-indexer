@@ -1,0 +1,256 @@
+"""Convert one trusted SDK export or raw module KV dump to a sealed seed stream.
+
+Input tips are independently verified node metadata. Each run stages and orders
+records in a temporary SQLite database so exports need not fit in memory.
+"""
+import argparse
+from collections import Counter
+from contextlib import closing
+import hashlib
+import json
+from pathlib import Path
+import re
+import sqlite3
+import sys
+import tempfile
+
+from address import decode, encode
+from packet import timestamp_ns
+from proofs import varint
+from storage import canonical, require
+
+MODULES = {
+    "bank": ("balances",),
+    "distribution": ("validator_historical_rewards", "validator_current_rewards",
+                     "delegator_starting_infos", "validator_slash_events"),
+    "staking": ("validators", "delegations", "unbonding_delegations", "redelegations"),
+}
+
+
+def number(tag, value):
+    n = int(value)
+    require(0 <= n < 2**64, "invalid uint64")
+    return varint(tag << 3) + varint(n)
+
+
+def blob(tag, value):
+    if isinstance(value, str):
+        value = value.encode()
+    return varint(tag << 3 | 2) + varint(len(value)) + value
+
+
+def decimal(value):
+    require(isinstance(value, str) and re.fullmatch(r"[0-9]{1,78}(?:\.[0-9]{1,18})?", value),
+            "invalid SDK decimal")
+    whole, _, fraction = value.partition(".")
+    return str(int(whole + fraction.ljust(18, "0")))
+
+
+def prefixed(raw):
+    return bytes([len(raw)]) + raw
+
+
+def sdk_records(kind, item, chain):
+    def addr(key, val=False):
+        return prefixed(decode(item[key], chain["hrp"] + ("valoper" if val else "")))
+
+    def coins(values):
+        return b"".join(blob(1, blob(1, c["denom"]) + blob(2, decimal(c["amount"])))
+                        for c in values)
+
+    if kind == "balances":
+        owner = addr("address")
+        for c in item["coins"]:
+            yield "bank", b"\x02" + owner + c["denom"].encode("ascii"), c["amount"].encode("ascii")
+    elif kind == "validators":
+        rate = item["commission"]["commission_rates"]["rate"]
+        value = blob(5, item["tokens"]) + blob(6, decimal(item["delegator_shares"]))
+        yield "staking", b"\x21" + addr("operator_address", True), value + blob(10, blob(1, blob(1, decimal(rate))))
+    elif kind == "delegations":
+        key = b"\x31" + addr("delegator_address") + addr("validator_address", True)
+        yield "staking", key, blob(3, decimal(item["shares"]))
+    elif kind in ("unbonding_delegations", "redelegations"):
+        unbond = kind == "unbonding_delegations"
+        key = (b"\x32" if unbond else b"\x34") + addr("delegator_address")
+        if unbond:
+            key += addr("validator_address", True)
+        else:
+            key += addr("validator_src_address", True) + addr("validator_dst_address", True)
+        value = bytearray()
+        for e in item["entries"]:
+            seconds, nanos = divmod(timestamp_ns(e["completion_time"]), 10**9)
+            entry = number(1, e["creation_height"]) + blob(2, number(1,seconds) + number(2,nanos))
+            entry += blob(4, e["balance"] if unbond else decimal(e["shares_dst"]))
+            entry += number(5, e.get("unbonding_id",0))
+            value.extend(blob(3 if unbond else 4, entry))
+        yield "staking", key, bytes(value)
+    elif kind == "validator_current_rewards":
+        row = item["rewards"]
+        value = coins(row.get("rewards") or []) + number(2, row["period"])
+        yield "distribution", b"\x06"+addr("validator_address",True), value
+    elif kind == "validator_historical_rewards":
+        row = item["rewards"]
+        value = coins(row.get("cumulative_reward_ratio") or []) + number(2,row.get("reference_count",0))
+        key = b"\x05" + addr("validator_address",True) + int(item["period"]).to_bytes(8, "little")
+        yield "distribution", key, value
+    elif kind == "delegator_starting_infos":
+        row = item["starting_info"]
+        value = number(1,row["previous_period"]) + blob(2,decimal(row["stake"])) + number(3,row["height"])
+        yield "distribution", b"\x04"+addr("validator_address",True)+addr("delegator_address"), value
+    elif kind == "validator_slash_events":
+        row = item["validator_slash_event"]
+        key = b"\x08" + addr("validator_address",True) + int(item["height"]).to_bytes(8,"big")
+        key += int(item["period"]).to_bytes(8,"big")
+        yield "distribution", key, number(1,row["validator_period"]) + blob(2,decimal(row["fraction"]))
+    else:
+        raise ValueError("unsupported SDK export")
+
+
+def sdk_rows(path, chain, tip):
+    require(chain["adapter"] in ("adr038", "comet"), "use raw KV for custom modules")
+    paths = {f"app_state.{m}.{part}.item":part for m, parts in MODULES.items()
+             if m=="bank" or chain["adapter"] != "comet" for part in parts}
+    if path.stat().st_size < (16 << 20):
+        fields=json.loads(path.read_bytes())
+        for prefix,kind in paths.items():
+            rows=fields["app_state"].get(prefix.split(".")[1],{}).get(kind)
+            for item in rows or []:
+                yield from sdk_records(kind,item,chain)
+    else:
+        import ijson
+        fields={}
+        with path.open("rb") as file:
+            it=ijson.parse(file)
+            for prefix,event,value in it:
+                if prefix in ("chain_id","initial_height"):
+                    fields[prefix]=value
+                if prefix in paths and event=="start_map":
+                    builder=ijson.ObjectBuilder()
+                    builder.event(event,value)
+                    for sub,kind,part in it:
+                        builder.event(kind,part)
+                        if sub==prefix and kind=="end_map":
+                            break
+                    yield from sdk_records(paths[prefix],builder.value,chain)
+    require(fields["chain_id"]==chain["network"] and int(fields["initial_height"])==tip["height"]+1,
+            "expected a matching non-zero-height SDK export at H with initial_height H+1")
+
+
+def raw_rows(path):
+    with path.open() as data:
+        for line in data:
+            row=json.loads(line)
+            require(not row.get("delete"),"seed must contain live entries")
+            yield row["store"],bytes.fromhex(row["key"]),bytes.fromhex(row["value"])
+
+
+def ordering(store, key):
+    # Distribution history must be available before the first delegation read.
+    if store=="distribution":
+        return {5:1, 8:2, 6:3, 4:5}.get(key[0])
+    if store=="staking":
+        return {0x21:4,0x31:6,0x32:6,0x34:6}.get(key[0])
+    if store=="bank" and key[0]==2:
+        return 7
+    if store in {"exchange","subaccounts"}:
+        return 8
+    return None
+
+
+def convert(chain,tip,input_path,fmt,output,chunk=2000,contracts=None):
+    require(chain.get("enabled") and 1<=chunk<=20000, "check profile and chunk size")
+    require(set(tip)=={"network","chain_id","height","time_ms","hash"} and
+            chain["network"]==tip["network"] and chain["id"]==tip["chain_id"] and
+            tip["height"]>0 and tip["time_ms"]>0 and len(bytes.fromhex(tip["hash"]))==32,
+            "network or block header mismatch")
+    require(bool(contracts)==bool(chain.get("contracts")), "contract export must match registry")
+    require(fmt in ("sdk","kv"),"unknown format")
+    require(fmt=="sdk" or chain["adapter"] != "comet","use SDK bank export for Comet fallback")
+    count=0
+    digest=hashlib.sha256()
+    def emit(**fields):
+        nonlocal count
+        line=canonical(dict(type="block",**tip,**fields))+b"\n"
+        output.write(line)
+        digest.update(line)
+        count+=1
+    rows = sdk_rows(input_path, chain, tip) if fmt=="sdk" else raw_rows(input_path)
+    with tempfile.TemporaryDirectory() as tmp, closing(sqlite3.connect(Path(tmp)/"state")) as db:
+        # All writes are to a disposable sort file, never the source snapshot.
+        db.execute("PRAGMA journal_mode=OFF")
+        db.execute("CREATE TABLE state (priority INTEGER, store TEXT, key BLOB, value BLOB,"
+                   "PRIMARY KEY(priority,store,key)) WITHOUT ROWID")
+        active=Counter()
+        for store,key,value in rows:
+            require(key,"empty store key")
+            order=ordering(store,key)
+            if order is None:
+                continue
+            db.execute("INSERT INTO state VALUES(?,?,?,?)",(order,store,key,value))
+            active[store]+=1
+        require(active["bank"]>0, "no bank balances in export")
+        if chain["adapter"] != "comet":
+            require(active["staking"]>0 and active["distribution"]>0,"missing staking or distribution records")
+        for adapter,module in [("dydx","subaccounts"),("injective","exchange")]:
+            if chain["adapter"]==adapter:
+                require(active[module]>0,"missing custom module records")
+        db.commit()
+        if chain["adapter"] == "comet":
+            # Every address needs one complete bank map in fallback mode.
+            # Reuse the canonical addresses from a second, sequential pass.
+            bank={}
+            for (key,value) in db.execute("SELECT key,value FROM state WHERE store='bank' ORDER BY key"):
+                size=key[1]
+                require(size in (20,32) and len(key)>2+size,"malformed bank address")
+                raw=key[2:2+size]
+                if len(bank)>=chunk and raw not in bank:
+                    emit(bank={encode(chain["hrp"],k):v for k,v in bank.items()})
+                    bank={}
+                bank.setdefault(raw,{})[key[2+size:].decode("ascii")]=value.decode("ascii")
+            if bank:
+                emit(bank={encode(chain["hrp"],k):v for k,v in bank.items()})
+        else:
+            changes=[]
+            for store,key,value in db.execute("SELECT store,key,value FROM state ORDER BY priority,store,key"):
+                changes.append(dict(store=store,key=key.hex(),value=value.hex()))
+                if len(changes)>=chunk:
+                    emit(changes=changes)
+                    changes=[]
+            if changes:
+                emit(changes=changes)
+        if contracts:
+            db.execute("CREATE TABLE holdings (contract TEXT,owner BLOB,PRIMARY KEY(contract,owner))")
+            balances=[]
+            with contracts.open() as entries:
+                for line in entries:
+                    row=json.loads(line)
+                    require(row["height"]==tip["height"] and row["contract"] in chain["contracts"],
+                            "unknown initial contract balance")
+                    owner=decode(row["owner"],chain["hrp"])
+                    db.execute("INSERT INTO holdings VALUES(?,?)",(row["contract"],owner))
+                    balances.append(row)
+                    if len(balances)>=chunk:
+                        emit(contracts=balances)
+                        balances=[]
+            if balances:
+                emit(contracts=balances)
+    output.write(canonical(dict(complete_chain=chain["id"],chunks=count,sha256=digest.hexdigest()))+b"\n")
+
+
+if __name__=="__main__":
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("registry",type=argparse.FileType())
+    parser.add_argument("tip",type=argparse.FileType(),help="trusted identity, height, time and block hash")
+    parser.add_argument("input",type=Path)
+    parser.add_argument("--format",choices=["kv","sdk"],required=True)
+    parser.add_argument("--chunk",type=int,default=2000)
+    parser.add_argument("--contracts",type=Path,help="height-pinned contract balances in JSONL")
+    parser.add_argument("--sha256",help="expected SHA-256 of the input export")
+    args=parser.parse_args()
+    if args.sha256:
+        with args.input.open("rb") as file:
+            require(hashlib.file_digest(file,"sha256").hexdigest()==args.sha256,"unexpected export digest")
+    tip=json.load(args.tip)
+    profiles=[c for c in json.load(args.registry)["chains"] if c["id"]==tip["chain_id"]]
+    require(len(profiles)==1,"unknown profile")
+    convert(profiles[0],tip,args.input,args.format,sys.stdout.buffer,args.chunk,args.contracts)

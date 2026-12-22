@@ -1,0 +1,12 @@
+{
+  "name": "@iqlusion/cosmos-edge",
+  "version": "0.2.0",
+  "license": "Apache-2.0",
+  "type": "module",
+  "private": true,
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test --test-isolation=none tests/*.test.mjs"
+  }
+}

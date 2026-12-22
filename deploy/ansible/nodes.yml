@@ -1,0 +1,124 @@
+---
+# Use only dedicated non-signing hosts. The verified snapshot and original
+# configs must already be present at the isolated path below.
+- name: Install the selected chain daemon on each source
+  hosts: chain_nodes
+  serial: 1
+  become: true
+  any_errors_fatal: true
+  vars:
+    artifacts: "{{ playbook_dir }}/../../target/fleet"
+    home_dir: /var/lib/cosmos-indexer
+    node_home: /var/lib/cosmos-indexer/node
+    bin_dir: /opt/cosmos-indexer
+    config_dir: /etc/cosmos-indexer
+    node_binary: "{{ artifacts }}/chain-{{ chain_number }}"
+  tasks:
+    - name: Require a dedicated host, a reviewed release, and pinned genesis
+      ansible.builtin.assert:
+        that:
+          - inventory_hostname in groups['sources']
+          - "'forward' in services"
+          - services | difference(['forward', 'comet']) | length == 0
+          - node_role | default('') == 'non-signing-indexer'
+          - (chain_number | int) > 0
+          - node_sha256 is match('^[0-9a-f]{64}$')
+          - genesis_sha256 is match('^[0-9a-f]{64}$')
+    - name: Check release digest on the control machine
+      ansible.builtin.stat:
+        path: "{{ node_binary }}"
+        checksum_algorithm: sha256
+      register: release_binary
+      delegate_to: localhost
+      become: false
+    - name: Inspect isolated node data
+      ansible.builtin.stat:
+        path: "{{ node_home }}/{{ item }}"
+        checksum_algorithm: sha256
+      loop: [config/genesis.json, config/app.toml, config/config.toml, data]
+      register: node_files
+    - name: Require original configs and an initialized data directory
+      ansible.builtin.assert:
+        that:
+          - release_binary.stat.isreg and release_binary.stat.checksum == node_sha256
+          - node_files.results[0].stat.isreg and node_files.results[0].stat.checksum == genesis_sha256
+          - node_files.results[1].stat.isreg and node_files.results[2].stat.isreg
+          - node_files.results[3].stat.isdir and node_files.results[3].stat.pw_name == 'cosmos-indexer'
+    - name: Create the local plugin spool
+      ansible.builtin.file:
+        path: "{{ home_dir }}/spool"
+        state: directory
+        owner: cosmos-indexer
+        group: cosmos-indexer
+        mode: "0700"
+    - name: Install the declarative config stager
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../../tools/node.py"
+        dest: "{{ bin_dir }}/node.py"
+        owner: root
+        mode: "0644"
+    - name: Allocate staging area
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: node-stage-
+      register: stage
+    - name: Validate then install only the changed settings
+      block:
+        - name: Stage the two TOML files and plugin environment
+          ansible.builtin.command:
+            argv:
+              - /usr/bin/python3
+              - "{{ bin_dir }}/node.py"
+              - "{{ config_dir }}/registry.json"
+              - "{{ chain_number | string }}"
+              - "{{ node_home }}/config"
+              - "{{ stage.path }}/out"
+              - --keep-recent
+              - "{{ keep_recent | default(10000) | string }}"
+          changed_when: false
+        - name: Install settings and keep rollback copies
+          ansible.builtin.copy:
+            remote_src: true
+            src: "{{ stage.path }}/out/{{ item }}"
+            dest: "{{ (config_dir if item == 'node.env' else node_home + '/config') + '/' + item }}"
+            backup: true
+            owner: root
+            group: cosmos-indexer
+            mode: "0640"
+          loop: [node.env, app.toml, config.toml]
+          register: configs
+      always:
+        - name: Remove only this run's staging area
+          ansible.builtin.file:
+            path: "{{ stage.path }}"
+            state: absent
+    - name: Install the verified daemon
+      ansible.builtin.copy:
+        src: "{{ node_binary }}"
+        dest: "{{ bin_dir }}/chain-node"
+        owner: root
+        mode: "0755"
+      register: daemon
+    - name: Install node service
+      ansible.builtin.template:
+        src: node.j2
+        dest: /etc/systemd/system/cosmos-node.service
+        mode: "0644"
+      register: unit_file
+    - name: Start on the prepared snapshot
+      ansible.builtin.systemd_service:
+        name: cosmos-node.service
+        enabled: true
+        daemon_reload: true
+        state: "{{ 'restarted' if configs.changed or daemon.changed or unit_file.changed else 'started' }}"
+    - name: Wait for the expected chain before proceeding
+      ansible.builtin.uri:
+        url: http://127.0.0.1:26657/status
+        use_proxy: false
+      register: status
+      until: >-
+        status.status == 200 and
+        status.json.result.node_info.network == chain_name and
+        not (status.json.result.sync_info.catching_up | bool)
+      retries: 300
+      delay: 5

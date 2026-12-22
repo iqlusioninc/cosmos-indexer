@@ -1,0 +1,176 @@
+//! Live subscriptions coalesce invalidations. The HTTP watermark, not the last
+//! SSE event, is the cursor for the next sync.
+use super::*;
+use std::collections::BTreeSet;
+
+#[derive(Default)]
+pub struct Feed {
+    pub tip: Option<(u64, Instant)>,
+    pub applied: u64,
+    pub listeners: HashMap<Vec<u8>, HashMap<u64, watch::Sender<u64>>>,
+    pub active: usize,
+    pub next: u64,
+    pub syncs: u64,
+    pub sync_time: metrics::Histogram,
+    pub commit_time: metrics::Histogram,
+    pub source_time: metrics::Histogram,
+    pub skew: u64,
+    pub unchanged: u64,
+    pub commits: u64,
+    pub commit_us: u64,
+    pub last_commit_ms: i64,
+    pub required: HashMap<u32, u64>,
+    pub max_age_ms: u64,
+}
+
+impl Feed {
+    pub fn ready(&self) -> bool {
+        let now = chrono::Utc::now().timestamp_millis() as u64;
+        self.tip.is_some_and(|(n, t)| {
+            t.elapsed() < Duration::from_secs(5) && n >= self.applied && n - self.applied < 15
+        }) && self
+            .required
+            .values()
+            .all(|ts| *ts != 0 && now.saturating_sub(*ts) < self.max_age_ms && *ts <= now + 5000)
+    }
+
+    pub fn notify(&mut self, changes: state::Changes, seq: u64) {
+        self.applied = seq;
+        if let Some((tip, _)) = &mut self.tip {
+            *tip = (*tip).max(seq);
+        }
+        let send = |listeners: &HashMap<u64, watch::Sender<u64>>| {
+            for sender in listeners.values() {
+                sender.send_replace(seq);
+            }
+        };
+        if changes.broadcast {
+            self.listeners.values().for_each(send);
+        } else {
+            for key in changes.keys {
+                if let Some(group) = self.listeners.get(&key) {
+                    send(group);
+                }
+            }
+        }
+    }
+}
+
+struct Subscription {
+    app: App,
+    id: u64,
+    interests: BTreeSet<Vec<u8>>,
+    addr_keys: Vec<Vec<u8>>,
+    sender: watch::Sender<u64>,
+    rx: watch::Receiver<u64>,
+}
+
+fn unlink(f: &mut Feed, k: &[u8], id: u64) {
+    if let Some(group) = f.listeners.get_mut(k) {
+        group.remove(&id);
+        if group.is_empty() {
+            f.listeners.remove(k);
+        }
+    }
+}
+
+impl Subscription {
+    fn new(app: App, q: SyncRequest) -> Result<Self, Code> {
+        let mut f = app.feed.lock().unwrap();
+        if !f.ready() || q.known_global_seq > f.applied {
+            return Err(Code::SERVICE_UNAVAILABLE);
+        }
+        if f.active >= app.options.stream_limit {
+            return Err(Code::TOO_MANY_REQUESTS);
+        }
+        f.active += 1;
+        f.next += 1;
+        let id = f.next;
+        let (sender, rx) = watch::channel(f.applied);
+        drop(f);
+        Ok(Self {
+            app,
+            id,
+            interests: Default::default(),
+            addr_keys: q.addr_keys,
+            sender,
+            rx,
+        })
+    }
+
+    async fn refresh(&mut self) -> Result<u64, Code> {
+        // The DB read is outside the listener lock. Retry if the indexer
+        // notified subscribers between opening the read view and registering.
+        for _ in 0..8 {
+            let db = self.app.db.clone();
+            let keys = self.addr_keys.clone();
+            let (seq, next) = tokio::task::spawn_blocking(move || state::watch_keys(&db, &keys))
+                .await
+                .map_err(|_| Code::INTERNAL_SERVER_ERROR)?
+                .map_err(|_| Code::SERVICE_UNAVAILABLE)?;
+            let mut f = self.app.feed.lock().unwrap();
+            if !f.ready() {
+                return Err(Code::SERVICE_UNAVAILABLE);
+            }
+            if f.applied > seq {
+                continue;
+            }
+            for key in self.interests.difference(&next) {
+                unlink(&mut f, key, self.id);
+            }
+            for key in next.difference(&self.interests) {
+                f.listeners
+                    .entry(key.clone())
+                    .or_default()
+                    .insert(self.id, self.sender.clone());
+            }
+            self.interests = next;
+            return Ok(f.applied);
+        }
+        Err(Code::SERVICE_UNAVAILABLE)
+    }
+}
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        let mut f = self.app.feed.lock().unwrap();
+        for key in &self.interests {
+            unlink(&mut f, key, self.id);
+        }
+        f.active -= 1;
+    }
+}
+
+pub async fn stream(
+    State(a): State<App>,
+    axum::Extension(expiry): axum::Extension<access::Expires>,
+    body: Bytes,
+) -> Result<impl IntoResponse, Code> {
+    let q = query(body)?;
+    let mut last = q.known_global_seq;
+    let mut sub = Subscription::new(a, q)?;
+    let mut current = sub.refresh().await?;
+    let events = async_stream::stream! {
+        loop {
+            if chrono::Utc::now().timestamp()>=expiry.0{break;}
+            if current>last {
+                last=current;
+                yield Ok::<_,std::convert::Infallible>(Event::default().event("sync").data(last.to_string()));
+            }
+            match tokio::time::timeout(Duration::from_secs(2),sub.rx.changed()).await{
+                Ok(Ok(()))=>{
+                    let Ok(next)=sub.refresh().await else {break};
+                    current=next;
+                }
+                Err(_) if sub.app.feed.lock().unwrap().ready()=>continue,
+                _=>break,
+            }
+        }
+    };
+    Ok((
+        [
+            (header::CACHE_CONTROL, "private, no-store"),
+            (header::HeaderName::from_static("x-accel-buffering"), "no"),
+        ],
+        Sse::new(events).keep_alive(KeepAlive::default()),
+    ))
+}

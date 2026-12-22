@@ -1,0 +1,11 @@
+[Unit]
+Description=Schedule cosmos-{{ item }}
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec={{ intervals[item] }}
+AccuracySec=1s
+Unit=cosmos-{{ item }}.service
+
+[Install]
+WantedBy=timers.target

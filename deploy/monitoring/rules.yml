@@ -1,0 +1,38 @@
+groups:
+  - name: cosmos-edge
+    rules:
+      - alert: CosmosEdgeUnavailable
+        expr: up{job="cosmos-edge"} == 0 or cosmos_edge_ready == 0
+        for: 10s
+        labels: { severity: page }
+        annotations:
+          summary: "Edge unavailable on {{ $labels.instance }}"
+      - alert: CosmosEdgeBehind
+        expr: cosmos_edge_lag_frames >= 10 or cosmos_edge_heartbeat_age_ms > 3000
+        for: 10s
+        labels: { severity: warning }
+        annotations:
+          summary: "JetStream is falling behind on {{ $labels.instance }}"
+      - alert: CosmosEdgeChainStalled
+        expr: time() - cosmos_edge_block_timestamp_ms / 1000 > 60
+        for: 10s
+        labels: { severity: page }
+        annotations:
+          summary: "Chain {{ $labels.chain }} block time is stale"
+      - alert: CosmosEdgeSlowSource
+        expr: histogram_quantile(0.99, sum by (le,instance) (rate(cosmos_edge_source_to_commit_seconds_bucket[5m]))) > 0.2
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "Source commit callback to edge commit p99 exceeds 200 ms"
+      - alert: CosmosEdgeClockSkew
+        expr: increase(cosmos_edge_future_observations_total[5m]) > 0
+        labels: { severity: warning }
+        annotations:
+          summary: "The source clock is ahead of {{ $labels.instance }}"
+      - alert: CosmosEdgeSlowCommit
+        expr: histogram_quantile(0.99, sum by (le,instance) (rate(cosmos_edge_commit_seconds_bucket[5m]))) > 0.05
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "Replica commit p99 exceeds 50 ms"

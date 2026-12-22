@@ -1,11 +1,16 @@
 syntax = "proto3";
 package cosmos.edge.v1;
 
+// Private address keys are 16-byte BLAKE3 prefixes. All amounts are unsigned
+// big-endian integer base units unless explicitly marked as decimals.
+// Use 16 bytes through 2^128-1 and 32 bytes above that, through 2^256-1.
 message SyncRequest {
   repeated bytes addr_keys = 1;
   uint64 known_global_seq = 2;
   uint32 known_denom_dict_ver = 3;
   bool include_journeys = 4;
+  bool include_history = 5;
+  bool include_tips = 6;
 }
 message SyncResponse {
   enum Status { UNCHANGED = 0; DELTA = 1; FULL_SNAPSHOT = 2; }
@@ -16,21 +21,74 @@ message SyncResponse {
   repeated ValRewardRate val_rates = 5;
   repeated uint32 degraded_chains = 6;
   uint32 denom_dict_ver = 7;
+  repeated HistoryHead history = 8;
+  repeated ChainTip tips = 9;
+  repeated CrossChainJourney recent_journeys = 10;
+}
+message ChainTip {
+  uint32 chain_id = 1;
+  uint64 height = 2;
+  uint64 time_ms = 3;
+  bytes block_hash = 4;
+  uint64 observed_ms = 5;
 }
 message ChainDelta {
   bytes addr_key = 1;
   uint32 chain_id = 2;
   repeated Balance balances = 3;
+  repeated Subaccount subaccounts = 4;
+  repeated Stake staking = 5;
+  // Input only. Output is grouped by address in SyncResponse.history.
+  repeated TxSummary transactions = 6;
 }
 message Balance {
   uint32 denom_id = 1;
   bytes amount = 2;
 }
+message Subaccount {
+  bytes nonce = 1;
+  uint32 denom_id = 2;
+  bytes available = 3;
+  bytes total = 4;
+  // The scale of both amounts, in decimal places beyond base units.
+  uint32 scale = 5;
+  // Margin positions may be negative.
+  bool negative = 6;
+}
+message Stake {
+  // DELEGATION, UNBONDING, or REDELEGATION.
+  string kind = 1;
+  bytes validator = 2;
+  bytes position_id = 3;
+  uint32 denom_id = 4;
+  // Decimal strings avoid precision loss. An empty shares field is a tombstone.
+  string shares = 5;
+  string start_ratio = 6;
+  uint64 unlock_time_ms = 7;
+  bool estimate_only = 8;
+  // Token basis at the last distribution period, independent of share price.
+  string reward_stake = 9;
+  uint64 start_period = 10;
+  uint64 start_height = 11;
+}
+message RewardSlash {
+  uint64 height = 1;
+  uint64 period = 2;
+  string reward_ratio = 3;
+  string fraction = 4;
+}
 message ValRewardRate {
   uint32 chain_id = 1;
   bytes validator = 2;
+  // UTF-8 decimal string, cumulative net reward per staked base unit.
   bytes reward_ratio = 3;
   uint32 commission_bps = 4;
+  uint32 denom_id = 5;
+  repeated RewardSlash slashes = 6;
+  bool removed = 7;
+  string tokens = 8;
+  string total_shares = 9;
+  uint64 period = 10;
 }
 message CrossChainJourney {
   bytes uid = 1;
@@ -39,6 +97,15 @@ message CrossChainJourney {
   bytes cctp_id = 4;
   bytes ibc_id = 5;
   bool terminal = 6;
+  string source_tx = 7;
+  string destination_tx = 8;
+  uint64 updated_ms = 9;
+  // Public receipts let a user recover the signed packet independently.
+  string ibc_send_tx = 10;
+  uint64 ibc_send_height = 11;
+  string ibc_ack_tx = 12;
+  uint64 ibc_ack_height = 13;
+  bool ibc_acknowledged = 14;
 }
 message DenomMeta {
   uint32 denom_id = 1;
@@ -46,13 +113,67 @@ message DenomMeta {
   string raw_denom = 3;
   uint32 decimals = 4;
   string lifecycle = 5;
+  string symbol = 6;
+  uint64 pause_at_ms = 7;
+  string ibc_trace = 8;
+  uint64 manual_redeem_at_ms = 9;
+}
+message DenomDictionary {
+  uint32 version = 1;
+  repeated DenomMeta entries = 2;
+}
+message TxSummary {
+  uint32 chain_id = 1;
+  uint64 height = 2;
+  uint32 index = 3;
+  bytes tx_hash = 4;
+  uint64 time_ms = 5;
+  uint32 code = 6;
+  string kind = 7;
+}
+message HistoryHead {
+  bytes addr_key = 1;
+  uint64 sealed = 2;
+  repeated TxSummary entries = 3;
+  bytes latest_bucket = 4;
+}
+message HistoryBucket {
+  uint64 number = 1;
+  repeated TxSummary entries = 2;
+  bytes previous_bucket = 3;
 }
 message BlockFrame {
+  // The transport sets this from the JetStream sequence after publication.
   uint64 global_seq = 1;
   uint32 chain_id = 2;
   uint64 height = 3;
   repeated ChainDelta changes = 4;
   repeated CrossChainJourney journeys = 5;
   uint32 denom_dict_ver = 6;
+  repeated ValRewardRate val_rates = 7;
+  uint64 time_ms = 8;
+  bytes block_hash = 9;
+  // Chain zero is reserved for sequenced control messages. No account writes.
+  repeated uint32 mark_degraded = 10;
+  repeated uint32 mark_healthy = 11;
+  // Source commit callback in UTC milliseconds, absent on historical replays.
+  uint64 observed_ms = 12;
 }
-
+message BucketResponse {
+  uint64 global_seq = 1;
+  repeated SyncResponse accounts = 2;
+  repeated bytes addr_keys = 3;
+}
+message TxRequest {
+  uint32 chain_id = 1;
+  bytes tx_bytes = 2;
+}
+message TxResult {
+  bytes tx_hash = 1;
+  uint32 code = 2;
+  uint64 gas_used = 3;
+  uint64 gas_wanted = 4;
+}
+message RecentJourneys {
+  repeated CrossChainJourney entries = 1;
+}

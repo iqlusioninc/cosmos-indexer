@@ -1,0 +1,118 @@
+# Relay your own classic ICS-20 packet
+
+You can recover a stalled transfer from the two chains without granting the indexer a key. The planner reads public data, checks a proof and emits an **unsigned** transaction. The relayer pays the signing chain's transaction fee. Another relayer may complete the same work while you prepare a transaction. Recheck before signing.
+
+This path supports unordered, open `transfer` channels with one zero-delay connection hop and active Tendermint clients. It excludes ordered channels, timeout-on-close, IBC v2, fee sponsorship, multisig and client recovery. Try it first on a local pair of test chains. Live transfers and proof interoperability require independent validation.
+
+## 1. Build the proof tools
+
+```sh
+mkdir -p target/relay
+export PATH="$PWD/target/relay:$PATH"
+(
+  cd services/proofs
+  go mod tidy
+  go mod verify
+  go test ./...
+  for cmd in verify header update
+  do
+    go build -trimpath -o "../../target/relay/cosmos-$cmd" "./cmd/$cmd"
+  done
+)
+umask 077
+work=$(mktemp -d)
+```
+
+Use your own synchronized nodes or explicitly trusted gateways. The signing chain's REST response supplies the root from its on-chain client. A dishonest endpoint can give you a false view of the route, client and proof root. Use independently checked endpoints, verify the transaction in a trusted signer and protect the local work directory.
+
+## 2. Recover the packet
+
+Open **Transfers → Save packet references**. Keep the resulting file private. Set `JOURNEY` to its local path. The default generated route assumes local source RPC and REST ports 26657 and 1317 and destination ports 36657 and 11317. Override them with `--endpoints my-endpoints.local.json`, keyed by the full network names, each with `rpc` and `rest` fields. Use HTTPS or loopback.
+
+```sh
+python3 tools/route.py --journey "$JOURNEY" > "$work/route.json"
+python3 tools/events.py packet "$work/route.json" --journey "$JOURNEY" > "$work/packet.json"
+```
+
+Without a wallet export, select a source ID and its **source** channel. Here is the Cosmos Hub to Osmosis route. Supply the send height, transaction hash and sequence from your own transfer.
+
+```sh
+python3 tools/route.py --source-id 1 --channel channel-141 > "$work/route.json"
+python3 tools/events.py packet "$work/route.json" "$SEND_HEIGHT" "$SEND_HASH" \
+  --channel channel-141 --sequence "$SEQUENCE" > "$work/packet.json"
+```
+
+The tool retrieves the block and results, checks the transaction hash, success and unique packet event, and preserves the packet bytes. This also works with tx indexing disabled. It requires retained block results. Use `--legacy` only for base64-encoded Comet attributes. For testnets or unlisted channels supply a reviewed route JSON using [the example format](../examples/route.json).
+
+## 3. Select one action
+
+Choose the fee and gas limit on the signing chain. `FEE` must be one positive integer coin in base units. Set `SIGNER` to the relayer's address on that chain.
+
+| Action | Signing chain | Required evidence |
+| --- | --- | --- |
+| `recv` | Destination | Source commitment still exists, no destination receipt and the packet has time left |
+| `ack` | Source | Destination acknowledgement bytes match the proved acknowledgement commitment |
+| `timeout` | Source | Deadline reached in the trusted destination state, receipt absent and original commitment still present |
+
+For a receive or timeout, set `ACTION` to `recv` or `timeout` and run
+
+```sh
+python3 tools/packet.py "$ACTION" "$work/route.json" "$work/packet.json" "$SIGNER" \
+  --fee "$FEE" --gas-limit "$GAS" --write-unsigned "$work/unsigned.json" > "$work/plan.json"
+```
+
+For acknowledgement, use a new work directory or a fresh output filename. Save updated packet references **after** the destination writes its acknowledgement. You can also give `events.py ack` the destination block height and transaction hash with the source channel and sequence.
+
+```sh
+ACK=$(python3 tools/events.py ack "$work/route.json" --journey "$UPDATED_JOURNEY")
+python3 tools/packet.py ack "$work/route.json" "$work/packet.json" "$SIGNER" \
+  --ack "$ACK" --fee "$FEE" --gas-limit "$GAS" \
+  --write-unsigned "$work/ack-unsigned.json" > "$work/ack-plan.json"
+```
+
+Both channel ends, versions, client and connection IDs are checked against live state. For a trusted consensus header H the planner requests application state at H−1, verifies the IAVL and multistore proofs using [ICS-23](https://github.com/cosmos/ics23), then checks the packet or acknowledgement commitment. Unordered timeout supplies a nonzero next sequence for [ibc-go message validation](https://github.com/cosmos/ibc-go/blob/main/modules/core/04-channel/types/msgs.go). Timeout eligibility alone does not prove a refund.
+
+`tools/relay.py` is a low-level encoder for already trusted gateway responses. Use `packet.py` for the complete checks. Do not fall back to the encoder when verification fails.
+
+## 4. Sign locally and review
+
+Review the message, packet sender and receiver, amount, raw denom, memo, proof height, chain ID, signer, timeout, fee and gas limit. Never paste private keys, seed phrases, keyring files or API credentials into this tool, the popup or an issue.
+
+Use a compatible DIRECT signer. For a chain CLI exposing the [SDK signing flags](https://github.com/cosmos/cosmos-sdk/blob/v0.50.13/x/auth/client/cli/tx_sign.go), set `DAEMON`, `LOCAL_KEY_NAME`, `NETWORK`, `ACCOUNT_NUMBER` and `ACCOUNT_SEQUENCE` from a trusted local setup. Use the matching unsigned file for the action. Offline signing requires the current account number and sequence.
+
+```sh
+"$DAEMON" tx sign "$work/unsigned.json" --offline --sign-mode direct \
+  --chain-id "$NETWORK" --from "$LOCAL_KEY_NAME" --account-number "$ACCOUNT_NUMBER" \
+  --sequence "$ACCOUNT_SEQUENCE" --output-document "$work/signed.json"
+"$DAEMON" tx encode "$work/signed.json" > "$work/signed.b64"
+```
+
+Wallet integrators can use [signRelay](../extension/src/relay.ts) with a user-controlled signer callback. The included popup imports a plan and signed TxRaw. It reconstructs the precise single-message body, rejects extra messages and unsupported auth fields, and displays the actual fee. TxRaw does not itself carry the signer's chain ID or account number. The popup cannot independently authenticate the signature or the proof's root from those bytes.
+
+**Simulation transmits the signed bytes.** A party holding them may submit the transaction. Only use a trusted service after reviewing the signature locally. In the popup select Relay, request relay access, load the plan and base64 transaction, and choose Review and simulate. Broadcast is a separate explicit action. The demo and default read-only service cannot submit transactions. Use your trusted local CLI if you prefer to keep signed bytes off the indexer.
+
+A successful CheckTx is pending acceptance. Wait for successful block inclusion and check the receipt, acknowledgement or source commitment before declaring success. Re-query after a network error. Avoid blindly signing a second transaction.
+
+## If the counterparty client is behind
+
+An active client may lack a sufficiently recent consensus state. Choose a later finalized header on the proving chain and an independently operated witness. The target is the chain on which the update must be submitted. For example, before receipt the destination's client tracks the source.
+
+```sh
+python3 tools/update_client.py "$work/route.json" destination "$CLIENT_ID" "$PROVING_HEIGHT" \
+  "$SIGNER" --witness "$WITNESS_RPC" --fee "$FEE" --gas-limit "$GAS" > "$work/update.json"
+```
+
+The helper checks the trusted next validator hash and the later signed header with the witness. Review, sign and submit this separate [client update](https://github.com/cosmos/ibc-go/blob/main/modules/light-clients/07-tendermint/update.go) with the chain CLI. The popup deliberately accepts only packet operations. After inclusion, rebuild the packet proof, refresh account sequence and sign again. Expired or frozen clients need chain-specific recovery procedures.
+
+## Optional historical bank proof
+
+Start from a trusted block hash, height and appropriate trust period obtained independently of the indexer. Use a primary and an independent witness. Set `PROOF_ADDRESS_HEX` locally to the raw account bytes in hex. A proof contains account information. Use only test addresses for public fixtures.
+
+```sh
+cosmos-header -chain "$NETWORK" -primary "$RPC" -witness "$WITNESS_RPC" \
+  -trust-height "$TRUST_HEIGHT" -trust-hash "$TRUST_HASH" -trust-period "$TRUST_PERIOD" \
+  -height "$HEADER_HEIGHT" > "$work/header.json"
+python3 tools/proofs.py "$work/header.json" "$RAW_DENOM" --rpc "$RPC" --root "$work/archive"
+```
+
+Use `--absent` only for a non-membership proof. A proof-enabled build accepts a verified header file, public address and raw denomination in **Assets → Verify a historical balance**. The operator needs to publish the corresponding proof object. The result refers to the proved height and SDK encoding. It cannot certify the entire current portfolio.

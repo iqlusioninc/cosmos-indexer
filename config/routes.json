@@ -1,0 +1,802 @@
+[
+  {
+    "file": "_IBC/agoric-cosmoshub.json",
+    "sha": "245c8033a60e75d593e3bf214cf19b09ad6d5465",
+    "chain_1": {
+      "id": 9,
+      "channel": "channel-5",
+      "client": "07-tendermint-6",
+      "connection": "connection-8"
+    },
+    "chain_2": {
+      "id": 1,
+      "channel": "channel-405",
+      "client": "07-tendermint-927",
+      "connection": "connection-649"
+    }
+  },
+  {
+    "file": "_IBC/agoric-osmosis.json",
+    "sha": "074053aec65bd16b697684c0ad540d73764935d5",
+    "chain_1": {
+      "id": 9,
+      "channel": "channel-1",
+      "client": "07-tendermint-1",
+      "connection": "connection-1"
+    },
+    "chain_2": {
+      "id": 2,
+      "channel": "channel-320",
+      "client": "07-tendermint-2109",
+      "connection": "connection-1649"
+    }
+  },
+  {
+    "file": "_IBC/akash-osmosis.json",
+    "sha": "5313508f265e35be8e1fd55bc0553fc993eb2965",
+    "chain_1": {
+      "id": 7,
+      "channel": "channel-9",
+      "client": "07-tendermint-18",
+      "connection": "connection-11"
+    },
+    "chain_2": {
+      "id": 2,
+      "channel": "channel-1",
+      "client": "07-tendermint-0",
+      "connection": "connection-2"
+    }
+  },
+  {
+    "file": "_IBC/archway-cosmoshub.json",
+    "sha": "8cdb3cf8cb2a47d75cce08c36bf439607b64fb64",
+    "chain_1": {
+      "id": 22,
+      "channel": "channel-0",
+      "client": "07-tendermint-0",
+      "connection": "connection-0"
+    },
+    "chain_2": {
+      "id": 1,
+      "channel": "channel-623",
+      "client": "07-tendermint-1152",
+      "connection": "connection-873"
+    }
+  },
+  {
+    "file": "_IBC/archway-osmosis.json",
+    "sha": "972d9d6b1983267ea9ead09fd8b0f6fe2f3b2107",
+    "chain_1": {
+      "id": 22,
+      "channel": "channel-1",
+      "client": "07-tendermint-2",
+      "connection": "connection-1"
+    },
+    "chain_2": {
+      "id": 2,
+      "channel": "channel-1429",
+      "client": "07-tendermint-2850",
+      "connection": "connection-2362"
+    }
+  },
+  {
+    "file": "_IBC/axelar-cosmoshub.json",
+    "sha": "ff87d370ec53200c1aaf486f7d16df32db182421",
+    "chain_1": {
+      "id": 16,
+      "channel": "channel-2",
+      "client": "07-tendermint-3",
+      "connection": "connection-2"
+    },
+    "chain_2": {
+      "id": 1,
+      "channel": "channel-293",
+      "client": "07-tendermint-622",
+      "connection": "connection-481"
+    }
+  },
+  {
+    "file": "_IBC/axelar-osmosis.json",
+    "sha": "a0330a452c9347b0686286cca9c693e4c4ee2150",
+    "chain_1": {
+      "id": 16,
+      "channel": "channel-3",
+      "client": "07-tendermint-23",
+      "connection": "connection-13"
+    },
+    "chain_2": {
+      "id": 2,
+      "channel": "channel-208",
+      "client": "07-tendermint-1862",
+      "connection": "connection-1453"
+    }
+  },
+  {
+    "file": "_IBC/babylon-cosmoshub.json",
+    "sha": "5af4e7f027546993caf9648c99573173a13c2bfe",
+    "chain_1": {
+      "id": 30,
+      "channel": "channel-0",
+      "client": "07-tendermint-0",
+      "connection": "connection-0"
+    },
+    "chain_2": {
+      "id": 1,
+      "channel": "channel-1341",
+      "client": "07-tendermint-1381",
+      "connection": "connection-1104"
+    }
+  },
+  {
+    "file": "_IBC/babylon-osmosis.json",
+    "sha": "41d58678a6ebfac5590e24dc4e0b5e03ea3017f0",
+    "chain_1": {
+      "id": 30,
+      "channel": "channel-3",
+      "client": "07-tendermint-3",
+      "connection": "connection-3"
+    },
+    "chain_2": {
+      "id": 2,
+      "channel": "channel-101635",
+      "client": "07-tendermint-3470",
+      "connection": "connection-10694"
+    }
+  },
+  {
+    "file": "_IBC/bandchain-osmosis.json",
+    "sha": "3e3c0f882f3e51aa7594da00e45d0c5766811b45",
+    "chain_1": {
+      "id": 17,
+      "channel": "channel-83",
+      "client": "07-tendermint-94",
+      "connection": "connection-91"
+    },
+    "chain_2": {
+      "id": 2,
+      "channel": "channel-148",
+      "client": "07-tendermint-1743",
+      "connection": "connection-1345"
+    }
+  },
+  {
+    "file": "_IBC/bitsong-cosmoshub.json",
+    "sha": "0ddf4d7a195e982bf20e083fbaee6986128f759b",
+    "chain_1": {
+      "id": 24,
+      "channel": "channel-1",
+      "client": "07-tendermint-1",
+      "connection": "connection-2"
+    },
+    "chain_2": {
+      "id": 1,
+      "channel": "channel-229",
+      "client": "07-tendermint-481",
+      "connection": "connection-395"
+    }
+  },
+  {
+    "file": "_IBC/bitsong-osmosis.json",
+    "sha": "27af8465544deeebdea719c074c3a4bbbed3a8d9",
+    "chain_1": {
+      "id": 24,
+      "channel": "channel-0",
+      "client": "07-tendermint-0",
+      "connection": "connection-0"
+    },
+    "chain_2": {
+      "id": 2,
+      "channel": "channel-73",
+      "client": "07-tendermint-1551",
+      "connection": "connection-1216"
+    }
+  },
+  {
+    "file": "_IBC/celestia-cosmoshub.json",
+    "sha": "8c2acd71096d6c484aaf20368acbcff6ab0a72ef",
+    "chain_1": {
+      "id": 5,
+      "channel": "channel-278",
+      "client": "07-tendermint-151",
+      "connection": "connection-103"
+    },
+    "chain_2": {
+      "id": 1,
+      "channel": "channel-1879",
+      "client": "07-tendermint-1480",
+      "connection": "connection-1272"
+    }
+  },
+  {
+    "file": "_IBC/celestia-osmosis.json",
+    "sha": "0379bef6cd608df62cfcf5b6c444a39b91f988bd",
+    "chain_1": {
+      "id": 5,
+      "channel": "channel-2",
+      "client": "07-tendermint-10",
+      "connection": "connection-2"
+    },
+    "chain_2": {
+      "id": 2,
+      "channel": "channel-6994",
+      "client": "07-tendermint-3012",
+      "connection": "connection-2503"
+    }
+  },
+  {
+    "file": "_IBC/cheqd-osmosis.json",
+    "sha": "d5b5100018c9cccd84157a6348e50e85010acb06",
+    "chain_1": {
+      "id": 28,
+      "channel": "channel-0",
+      "client": "07-tendermint-0",
+      "connection": "connection-0"
+    },
+    "chain_2": {
+      "id": 2,
+      "channel": "channel-108",
+      "client": "07-tendermint-1615",
+      "connection": "connection-1268"
+    }
+  },
+  {
+    "file": "_IBC/chihuahua-osmosis.json",
+    "sha": "89f145719488b659cbd42bacc013564191e95b86",
+    "chain_1": {
+      "id": 20,
+      "channel": "channel-7",
+      "client": "07-tendermint-45",
+      "connection": "connection-25"
+    },
+    "chain_2": {
+      "id": 2,
+      "channel": "channel-113",
+      "client": "07-tendermint-1666",
+      "connection": "connection-1278"
+    }
+  },
+  {
+    "file": "_IBC/coreum-cosmoshub.json",
+    "sha": "2a512f7eb0264267238b3b7cb17eb37b9b892110",
+    "chain_1": {
+      "id": 15,
+      "channel": "channel-9",
+      "client": "07-tendermint-11",
+      "connection": "connection-11"
+    },
+    "chain_2": {
+      "id": 1,
+      "channel": "channel-660",
+      "client": "07-tendermint-1162",
+      "connection": "connection-884"
+    }
+  },
+  {
+    "file": "_IBC/coreum-osmosis.json",
+    "sha": "9eb42b3d4dce94f129cf12b46a8965cc7dbc57dc",
+    "chain_1": {
+      "id": 15,
+      "channel": "channel-2",
+      "client": "07-tendermint-3",
+      "connection": "connection-3"
+    },
+    "chain_2": {
+      "id": 2,
+      "channel": "channel-2188",
+      "client": "07-tendermint-2929",
+      "connection": "connection-2426"
+    }
+  },
+  {
+    "file": "_IBC/cosmoshub-injective.json",
+    "sha": "7b199c52cb75bf102189bf6ccaae81ddf06741c1",
+    "chain_1": {
+      "id": 1,
+      "channel": "channel-220",
+      "client": "07-tendermint-470",
+      "connection": "connection-388"
+    },
+    "chain_2": {
+      "id": 4,
+      "channel": "channel-1",
+      "client": "07-tendermint-5",
+      "connection": "connection-2"
+    }
+  },
+  {
+    "file": "_IBC/cosmoshub-juno.json",
+    "sha": "e86566150e2c20c790209a32e670204bfd608a2b",
+    "chain_1": {
+      "id": 1,
+      "channel": "channel-207",
+      "client": "07-tendermint-439",
+      "connection": "connection-372"
+    },
+    "chain_2": {
+      "id": 12,
+      "channel": "channel-1",
+      "client": "07-tendermint-3",
+      "connection": "connection-2"
+    }
+  },
+  {
+    "file": "_IBC/cosmoshub-kava.json",
+    "sha": "025dd49aa9c751bfdb518270179248435c633a36",
+    "chain_1": {
+      "id": 1,
+      "channel": "channel-277",
+      "client": "07-tendermint-557",
+      "connection": "connection-460"
+    },
+    "chain_2": {
+      "id": 13,
+      "channel": "channel-0",
+      "client": "07-tendermint-1",
+      "connection": "connection-0"
+    }
+  },
+  {
+    "file": "_IBC/cosmoshub-lava.json",
+    "sha": "5b19fe55e27580d81b150a4bbfb03c45b36f55c0",
+    "chain_1": {
+      "id": 1,
+      "channel": "channel-969",
+      "client": "07-tendermint-1318",
+      "connection": "connection-1050"
+    },
+    "chain_2": {
+      "id": 25,
+      "channel": "channel-6",
+      "client": "07-tendermint-7",
+      "connection": "connection-12"
+    }
+  },
+  {
+    "file": "_IBC/cosmoshub-mantrachain.json",
+    "sha": "d5ac040d522ab606c6ce7c5712693d19ac6d0000",
+    "chain_1": {
+      "id": 1,
+      "channel": "channel-1252",
+      "client": "07-tendermint-1331",
+      "connection": "connection-1062"
+    },
+    "chain_2": {
+      "id": 26,
+      "channel": "channel-3",
+      "client": "07-tendermint-3",
+      "connection": "connection-3"
+    }
+  },
+  {
+    "file": "_IBC/cosmoshub-neutron.json",
+    "sha": "d470c108cc90278e4120222a57046e92ecc17519",
+    "chain_1": {
+      "id": 1,
+      "channel": "channel-569",
+      "client": "07-tendermint-1119",
+      "connection": "connection-809"
+    },
+    "chain_2": {
+      "id": 6,
+      "channel": "channel-1",
+      "client": "07-tendermint-0",
+      "connection": "connection-0"
+    }
+  },
+  {
+    "file": "_IBC/cosmoshub-noble.json",
+    "sha": "af39d7aa20b24b9f79597df6342099437a85deb3",
+    "chain_1": {
+      "id": 1,
+      "channel": "channel-536",
+      "client": "07-tendermint-1116",
+      "connection": "connection-790"
+    },
+    "chain_2": {
+      "id": 11,
+      "channel": "channel-4",
+      "client": "07-tendermint-4",
+      "connection": "connection-12"
+    }
+  },
+  {
+    "file": "_IBC/cosmoshub-osmosis.json",
+    "sha": "cfa9015e67a775bbfccfb203e5039ce4713566f4",
+    "chain_1": {
+      "id": 1,
+      "channel": "channel-141",
+      "client": "07-tendermint-259",
+      "connection": "connection-257"
+    },
+    "chain_2": {
+      "id": 2,
+      "channel": "channel-0",
+      "client": "07-tendermint-1",
+      "connection": "connection-1"
+    }
+  },
+  {
+    "file": "_IBC/cosmoshub-sei.json",
+    "sha": "6db57998ee900d0530e5e836b1bd8171a9d6fe17",
+    "chain_1": {
+      "id": 1,
+      "channel": "channel-584",
+      "client": "07-tendermint-1140",
+      "connection": "connection-827"
+    },
+    "chain_2": {
+      "id": 23,
+      "channel": "channel-1",
+      "client": "07-tendermint-3",
+      "connection": "connection-1"
+    }
+  },
+  {
+    "file": "_IBC/cosmoshub-sentinel.json",
+    "sha": "81265477c437d2561affd0c9dd5401078c648b49",
+    "chain_1": {
+      "id": 1,
+      "channel": "channel-1549",
+      "client": "07-tendermint-388",
+      "connection": "connection-341"
+    },
+    "chain_2": {
+      "id": 18,
+      "channel": "channel-97",
+      "client": "07-tendermint-58",
+      "connection": "connection-33"
+    }
+  },
+  {
+    "file": "_IBC/cosmoshub-stride.json",
+    "sha": "e026d8e2cc3c2b1543c7fd2872d18525a4c1d690",
+    "chain_1": {
+      "id": 1,
+      "channel": "channel-391",
+      "client": "07-tendermint-913",
+      "connection": "connection-635"
+    },
+    "chain_2": {
+      "id": 8,
+      "channel": "channel-0",
+      "client": "07-tendermint-0",
+      "connection": "connection-0"
+    }
+  },
+  {
+    "file": "_IBC/cosmoshub-terra2.json",
+    "sha": "c7c6392a936c511f00c380ccebd07ae2e6c6ec89",
+    "chain_1": {
+      "id": 1,
+      "channel": "channel-339",
+      "client": "07-tendermint-760",
+      "connection": "connection-551"
+    },
+    "chain_2": {
+      "id": 10,
+      "channel": "channel-0",
+      "client": "07-tendermint-0",
+      "connection": "connection-1"
+    }
+  },
+  {
+    "file": "_IBC/dydx-injective.json",
+    "sha": "c21f187bb6a676046923c2f67bb0292c93e84564",
+    "chain_1": {
+      "id": 3,
+      "channel": "channel-62",
+      "client": "07-tendermint-26",
+      "connection": "connection-30"
+    },
+    "chain_2": {
+      "id": 4,
+      "channel": "channel-258",
+      "client": "07-tendermint-256",
+      "connection": "connection-249"
+    }
+  },
+  {
+    "file": "_IBC/dydx-noble.json",
+    "sha": "8351b31e551ee8f4e5523a3d8248ca89cf27b9b8",
+    "chain_1": {
+      "id": 3,
+      "channel": "channel-0",
+      "client": "07-tendermint-0",
+      "connection": "connection-0"
+    },
+    "chain_2": {
+      "id": 11,
+      "channel": "channel-33",
+      "client": "07-tendermint-59",
+      "connection": "connection-57"
+    }
+  },
+  {
+    "file": "_IBC/dydx-osmosis.json",
+    "sha": "074966ffb518ddf9c8f03dcda22f803ac5e34d12",
+    "chain_1": {
+      "id": 3,
+      "channel": "channel-3",
+      "client": "07-tendermint-3",
+      "connection": "connection-7"
+    },
+    "chain_2": {
+      "id": 2,
+      "channel": "channel-6787",
+      "client": "07-tendermint-3009",
+      "connection": "connection-2500"
+    }
+  },
+  {
+    "file": "_IBC/fetchhub-osmosis.json",
+    "sha": "034c30b9a35dc955939a21e35517c4536b483d34",
+    "chain_1": {
+      "id": 19,
+      "channel": "channel-10",
+      "client": "07-tendermint-10",
+      "connection": "connection-10"
+    },
+    "chain_2": {
+      "id": 2,
+      "channel": "channel-229",
+      "client": "07-tendermint-1913",
+      "connection": "connection-1490"
+    }
+  },
+  {
+    "file": "_IBC/injective-noble.json",
+    "sha": "9d2b5fc49bc002c4a4068a519dce95f5eafff164",
+    "chain_1": {
+      "id": 4,
+      "channel": "channel-148",
+      "client": "07-tendermint-212",
+      "connection": "connection-195"
+    },
+    "chain_2": {
+      "id": 11,
+      "channel": "channel-31",
+      "client": "07-tendermint-57",
+      "connection": "connection-55"
+    }
+  },
+  {
+    "file": "_IBC/injective-osmosis.json",
+    "sha": "05ecd6e7f7caa56f662b9ef57625f43c454d9b18",
+    "chain_1": {
+      "id": 4,
+      "channel": "channel-8",
+      "client": "07-tendermint-19",
+      "connection": "connection-14"
+    },
+    "chain_2": {
+      "id": 2,
+      "channel": "channel-122",
+      "client": "07-tendermint-1703",
+      "connection": "connection-1298"
+    }
+  },
+  {
+    "file": "_IBC/juno-osmosis.json",
+    "sha": "57a0505f07d8e7a06708aacdd75e43d6c5cabece",
+    "chain_1": {
+      "id": 12,
+      "channel": "channel-0",
+      "client": "07-tendermint-0",
+      "connection": "connection-0"
+    },
+    "chain_2": {
+      "id": 2,
+      "channel": "channel-42",
+      "client": "07-tendermint-1457",
+      "connection": "connection-1142"
+    }
+  },
+  {
+    "file": "_IBC/kava-osmosis.json",
+    "sha": "3612408209a6b39753f57baee49edfe63ccf433f",
+    "chain_1": {
+      "id": 13,
+      "channel": "channel-1",
+      "client": "07-tendermint-2",
+      "connection": "connection-1"
+    },
+    "chain_2": {
+      "id": 2,
+      "channel": "channel-143",
+      "client": "07-tendermint-1735",
+      "connection": "connection-1328"
+    }
+  },
+  {
+    "file": "_IBC/lava-osmosis.json",
+    "sha": "5c24735fd52ba5cb960b6f114a7705739c409578",
+    "chain_1": {
+      "id": 25,
+      "channel": "channel-1",
+      "client": "07-tendermint-1",
+      "connection": "connection-1"
+    },
+    "chain_2": {
+      "id": 2,
+      "channel": "channel-76971",
+      "client": "07-tendermint-3210",
+      "connection": "connection-2668"
+    }
+  },
+  {
+    "file": "_IBC/mantrachain-osmosis.json",
+    "sha": "927145b000418e77aff273f6295842e207d0c7e5",
+    "chain_1": {
+      "id": 26,
+      "channel": "channel-0",
+      "client": "07-tendermint-0",
+      "connection": "connection-0"
+    },
+    "chain_2": {
+      "id": 2,
+      "channel": "channel-85077",
+      "client": "07-tendermint-3297",
+      "connection": "connection-2766"
+    }
+  },
+  {
+    "file": "_IBC/neutron-osmosis.json",
+    "sha": "42480824a91c2639fb2633b7fa77cdf66b52ddc5",
+    "chain_1": {
+      "id": 6,
+      "channel": "channel-10",
+      "client": "07-tendermint-19",
+      "connection": "connection-18"
+    },
+    "chain_2": {
+      "id": 2,
+      "channel": "channel-874",
+      "client": "07-tendermint-2823",
+      "connection": "connection-2338"
+    }
+  },
+  {
+    "file": "_IBC/noble-osmosis.json",
+    "sha": "e8870cb6e60a2f2074ba444e72e501a0f4a8c3cc",
+    "chain_1": {
+      "id": 11,
+      "channel": "channel-1",
+      "client": "07-tendermint-0",
+      "connection": "connection-2"
+    },
+    "chain_2": {
+      "id": 2,
+      "channel": "channel-750",
+      "client": "07-tendermint-2704",
+      "connection": "connection-2241"
+    }
+  },
+  {
+    "file": "_IBC/osmosis-persistence.json",
+    "sha": "93b4013273ac4235bbc28c2c9b0a30ee02aeee45",
+    "chain_1": {
+      "id": 2,
+      "channel": "channel-4",
+      "client": "07-tendermint-3",
+      "connection": "connection-4"
+    },
+    "chain_2": {
+      "id": 14,
+      "channel": "channel-6",
+      "client": "07-tendermint-6",
+      "connection": "connection-5"
+    }
+  },
+  {
+    "file": "_IBC/osmosis-regen.json",
+    "sha": "878c6ebe3fcca6e583283bf84c7486ba014cec99",
+    "chain_1": {
+      "id": 2,
+      "channel": "channel-8",
+      "client": "07-tendermint-6",
+      "connection": "connection-7"
+    },
+    "chain_2": {
+      "id": 27,
+      "channel": "channel-1",
+      "client": "07-tendermint-1",
+      "connection": "connection-1"
+    }
+  },
+  {
+    "file": "_IBC/osmosis-seda.json",
+    "sha": "a6c967e6d58aa209e79ded092f19ab725e3d71eb",
+    "chain_1": {
+      "id": 2,
+      "channel": "channel-75016",
+      "client": "07-tendermint-3204",
+      "connection": "connection-2661"
+    },
+    "chain_2": {
+      "id": 31,
+      "channel": "channel-0",
+      "client": "07-tendermint-0",
+      "connection": "connection-0"
+    }
+  },
+  {
+    "file": "_IBC/osmosis-sei.json",
+    "sha": "3145e4a5513ea743db03d41593078c5ae565ed20",
+    "chain_1": {
+      "id": 2,
+      "channel": "channel-782",
+      "client": "07-tendermint-2790",
+      "connection": "connection-2288"
+    },
+    "chain_2": {
+      "id": 23,
+      "channel": "channel-0",
+      "client": "07-tendermint-2",
+      "connection": "connection-0"
+    }
+  },
+  {
+    "file": "_IBC/osmosis-sentinel.json",
+    "sha": "44d6690e7ad9dc61763c3b3eb122fe5a421e498c",
+    "chain_1": {
+      "id": 2,
+      "channel": "channel-2",
+      "client": "07-tendermint-2",
+      "connection": "connection-3"
+    },
+    "chain_2": {
+      "id": 18,
+      "channel": "channel-0",
+      "client": "07-tendermint-0",
+      "connection": "connection-0"
+    }
+  },
+  {
+    "file": "_IBC/osmosis-stride.json",
+    "sha": "c485121aa5dbd8643ae6f10f4469f20a2032213d",
+    "chain_1": {
+      "id": 2,
+      "channel": "channel-326",
+      "client": "07-tendermint-2119",
+      "connection": "connection-1657"
+    },
+    "chain_2": {
+      "id": 8,
+      "channel": "channel-5",
+      "client": "07-tendermint-1",
+      "connection": "connection-2"
+    }
+  },
+  {
+    "file": "_IBC/osmosis-terra2.json",
+    "sha": "a91eba119dae6656e6a91b464e8ca5e28851366d",
+    "chain_1": {
+      "id": 2,
+      "channel": "channel-251",
+      "client": "07-tendermint-1979",
+      "connection": "connection-1536"
+    },
+    "chain_2": {
+      "id": 10,
+      "channel": "channel-1",
+      "client": "07-tendermint-2",
+      "connection": "connection-3"
+    }
+  },
+  {
+    "file": "_IBC/osmosis-xion.json",
+    "sha": "6a40dc5e993df9a7a727d013845a71afc182334a",
+    "chain_1": {
+      "id": 2,
+      "channel": "channel-89321",
+      "client": "07-tendermint-3366",
+      "connection": "connection-2823"
+    },
+    "chain_2": {
+      "id": 29,
+      "channel": "channel-1",
+      "client": "07-tendermint-1",
+      "connection": "connection-1"
+    }
+  }
+]

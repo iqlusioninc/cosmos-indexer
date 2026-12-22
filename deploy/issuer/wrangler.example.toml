@@ -1,0 +1,13 @@
+name = "cosmos-edge-access"
+main = "worker.mjs"
+compatibility_date = "2026-01-01"
+workers_dev = false
+preview_urls = false
+routes = [{ pattern = "access.example.org", custom_domain = true }]
+
+[vars]
+HOST = "access.example.org"
+SITE_KEY = "replace_with_turnstile_site_key"
+EXTENSION_ID = "replace_with_your_chrome_extension_id"
+ALLOW_RELAY = "false"
+# Set TURNSTILE_SECRET and TOKEN_KEY with wrangler secret put.

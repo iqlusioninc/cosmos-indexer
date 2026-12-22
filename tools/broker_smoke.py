@@ -1,0 +1,187 @@
+"""Exercise a disposable, three-server TLS JetStream cluster on Linux loopback.
+
+This test owns only processes it starts and files in a fresh temp directory.
+Run it after building the root binaries and services/jetstream.
+"""
+from contextlib import ExitStack
+import hashlib
+import http.client
+import json
+import os
+from pathlib import Path
+import secrets
+import signal
+import subprocess
+import tempfile
+import time
+
+from jinja2 import Environment, StrictUndefined
+from replica import recover
+from storage import Directory, canonical, publish, run, require
+
+EDGE = str(Path("target/debug/cosmos-edge").resolve())
+ORIGIN = str(Path("target/debug/cosmos-origin").resolve())
+STREAM = str(Path("services/jetstream/target/debug/cosmos-stream").resolve())
+
+
+def eventually(fn, seconds=30):
+    deadline=time.monotonic()+seconds
+    while time.monotonic()<deadline:
+        try:
+            result=fn()
+            if result:
+                return result
+        except (OSError, http.client.HTTPException):
+            pass
+        time.sleep(.1)
+    raise TimeoutError(f"condition failed after {seconds}s at {fn.__code__.co_firstlineno}")
+
+
+def stop(proc):
+    if proc.poll() is not None:
+        return
+    # A bridge's child edge shares its process group.
+    try:
+        os.killpg(proc.pid,signal.SIGCONT)
+        os.killpg(proc.pid,signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid,signal.SIGKILL)
+        proc.wait(timeout=5)
+
+
+def certificates(root):
+    def openssl(*args):
+        subprocess.run(["openssl",*args],cwd=root,check=True,stderr=subprocess.PIPE)
+    openssl("req","-x509","-newkey","rsa:2048","-nodes","-keyout","ca.key","-days","2",
+            "-subj","/CN=local-test-ca","-out","broker-ca.pem","-addext","basicConstraints=critical,CA:TRUE")
+    openssl("req","-new","-newkey","rsa:2048","-nodes","-keyout","broker.key",
+            "-subj","/CN=localhost","-out","request")
+    (root/"extensions").write_text("basicConstraints=critical,CA:FALSE\n"
+        "subjectAltName=DNS:localhost,IP:127.0.0.11,IP:127.0.0.12,IP:127.0.0.13\n"
+        "extendedKeyUsage=serverAuth,clientAuth\n")
+    openssl("x509","-req","-in","request","-CA","broker-ca.pem","-CAkey","ca.key",
+            "-CAcreateserial","-out","broker.pem","-days","2","-extfile","extensions")
+    openssl("genpkey","-algorithm","ed25519","-out","checkpoint.key")
+    openssl("pkey","-in","checkpoint.key","-pubout","-out","checkpoint.pem")
+
+
+def call(port, path="/healthz", data=None):
+    conn=http.client.HTTPConnection("127.0.0.1",port,timeout=2)
+    try:
+        conn.request("GET" if data is None else "POST",path,data)
+        r=conn.getresponse()
+        return r.status,r.read()
+    finally:
+        conn.close()
+
+
+def cluster(root,start,passwords):
+    hosts={f"js{i}":dict(broker_dns=f"127.0.0.{i+10}") for i in range(1,4)}
+    env=Environment(undefined=StrictUndefined)
+    env.filters["difference"]=lambda group,omit:[h for h in group if h not in omit]
+    template=env.from_string(Path("deploy/ansible/templates/nats.conf.j2").read_text())
+    servers=[]
+    for offset,(name,host) in enumerate(hosts.items()):
+        # Production uses bcrypt. These fresh random credentials never leave the fixture.
+        rendered=template.render(inventory_hostname=name,broker_address=host["broker_dns"],
+            broker_dns=host["broker_dns"],groups={"brokers":list(hosts)},hostvars=hosts,
+            nats_store_bytes=512<<20,**{role+"_hash":v for role,v in passwords.items()})
+        config=root/(name+".conf")
+        config.write_text(rendered.replace("/etc/cosmos-indexer",str(root))
+            .replace("/var/lib/cosmos-indexer",str(root/name)).replace(":8222",f":{18222+offset}"))
+        servers.append(start(["nats-server","-c",str(config)]))
+    def quorum():
+        for proc in servers:
+            require(proc.poll() is None,"broker exited")
+        states=[json.loads(call(p,"/jsz")[1]) for p in range(18222,18225)]
+        return all(s.get("meta_cluster",{}).get("leader") for s in states)
+    eventually(quorum)
+    return servers,",".join("tls://"+v["broker_dns"]+":4222" for v in hosts.values())
+
+
+def test(root,stack):
+    def start(args,env=None):
+        proc=subprocess.Popen(args,env=env,start_new_session=True)
+        stack.callback(stop,proc)
+        return proc
+    certificates(root)
+    passwords={k:secrets.token_hex(24) for k in ("forward","replica","aggregate","admin")}
+    for role,value in passwords.items():
+        (root/(role+".password")).write_text(value)
+    servers,url=cluster(root,start,passwords)
+    registry=json.loads(Path("examples/registry.json").read_bytes())
+    for c in registry["chains"]:
+        c["enabled"]=c["id"]==1
+    config=root/"registry.json"
+    config.write_bytes(canonical(registry))
+    spool=root/"spool"
+    spool.mkdir()
+    port=18080
+    db,edge,archive=root/"writer",root/"reader",root/"archive"
+    def environment(role):
+        return dict(os.environ,NATS_URL=url,NATS_USER=role,NATS_PASSWORD_FILE=str(root/(role+".password")),
+                    NATS_CA=str(root/"broker-ca.pem"),STREAM_BOOTSTRAP="seeded",EDGE_BINARY=EDGE,
+                    INDEXER_SPOOL=str(spool),INDEXER_REGISTRY=str(config),ORIGIN_DB=str(db),
+                    EDGE_DB=str(edge), EDGE_ARCHIVE=str(archive),EDGE_PORT=str(port))
+    def launch(role):
+        return start([STREAM,role],environment(role))
+    def bounds():
+        data=subprocess.check_output([STREAM,"bounds"],env=environment("replica"),timeout=10)
+        return tuple(map(int,data.split()))
+    def stage(number,line):
+        tmp=root/"staged"
+        tmp.write_text(line)
+        tmp.rename(spool/f"{number:020}.json")
+    def ready(seq):
+        if call(port)[0]!=200:
+            return False
+        return json.loads(run(EDGE,edge,"inspect"))["seq"]==seq
+    lines=Path("examples/blocks.jsonl").read_bytes().splitlines()
+    data=lines[0]+b"\n"
+    seal=canonical(dict(complete_chain=1,chunks=1,sha256=hashlib.sha256(data).hexdigest()))
+    subprocess.run([ORIGIN,"seed",config,db,archive],input=data+seal,check=True)
+    store=Directory(root/"objects")
+    publish(store,EDGE,db,"test",root/"checkpoint.key")
+    subprocess.run([STREAM,"provision"],env=environment("admin"),check=True,timeout=30)
+    require(bounds()==(2,1),"wrong seeded stream")
+    recover(store,EDGE,edge,"test",root/"checkpoint.pem",*bounds())
+    writer=launch("aggregate")
+    reader=launch("replica")
+    launch("forward")
+    eventually(lambda:ready(1))
+    stage(1,lines[1].decode())
+    eventually(lambda:ready(2))
+    key=b"\x0a\x10"+bytes.fromhex(run(EDGE,db,"key","118","11"*20))
+    status,body=call(port,"/v1/sync",key)
+    require(status==200 and (42000000).to_bytes(16,"big") in body,"missing committed balance")
+    # A live process with its WAN bridge stalled must stop serving fresh reads.
+    os.kill(reader.pid,signal.SIGSTOP)
+    eventually(lambda:call(port)[0]==503,9)
+    require(call(port,"/v1/sync",key)[0]==503,"stale wallet read")
+    os.kill(reader.pid,signal.SIGCONT)
+    eventually(lambda:ready(2))
+    stop(writer)
+    stage(2,lines[1].decode())
+    stage(3,lines[2].decode())
+    eventually(lambda:not list(spool.glob("*.json")))
+    stop(servers[2])
+    launch("aggregate")
+    eventually(lambda:ready(3),60)
+    require(bounds()==(2,3),"duplicate delivery changed the cursor")
+    stop(reader)
+    edge.rename(root/"isolated-reader")
+    recover(store,EDGE,edge,"test",root/"checkpoint.pem",*bounds())
+    launch("replica")
+    eventually(lambda:ready(3),60)
+    status,body=call(port,"/v1/sync",key)
+    require(status==200 and (42000000).to_bytes(16,"big") not in body,"lost tombstone on recovery")
+    print("TLS cluster, dedup, stall, restart, quorum and cold restore passed")
+
+
+if __name__=="__main__":
+    with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+        test(Path(tmp),stack)

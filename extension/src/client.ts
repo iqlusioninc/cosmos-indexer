@@ -1,0 +1,238 @@
+import { check,decode,encode,hex } from "./wire.ts";
+import { patch,type Portfolio } from "./portfolio.ts";
+import type { Cache } from "./cache.ts";
+import type { DenomMeta,SyncRequest,SyncResponse } from "./schema.ts";
+
+export interface Config {
+  api:string;
+  cdn:string;
+  auth:string;
+  proofs:boolean;
+  chains:Record<number,{network:string;hrp:string;coin:number}>;
+}
+
+export type Authorize=(scope:"read"|"relay")=>Promise<Record<string,string>>;
+
+async function bytes(response:Response,limit=8*1024*1024):Promise<Uint8Array>{
+  check(response.ok && response.body,"HTTP "+response.status);
+  const reader=response.body.getReader();
+  const pieces:Uint8Array[]=[];
+  let length=0;
+  try{
+    while(true){
+      const {done,value}=await reader.read();
+      if(done)break;
+      length+=value.length;
+      check(length<=limit,"Oversized response");
+      pieces.push(value);
+    }
+  }finally{await reader.cancel().catch(()=>{});}
+  const output=new Uint8Array(length);
+  let pos=0;
+  for(const piece of pieces){output.set(piece,pos);pos+=piece.length;}
+  return output;
+}
+
+export async function* invalidations(response:Response,idleMs=35000):AsyncGenerator<bigint>{
+  check(response.ok && response.body && response.headers.get("content-type")?.startsWith("text/event-stream"),
+    "Live updates unavailable");
+  const reader=response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let pending="",event="",last=0n;
+  try{
+    while(true){
+      // Keep-alive comments also reset this timer. A half-open connection
+      // must not leave an indefinitely stale "Synced" badge in the popup.
+      let timer:ReturnType<typeof setTimeout>|undefined;
+      const deadline=new Promise<never>((_,reject)=>{
+        timer=setTimeout(()=>reject(new Error("Live stream timed out")),idleMs);
+      });
+      const {done,value}=await Promise.race([reader.read(),deadline]).finally(()=>clearTimeout(timer));
+      if(done)return;
+      pending+=value;
+      let index;
+      while((index=pending.indexOf("\n"))>=0){
+        const line=pending.slice(0,index).trimEnd();
+        pending=pending.slice(index+1);
+        if(!line){
+          if(event==="sync" && last>0n)yield last;
+          last=0n;event="";
+        }else if(line.startsWith("event:"))event=line.slice(6).trim();
+        else if(line.startsWith("data:")){
+          const digits=line.slice(5).trim();
+          check(/^\d{1,20}$/.test(digits),"Invalid stream cursor");
+          last=BigInt(digits);
+        }
+      }
+      check(pending.length<4096,"Malformed SSE line");
+    }
+  }finally{await reader.cancel().catch(()=>{});}
+}
+
+export function pause(ms:number,signal:AbortSignal):Promise<void>{
+  return new Promise(resolve=>{
+    const timer=setTimeout(done,ms);
+    function done(){clearTimeout(timer);signal.removeEventListener("abort",done);resolve();}
+    if(signal.aborted)done();else signal.addEventListener("abort",done,{once:true});
+  });
+}
+
+function trimmed(p:Portfolio):Portfolio{
+  const meta=new Map<number,DenomMeta>();
+  for(const rows of [p.balances,p.margin,p.staking]){
+    for(const entry of rows.values()){
+      const id=entry.value.denom_id;
+      const d=p.metadata.get(id);
+      if(d)meta.set(id,d);
+    }
+  }
+  return {...p,metadata:meta};
+}
+
+export class Client {
+  config:Config;
+  cache:Cache;
+  auth:Authorize;
+  request:typeof fetch;
+  constructor(config:Config,cache:Cache,auth:Authorize=async()=>({}),request:typeof fetch=fetch){
+    this.config=config;
+    this.cache=cache;
+    this.auth=auth;
+    this.request=request;
+  }
+
+  async post(path:string,body:Uint8Array,signal:AbortSignal,scope:"read"|"relay"="read"){
+    const headers=await this.auth(scope);
+    const timeout=scope==="relay"?15000:8000;
+    const controller=new AbortController();
+    const stream=path==="/v1/stream";
+    const timer=stream?setTimeout(()=>controller.abort(new Error("Stream handshake timed out")),timeout):undefined;
+    try{return await this.request(this.config.api+path,{
+      method:"POST",body:Uint8Array.from(body),signal:AbortSignal.any([signal,stream?controller.signal:AbortSignal.timeout(timeout)]),
+      cache:"no-store",credentials:"omit",redirect:"error",referrerPolicy:"no-referrer",
+      headers:{"Content-Type":"application/x-protobuf",...headers}
+    });}finally{clearTimeout(timer);}
+  }
+  private payload(p:Portfolio){
+    const request:SyncRequest={addr_keys:p.profile.keys,known_global_seq:p.seq,known_denom_dict_ver:p.dictionary,
+      include_history:true,include_journeys:true,include_tips:false};
+    return encode("SyncRequest",request);
+  }
+
+  private async privateRead(p:Portfolio,signal:AbortSignal){
+    const headers=await this.auth("read");
+    const reads=await Promise.all(p.profile.keys.map(async key=>{
+      const prefix=hex(key).slice(0,5);
+      const result=await this.request(this.config.api+"/v1/bucket/"+prefix,
+        {signal:AbortSignal.any([signal,AbortSignal.timeout(8000)]),headers,credentials:"omit",redirect:"error"});
+      check(result.status!==404,"Prefix group unavailable. Exact keys were not sent.");
+      const bucket=decode("BucketResponse",await bytes(result));
+      check(bucket.addr_keys.length>=5 && bucket.addr_keys.length<=64 &&
+        bucket.addr_keys.length===bucket.accounts.length &&
+        new Set(bucket.addr_keys.map(hex)).size===bucket.addr_keys.length &&
+        bucket.addr_keys.every(k=>k.length===16 && hex(k).startsWith(prefix)),"Insufficient prefix group");
+      const i=bucket.addr_keys.findIndex(addr=>hex(addr)===hex(key));
+      check(i>=0,"Account unavailable in prefix group");
+      const r=bucket.accounts[i];
+      check(r.status===2 && r.global_seq===bucket.global_seq && r.chains.every(c=>hex(c.addr_key)===hex(key)),
+        "Incorrect bucket owner");
+      check(r.global_seq >= (p.prefixSeq?.get(hex(key))??p.seq),"Prefix group behind local cache");
+      check(!r.history.length && !r.active_journeys.length && !r.recent_journeys.length && !r.val_rates.length &&
+        r.chains.every(c=>!c.staking.length && !c.subaccounts.length),"Unexpected private response");
+      return r;
+    }));
+    const first=reads[0];
+    check(reads.every(r=>r.denom_dict_ver===first.denom_dict_ver),"Mixed dictionary versions");
+    return {...first,chains:reads.flatMap(r=>r.chains),
+      prefixSeq:new Map(reads.map((r,i)=>[hex(p.profile.keys[i]),r.global_seq])),
+      degraded_chains:[...new Set(reads.flatMap(r=>r.degraded_chains))],
+      global_seq:reads.reduce((n,r)=>n<r.global_seq?n:r.global_seq,first.global_seq)};
+  }
+
+  private async metadata(p:Portfolio,r:SyncResponse,signal:AbortSignal){
+    const version=r.denom_dict_ver;
+    if(p.dictionary===version && !r.chains.some(c=>
+      [...c.balances,...c.staking,...c.subaccounts].some(x=>!p.metadata.has(x.denom_id))))return p.metadata;
+    if(!version)return new Map<number,DenomMeta>();
+    const cached=await this.cache.dictionary(p.profile.network,version);
+    if(cached)return cached;
+    const response=await this.request(this.config.cdn+"/denoms/v"+version+".pb",
+      {signal:AbortSignal.any([signal,AbortSignal.timeout(10000)]),credentials:"omit",redirect:"error"});
+    const dict=decode("DenomDictionary",await bytes(response));
+    check(dict.version===version && dict.entries.every((e,i)=>e.denom_id===i+1 && e.decimals<=38),
+          "Invalid denomination dictionary");
+    return new Map(dict.entries.map(e=>[e.denom_id,e]));
+  }
+
+  async sync(p:Portfolio,signal:AbortSignal):Promise<Portfolio>{
+    check(p.profile.network===this.config.api,"Wrong deployment");
+    const result:SyncResponse & {prefixSeq?:Map<string,bigint>}=p.profile.privateMode?await this.privateRead(p,signal):
+      decode("SyncResponse",await bytes(await this.post("/v1/sync",this.payload(p),signal)));
+    const dictionary=await this.metadata(p,result,signal);
+    const next=trimmed(patch(p,result,dictionary));
+    if(result.prefixSeq)next.prefixSeq=result.prefixSeq;
+    signal.throwIfAborted();
+    if(!await this.cache.commit(next,dictionary)){
+      const current=await this.cache.load();
+      check(current && current.profile.id===p.profile.id,"Wallet changed");
+      return current;
+    }
+    return next;
+  }
+
+  // One live request per visible popup. Each notification is a hint, never a
+  // replacement for the watermark saved atomically with its balances.
+  async watch(start:Portfolio,signal:AbortSignal,paint:(p:Portfolio)=>void,offline:(reason:string)=>void){
+    let p=start,backoff=500;
+    while(!signal.aborted){
+      try{
+        p=await this.sync(p,signal);
+        if(signal.aborted)return;
+        paint(p);
+        if(p.profile.privateMode){await pause(10000,signal);continue;}
+        const response=await this.post("/v1/stream",this.payload(p),signal);
+        for await(const seq of invalidations(response)){
+          if(signal.aborted)return;
+          if(seq<=p.seq)continue;
+          p=await this.sync(p,signal);
+          if(signal.aborted)return;
+          paint(p);
+          backoff=500;
+        }
+        if(!signal.aborted)throw new Error("Live stream ended");
+      }catch(e){
+        if(signal.aborted)return;
+        offline(e instanceof Error?e.message:"Sync failed");
+        const current=await this.cache.load();
+        if(!current || current.profile.id!==p.profile.id)return;
+        p=current;
+        await pause(backoff+Math.random()*200,signal);
+        backoff=Math.min(30000,backoff*2);
+      }
+    }
+  }
+
+  async history(id:Uint8Array,number:bigint,signal:AbortSignal){
+    check(id.length===32 && number>=0n,"Invalid history cursor");
+    const response=await this.request(this.config.cdn+"/history/"+hex(id)+".pb.zst",
+      {signal:AbortSignal.any([signal,AbortSignal.timeout(10000)]),credentials:"omit",redirect:"error"});
+    // The CDN serves Content-Encoding: zstd. Fetch returns decoded bytes.
+    const data=await bytes(response,256*1024);
+    check(hex(new Uint8Array(await crypto.subtle.digest("SHA-256",Uint8Array.from(data))))===hex(id),"History digest mismatch");
+    const bucket=decode("HistoryBucket",data);
+    check(bucket.number===number && bucket.entries.length===50 &&
+      bucket.previous_bucket.length===(number===0n?0:32),"Invalid history page");
+    return bucket;
+  }
+
+  async submit(chain:number,tx:Uint8Array,simulate:boolean,signal:AbortSignal){
+    check(tx.length>0 && tx.length<=250000,"Invalid transaction size");
+    const request=encode("TxRequest",{chain_id:chain,tx_bytes:tx});
+    const response=await this.post(simulate?"/v1/simulate":"/v1/broadcast",request,signal,"relay");
+    const result=decode("TxResult",await bytes(response,4096));
+    if(!simulate){
+      const digest=new Uint8Array(await crypto.subtle.digest("SHA-256",Uint8Array.from(tx)));
+      check(hex(result.tx_hash)===hex(digest),"Unrecognized broadcast hash");
+    }
+    return result;
+  }
+}

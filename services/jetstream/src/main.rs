@@ -1,0 +1,301 @@
+//! Thin async-nats adapter. No global ordering is inferred from chain heights.
+use anyhow::{Context, Result, ensure};
+use async_nats::{
+    ConnectOptions, HeaderMap, header,
+    jetstream::{
+        self,
+        consumer::{AckPolicy, DeliverPolicy, pull},
+        stream::Stream,
+    },
+};
+use cosmos_edge::{
+    archive::PublicationGate,
+    audit::{MAX_SAMPLE, Sampler},
+    origin::{Input, Origin, registry::Registry},
+    replication::{Replica, resume},
+    rpc::Node,
+    source,
+    wire::BlockFrame,
+};
+use futures_util::StreamExt;
+use prost::Message;
+use std::{
+    env::var,
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
+};
+use tokio::{io::BufReader, process::Command};
+
+const INPUT_STREAM: &str = "OBSERVATIONS";
+const BLOCK_STREAM: &str = "BLOCKS";
+const INPUT_SUBJECT: &str = "cosmos.observations";
+const BLOCK_SUBJECT: &str = "cosmos.frames";
+
+async fn connect() -> Result<jetstream::Context> {
+    let servers = var("NATS_URL")?;
+    let role = match std::env::args().nth(1).as_deref() {
+        Some("replica" | "bounds") => "replica",
+        Some("aggregate") => "aggregate",
+        Some("forward") => "forward",
+        Some("provision") => "admin",
+        _ => anyhow::bail!("expected forward | aggregate | replica | bounds | provision"),
+    };
+    let mut options = ConnectOptions::new()
+        .custom_inbox_prefix(format!("_INBOX.{role}"))
+        .require_tls(true)
+        .connection_timeout(Duration::from_secs(5));
+    if let Ok(ca) = var("NATS_CA") {
+        options = options.add_root_certificates(ca.into());
+    }
+    if let Ok(file) = var("NATS_CREDS") {
+        options = options.credentials_file(file).await?;
+    } else {
+        let password = std::fs::read_to_string(var("NATS_PASSWORD_FILE")?)?;
+        options = options.user_and_password(var("NATS_USER")?, password.trim().into());
+    }
+    let client = options
+        .connect(servers.split(',').map(str::to_string).collect::<Vec<_>>())
+        .await?;
+    Ok(jetstream::new(client))
+}
+async fn provision(js: jetstream::Context) -> Result<()> {
+    // An explicit administrative operation. Do not edit or purge an existing log.
+    let seeded = match var("STREAM_BOOTSTRAP")?.as_str() {
+        "seeded" => true,
+        "empty" => false,
+        _ => anyhow::bail!("set STREAM_BOOTSTRAP to seeded or empty"),
+    };
+    for raw in [
+        include_str!("../../../deploy/jetstream/OBSERVATIONS.json"),
+        include_str!("../../../deploy/jetstream/BLOCKS.json"),
+    ] {
+        let mut config: jetstream::stream::Config = serde_json::from_str(raw)?;
+        if seeded && config.name == BLOCK_STREAM {
+            config.first_sequence = Some(2);
+        }
+        let stream = js.create_stream(config.clone()).await?;
+        let actual = &stream.cached_info().config;
+        ensure!(
+            actual.subjects == config.subjects
+                && actual.num_replicas == 3
+                && actual.deny_delete
+                && actual.deny_purge
+        );
+        let (first, last) = bounds(&stream);
+        ensure!(
+            last == config.first_sequence.unwrap_or(1) - 1,
+            "expected a new stream"
+        );
+        println!("{} {first} {last}", actual.name);
+    }
+    Ok(())
+}
+fn bounds(stream: &Stream) -> (u64, u64) {
+    let state = &stream.cached_info().state;
+    (state.first_sequence, state.last_sequence)
+}
+async fn tail(stream: &Stream, applied: u64) -> Result<pull::Stream> {
+    let (first, last) = bounds(stream);
+    let start_sequence = resume(applied, first, last)?;
+    let consumer = stream
+        .create_consumer(pull::Config {
+            deliver_policy: DeliverPolicy::ByStartSequence { start_sequence },
+            ack_policy: AckPolicy::None,
+            inactive_threshold: Duration::from_secs(60),
+            ..Default::default()
+        })
+        .await?;
+    // Each consumer is private and ephemeral. Restarts always read durable
+    // state, never a broker-side cursor that can run ahead of an LMDB commit.
+    Ok(consumer
+        .stream()
+        .max_messages_per_batch(64)
+        .messages()
+        .await?)
+}
+
+async fn replicate(js: jetstream::Context) -> Result<()> {
+    let mut child = Command::new(var("EDGE_BINARY").unwrap_or("cosmos-edge".into()))
+        .arg("serve")
+        .kill_on_drop(true)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut link = Replica::connect(
+        BufReader::new(child.stdout.take().context("ack pipe")?),
+        child.stdin.take().context("input pipe")?,
+    )
+    .await?;
+    let mut stream = js.get_stream(BLOCK_STREAM).await?;
+    let mut messages = tail(&stream, link.applied()).await?;
+    let mut timer = tokio::time::interval(Duration::from_secs(1));
+    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tokio::select! {
+            biased;
+            result=child.wait()=>anyhow::bail!("replica exited: {}",result?),
+            _=timer.tick()=>{
+                let info=tokio::time::timeout(Duration::from_secs(4),stream.info()).await??;
+                resume(link.applied(),info.state.first_sequence,info.state.last_sequence)?;
+                link.heartbeat(info.state.last_sequence).await?;
+            }
+            message=messages.next()=>{
+                let msg=message.context("frame consumer closed")??;
+                ensure!(msg.subject.as_str()==BLOCK_SUBJECT);
+                let seq=msg.info().map_err(|e|anyhow::anyhow!("{e}"))?.stream_sequence;
+                tokio::time::timeout(Duration::from_secs(30),link.apply(seq,&msg.payload)).await??;
+            }
+        }
+    }
+}
+
+async fn publish_frame(
+    js: &jetstream::Context,
+    log: &mut Stream,
+    origin: &Origin,
+    gate: &mut Option<PublicationGate>,
+    mut frame: BlockFrame,
+) -> Result<()> {
+    if let Some(g) = gate {
+        g.wait(frame.denom_dict_ver, Duration::from_secs(30))
+            .await?;
+    }
+    let seq = frame.global_seq;
+    frame.global_seq = 0;
+    let payload = frame.encode_to_vec();
+    let last = bounds(log).1;
+    if last >= seq {
+        // Recovery after PubAck was lost. A second writer or different stream
+        // must never silently advance the origin cursor.
+        let stored = log.get_raw_message(seq).await?;
+        ensure!(
+            stored.sequence == seq && stored.payload.as_ref() == payload.as_slice(),
+            "publication conflict"
+        );
+    } else {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::NATS_EXPECTED_STREAM, BLOCK_STREAM);
+        headers.insert(header::NATS_EXPECTED_LAST_SEQUENCE, (seq - 1).to_string());
+        headers.insert(header::NATS_MESSAGE_ID, format!("frame-{seq}"));
+        let ack = js
+            .publish_with_headers(BLOCK_SUBJECT, headers, payload.into())
+            .await?
+            .await?;
+        ensure!(
+            ack.sequence == seq && ack.stream == BLOCK_STREAM,
+            "wrong stream acknowledgement"
+        );
+        if ack.duplicate {
+            let stored = log.get_raw_message(seq).await?;
+            ensure!(
+                BlockFrame::decode(stored.payload)? == frame,
+                "duplicate sequence has conflicting bytes"
+            );
+        }
+    }
+    origin.confirm(seq)
+}
+
+async fn aggregate(js: jetstream::Context) -> Result<()> {
+    let registry = Registry::load(Path::new(&var("INDEXER_REGISTRY")?))?;
+    let origin = Origin::open(
+        Path::new(&var("ORIGIN_DB")?),
+        registry.clone(),
+        var("EDGE_ARCHIVE")?.into(),
+    )?;
+    let mut gate = match var("ARCHIVE_DESTINATION") {
+        Ok(dest) => Some(PublicationGate::new(var("EDGE_ARCHIVE")?.into(), &dest)?),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(e) => return Err(e.into()),
+    };
+    let mut sampler = std::env::var_os("AUDIT_ACTIVE_DIR")
+        .map(|dir| Sampler::new(dir.into(), MAX_SAMPLE))
+        .transpose()?;
+    let mut log = js.get_stream(BLOCK_STREAM).await?;
+    if let Some(f) = origin.pending()? {
+        publish_frame(&js, &mut log, &origin, &mut gate, f).await?;
+    }
+    let inputs = js.get_stream(INPUT_STREAM).await?;
+    let mut messages = tail(&inputs, origin.source_seq()?).await?;
+    while let Some(message) = messages.next().await {
+        let message = message?;
+        ensure!(message.subject.as_str() == INPUT_SUBJECT);
+        let seq = message
+            .info()
+            .map_err(|e| anyhow::anyhow!("{e}"))?
+            .stream_sequence;
+        let input: Input = serde_json::from_slice(&message.payload)?;
+        if let (Some(s), Input::Block(b)) = (&mut sampler, &input)
+            && s.observe(registry.chain(b.chain_id)?, b).is_err()
+        {
+            eprintln!("audit sampler unavailable on chain {}", b.chain_id);
+        }
+        if let Some(f) = origin.prepare(seq, input)? {
+            publish_frame(&js, &mut log, &origin, &mut gate, f).await?;
+        }
+    }
+    anyhow::bail!("input consumer closed")
+}
+
+async fn forward(js: jetstream::Context) -> Result<()> {
+    let path = PathBuf::from(var("INDEXER_SPOOL")?);
+    let registry = Registry::load(Path::new(&var("INDEXER_REGISTRY")?))?;
+    let grpc = var("SOURCE_GRPC")
+        .ok()
+        .as_deref()
+        .map(Node::new)
+        .transpose()?;
+    let evm = var("EVM_RPC").ok();
+    std::fs::create_dir_all(&path)?;
+    loop {
+        let mut files = Vec::new();
+        for entry in std::fs::read_dir(&path)? {
+            let entry = entry?;
+            if entry.file_type()?.is_file() && entry.path().extension().is_some_and(|e| e == "json")
+            {
+                files.push(entry.path());
+            }
+        }
+        files.sort();
+        if files.is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            continue;
+        }
+        for file in files {
+            let mut input: Input = serde_json::from_slice(&std::fs::read(&file)?)?;
+            if let Input::Block(b) = &mut input {
+                let chain = registry.chain(b.chain_id)?;
+                ensure!(b.network == chain.network);
+                source::enrich(chain, b, grpc.as_ref(), evm.as_deref()).await?;
+            }
+            let mut headers = HeaderMap::new();
+            headers.insert(header::NATS_EXPECTED_STREAM, INPUT_STREAM);
+            headers.insert(header::NATS_MESSAGE_ID, input.message_id()?);
+            let payload = serde_json::to_vec(&input)?;
+            let ack = js
+                .publish_with_headers(INPUT_SUBJECT, headers, payload.into())
+                .await?
+                .await?;
+            ensure!(ack.stream == INPUT_STREAM);
+            std::fs::remove_file(file)?;
+        }
+    }
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let js = connect().await?;
+    match std::env::args().nth(1).as_deref() {
+        Some("provision") => provision(js).await,
+        Some("forward") => forward(js).await,
+        Some("aggregate") => aggregate(js).await,
+        Some("replica") => replicate(js).await,
+        Some("bounds") => {
+            let (first, last) = bounds(&js.get_stream(BLOCK_STREAM).await?);
+            println!("{first} {last}");
+            Ok(())
+        }
+        _ => anyhow::bail!("expected forward | aggregate | replica | bounds | provision"),
+    }
+}

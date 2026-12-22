@@ -1,0 +1,785 @@
+{
+  "chains": [
+    {
+      "id": 1,
+      "network": "cosmoshub-4",
+      "hrp": "cosmos",
+      "coin_type": 118,
+      "bond": "uatom",
+      "adapter": "adr038",
+      "enabled": false,
+      "channels": {
+        "transfer/channel-141": 2,
+        "transfer/channel-220": 4,
+        "transfer/channel-405": 9,
+        "transfer/channel-623": 22,
+        "transfer/channel-293": 16,
+        "transfer/channel-1341": 30,
+        "transfer/channel-229": 24,
+        "transfer/channel-1879": 5,
+        "transfer/channel-660": 15,
+        "transfer/channel-207": 12,
+        "transfer/channel-277": 13,
+        "transfer/channel-969": 25,
+        "transfer/channel-1252": 26,
+        "transfer/channel-569": 6,
+        "transfer/channel-536": 11,
+        "transfer/channel-584": 23,
+        "transfer/channel-1549": 18,
+        "transfer/channel-391": 8,
+        "transfer/channel-339": 10
+      }
+    },
+    {
+      "id": 2,
+      "network": "osmosis-1",
+      "hrp": "osmo",
+      "coin_type": 118,
+      "bond": "uosmo",
+      "adapter": "adr038",
+      "enabled": false,
+      "channels": {
+        "transfer/channel-0": 1,
+        "transfer/channel-122": 4,
+        "transfer/channel-6787": 3,
+        "transfer/channel-750": 11,
+        "transfer/channel-320": 9,
+        "transfer/channel-1": 7,
+        "transfer/channel-1429": 22,
+        "transfer/channel-208": 16,
+        "transfer/channel-101635": 30,
+        "transfer/channel-148": 17,
+        "transfer/channel-73": 24,
+        "transfer/channel-6994": 5,
+        "transfer/channel-108": 28,
+        "transfer/channel-113": 20,
+        "transfer/channel-2188": 15,
+        "transfer/channel-229": 19,
+        "transfer/channel-42": 12,
+        "transfer/channel-143": 13,
+        "transfer/channel-76971": 25,
+        "transfer/channel-85077": 26,
+        "transfer/channel-874": 6,
+        "transfer/channel-4": 14,
+        "transfer/channel-8": 27,
+        "transfer/channel-75016": 31,
+        "transfer/channel-782": 23,
+        "transfer/channel-2": 18,
+        "transfer/channel-326": 8,
+        "transfer/channel-251": 10,
+        "transfer/channel-89321": 29
+      }
+    },
+    {
+      "id": 3,
+      "network": "dydx-mainnet-1",
+      "hrp": "dydx",
+      "coin_type": 118,
+      "bond": "adydx",
+      "adapter": "dydx",
+      "enabled": false,
+      "assets": {
+        "0": "dydx:asset/0"
+      },
+      "channels": {
+        "transfer/channel-62": 4,
+        "transfer/channel-3": 2,
+        "transfer/channel-0": 11
+      }
+    },
+    {
+      "id": 4,
+      "network": "injective-1",
+      "hrp": "inj",
+      "coin_type": 60,
+      "bond": "inj",
+      "adapter": "injective",
+      "enabled": false,
+      "mts": [
+        "0xa00C59fF5a080D2b954d0c75e46E22a0c371235a"
+      ],
+      "cctp_denom": "erc20:0xa00C59fF5a080D2b954d0c75e46E22a0c371235a",
+      "deposit_prefix": "01",
+      "channels": {
+        "transfer/channel-258": 3,
+        "transfer/channel-8": 2,
+        "transfer/channel-1": 1,
+        "transfer/channel-148": 11
+      }
+    },
+    {
+      "id": 5,
+      "network": "celestia",
+      "hrp": "celestia",
+      "coin_type": 118,
+      "bond": "utia",
+      "adapter": "adr038",
+      "enabled": false,
+      "channels": {
+        "transfer/channel-278": 1,
+        "transfer/channel-2": 2
+      }
+    },
+    {
+      "id": 6,
+      "network": "neutron-1",
+      "hrp": "neutron",
+      "coin_type": 118,
+      "bond": "untrn",
+      "adapter": "adr038",
+      "enabled": false,
+      "channels": {
+        "transfer/channel-1": 1,
+        "transfer/channel-10": 2
+      }
+    },
+    {
+      "id": 7,
+      "network": "akashnet-2",
+      "hrp": "akash",
+      "coin_type": 118,
+      "bond": "uakt",
+      "adapter": "adr038",
+      "enabled": false,
+      "channels": {
+        "transfer/channel-9": 2
+      }
+    },
+    {
+      "id": 8,
+      "network": "stride-1",
+      "hrp": "stride",
+      "coin_type": 118,
+      "bond": "ustrd",
+      "adapter": "adr038",
+      "enabled": false,
+      "channels": {
+        "transfer/channel-0": 1,
+        "transfer/channel-5": 2
+      }
+    },
+    {
+      "id": 9,
+      "network": "agoric-3",
+      "hrp": "agoric",
+      "coin_type": 564,
+      "bond": "ubld",
+      "adapter": "adr038",
+      "enabled": false,
+      "channels": {
+        "transfer/channel-5": 1,
+        "transfer/channel-1": 2
+      }
+    },
+    {
+      "id": 10,
+      "network": "phoenix-1",
+      "hrp": "terra",
+      "coin_type": 330,
+      "bond": "uluna",
+      "adapter": "comet",
+      "enabled": false,
+      "channels": {
+        "transfer/channel-0": 1,
+        "transfer/channel-1": 2
+      }
+    },
+    {
+      "id": 11,
+      "network": "noble-1",
+      "hrp": "noble",
+      "coin_type": 118,
+      "bond": "uusdc",
+      "adapter": "comet",
+      "enabled": false,
+      "channels": {
+        "transfer/channel-33": 3,
+        "transfer/channel-31": 4,
+        "transfer/channel-1": 2,
+        "transfer/channel-4": 1
+      }
+    },
+    {
+      "id": 12,
+      "network": "juno-1",
+      "hrp": "juno",
+      "coin_type": 118,
+      "bond": "ujuno",
+      "adapter": "comet",
+      "enabled": false,
+      "channels": {
+        "transfer/channel-1": 1,
+        "transfer/channel-0": 2
+      }
+    },
+    {
+      "id": 13,
+      "network": "kava_2222-10",
+      "hrp": "kava",
+      "coin_type": 459,
+      "bond": "ukava",
+      "adapter": "comet",
+      "enabled": false,
+      "channels": {
+        "transfer/channel-0": 1,
+        "transfer/channel-1": 2
+      }
+    },
+    {
+      "id": 14,
+      "network": "core-1",
+      "hrp": "persistence",
+      "coin_type": 118,
+      "bond": "uxprt",
+      "adapter": "comet",
+      "enabled": false,
+      "channels": {
+        "transfer/channel-6": 2
+      }
+    },
+    {
+      "id": 15,
+      "network": "coreum-mainnet-1",
+      "hrp": "core",
+      "coin_type": 990,
+      "bond": "ucore",
+      "adapter": "comet",
+      "enabled": false,
+      "channels": {
+        "transfer/channel-9": 1,
+        "transfer/channel-2": 2
+      }
+    },
+    {
+      "id": 16,
+      "network": "axelar-dojo-1",
+      "hrp": "axelar",
+      "coin_type": 118,
+      "bond": "uaxl",
+      "adapter": "comet",
+      "enabled": false,
+      "channels": {
+        "transfer/channel-2": 1,
+        "transfer/channel-3": 2
+      }
+    },
+    {
+      "id": 17,
+      "network": "laozi-mainnet",
+      "hrp": "band",
+      "coin_type": 494,
+      "bond": "uband",
+      "adapter": "comet",
+      "enabled": false,
+      "channels": {
+        "transfer/channel-83": 2
+      }
+    },
+    {
+      "id": 18,
+      "network": "sentinelhub-2",
+      "hrp": "sent",
+      "coin_type": 118,
+      "bond": "udvpn",
+      "adapter": "comet",
+      "enabled": false,
+      "channels": {
+        "transfer/channel-97": 1,
+        "transfer/channel-0": 2
+      }
+    },
+    {
+      "id": 19,
+      "network": "fetchhub-4",
+      "hrp": "fetch",
+      "coin_type": 118,
+      "bond": "afet",
+      "adapter": "comet",
+      "enabled": false,
+      "channels": {
+        "transfer/channel-10": 2
+      }
+    },
+    {
+      "id": 20,
+      "network": "chihuahua-1",
+      "hrp": "chihuahua",
+      "coin_type": 118,
+      "bond": "uhuahua",
+      "adapter": "comet",
+      "enabled": false,
+      "channels": {
+        "transfer/channel-7": 2
+      }
+    },
+    {
+      "id": 22,
+      "network": "archway-1",
+      "hrp": "archway",
+      "coin_type": 118,
+      "bond": "aarch",
+      "adapter": "comet",
+      "enabled": false,
+      "channels": {
+        "transfer/channel-0": 1,
+        "transfer/channel-1": 2
+      }
+    },
+    {
+      "id": 23,
+      "network": "pacific-1",
+      "hrp": "sei",
+      "coin_type": 118,
+      "bond": "usei",
+      "adapter": "comet",
+      "enabled": false,
+      "channels": {
+        "transfer/channel-1": 1,
+        "transfer/channel-0": 2
+      }
+    },
+    {
+      "id": 24,
+      "network": "bitsong-2b",
+      "hrp": "bitsong",
+      "coin_type": 639,
+      "bond": "ubtsg",
+      "adapter": "comet",
+      "enabled": false,
+      "channels": {
+        "transfer/channel-1": 1,
+        "transfer/channel-0": 2
+      }
+    },
+    {
+      "id": 25,
+      "network": "lava-mainnet-1",
+      "hrp": "lava@",
+      "coin_type": 118,
+      "bond": "ulava",
+      "adapter": "comet",
+      "enabled": false,
+      "channels": {
+        "transfer/channel-6": 1,
+        "transfer/channel-1": 2
+      }
+    },
+    {
+      "id": 26,
+      "network": "mantra-1",
+      "hrp": "mantra",
+      "coin_type": 60,
+      "bond": "amantra",
+      "adapter": "comet",
+      "enabled": false,
+      "channels": {
+        "transfer/channel-3": 1,
+        "transfer/channel-0": 2
+      }
+    },
+    {
+      "id": 27,
+      "network": "regen-1",
+      "hrp": "regen",
+      "coin_type": 118,
+      "bond": "uregen",
+      "adapter": "comet",
+      "enabled": false,
+      "channels": {
+        "transfer/channel-1": 2
+      }
+    },
+    {
+      "id": 28,
+      "network": "cheqd-mainnet-1",
+      "hrp": "cheqd",
+      "coin_type": 118,
+      "bond": "ncheq",
+      "adapter": "comet",
+      "enabled": false,
+      "channels": {
+        "transfer/channel-0": 2
+      }
+    },
+    {
+      "id": 29,
+      "network": "xion-mainnet-1",
+      "hrp": "xion",
+      "coin_type": 118,
+      "bond": "uxion",
+      "adapter": "comet",
+      "enabled": false,
+      "channels": {
+        "transfer/channel-1": 2
+      }
+    },
+    {
+      "id": 30,
+      "network": "bbn-1",
+      "hrp": "bbn",
+      "coin_type": 118,
+      "bond": "ubbn",
+      "adapter": "comet",
+      "enabled": false,
+      "channels": {
+        "transfer/channel-0": 1,
+        "transfer/channel-3": 2
+      }
+    },
+    {
+      "id": 31,
+      "network": "seda-1",
+      "hrp": "seda",
+      "coin_type": 118,
+      "bond": "aseda",
+      "adapter": "comet",
+      "enabled": false,
+      "channels": {
+        "transfer/channel-0": 2
+      }
+    }
+  ],
+  "dictionary": {
+    "version": 1,
+    "entries": [
+      {
+        "denom_id": 1,
+        "chain_id": 1,
+        "raw_denom": "uatom",
+        "symbol": "ATOM",
+        "decimals": 6,
+        "lifecycle": "ACTIVE"
+      },
+      {
+        "denom_id": 2,
+        "chain_id": 2,
+        "raw_denom": "uosmo",
+        "symbol": "OSMO",
+        "decimals": 6,
+        "lifecycle": "ACTIVE"
+      },
+      {
+        "denom_id": 3,
+        "chain_id": 3,
+        "raw_denom": "adydx",
+        "symbol": "DYDX",
+        "decimals": 18,
+        "lifecycle": "ACTIVE"
+      },
+      {
+        "denom_id": 4,
+        "chain_id": 4,
+        "raw_denom": "inj",
+        "symbol": "INJ",
+        "decimals": 18,
+        "lifecycle": "ACTIVE"
+      },
+      {
+        "denom_id": 5,
+        "chain_id": 5,
+        "raw_denom": "utia",
+        "symbol": "TIA",
+        "decimals": 6,
+        "lifecycle": "ACTIVE"
+      },
+      {
+        "denom_id": 6,
+        "chain_id": 6,
+        "raw_denom": "untrn",
+        "symbol": "NTRN",
+        "decimals": 6,
+        "lifecycle": "ACTIVE"
+      },
+      {
+        "denom_id": 7,
+        "chain_id": 7,
+        "raw_denom": "uakt",
+        "symbol": "AKT",
+        "decimals": 6,
+        "lifecycle": "ACTIVE"
+      },
+      {
+        "denom_id": 8,
+        "chain_id": 8,
+        "raw_denom": "ustrd",
+        "symbol": "STRD",
+        "decimals": 6,
+        "lifecycle": "ACTIVE"
+      },
+      {
+        "denom_id": 9,
+        "chain_id": 9,
+        "raw_denom": "ubld",
+        "symbol": "BLD",
+        "decimals": 6,
+        "lifecycle": "ACTIVE"
+      },
+      {
+        "denom_id": 10,
+        "chain_id": 10,
+        "raw_denom": "uluna",
+        "symbol": "LUNA",
+        "decimals": 6,
+        "lifecycle": "ACTIVE"
+      },
+      {
+        "denom_id": 11,
+        "chain_id": 11,
+        "raw_denom": "uusdc",
+        "symbol": "USDC.n",
+        "decimals": 6,
+        "lifecycle": "DEPRECATED_MIGRATE",
+        "pause_at_ms": 1799712000000,
+        "manual_redeem_at_ms": 1799798400000
+      },
+      {
+        "denom_id": 12,
+        "chain_id": 12,
+        "raw_denom": "ujuno",
+        "symbol": "JUNO",
+        "decimals": 6,
+        "lifecycle": "ACTIVE"
+      },
+      {
+        "denom_id": 13,
+        "chain_id": 13,
+        "raw_denom": "ukava",
+        "symbol": "KAVA",
+        "decimals": 6,
+        "lifecycle": "ACTIVE"
+      },
+      {
+        "denom_id": 14,
+        "chain_id": 14,
+        "raw_denom": "uxprt",
+        "symbol": "XPRT",
+        "decimals": 6,
+        "lifecycle": "ACTIVE"
+      },
+      {
+        "denom_id": 15,
+        "chain_id": 15,
+        "raw_denom": "ucore",
+        "symbol": "TX",
+        "decimals": 6,
+        "lifecycle": "ACTIVE"
+      },
+      {
+        "denom_id": 16,
+        "chain_id": 16,
+        "raw_denom": "uaxl",
+        "symbol": "AXL",
+        "decimals": 6,
+        "lifecycle": "ACTIVE"
+      },
+      {
+        "denom_id": 17,
+        "chain_id": 17,
+        "raw_denom": "uband",
+        "symbol": "BAND",
+        "decimals": 6,
+        "lifecycle": "ACTIVE"
+      },
+      {
+        "denom_id": 18,
+        "chain_id": 18,
+        "raw_denom": "udvpn",
+        "symbol": "P2P",
+        "decimals": 6,
+        "lifecycle": "ACTIVE"
+      },
+      {
+        "denom_id": 19,
+        "chain_id": 19,
+        "raw_denom": "afet",
+        "symbol": "FET",
+        "decimals": 18,
+        "lifecycle": "ACTIVE"
+      },
+      {
+        "denom_id": 20,
+        "chain_id": 20,
+        "raw_denom": "uhuahua",
+        "symbol": "HUAHUA",
+        "decimals": 6,
+        "lifecycle": "ACTIVE"
+      },
+      {
+        "denom_id": 21,
+        "chain_id": 22,
+        "raw_denom": "aarch",
+        "symbol": "ARCH",
+        "decimals": 18,
+        "lifecycle": "ACTIVE"
+      },
+      {
+        "denom_id": 22,
+        "chain_id": 23,
+        "raw_denom": "usei",
+        "symbol": "SEI",
+        "decimals": 6,
+        "lifecycle": "ACTIVE"
+      },
+      {
+        "denom_id": 23,
+        "chain_id": 24,
+        "raw_denom": "ubtsg",
+        "symbol": "BTSG",
+        "decimals": 6,
+        "lifecycle": "ACTIVE"
+      },
+      {
+        "denom_id": 24,
+        "chain_id": 25,
+        "raw_denom": "ulava",
+        "symbol": "LAVA",
+        "decimals": 6,
+        "lifecycle": "ACTIVE"
+      },
+      {
+        "denom_id": 25,
+        "chain_id": 26,
+        "raw_denom": "amantra",
+        "symbol": "MANTRA",
+        "decimals": 18,
+        "lifecycle": "ACTIVE"
+      },
+      {
+        "denom_id": 26,
+        "chain_id": 27,
+        "raw_denom": "uregen",
+        "symbol": "REGEN",
+        "decimals": 6,
+        "lifecycle": "ACTIVE"
+      },
+      {
+        "denom_id": 27,
+        "chain_id": 28,
+        "raw_denom": "ncheq",
+        "symbol": "CHEQ",
+        "decimals": 9,
+        "lifecycle": "ACTIVE"
+      },
+      {
+        "denom_id": 28,
+        "chain_id": 29,
+        "raw_denom": "uxion",
+        "symbol": "VERONA",
+        "decimals": 6,
+        "lifecycle": "ACTIVE"
+      },
+      {
+        "denom_id": 29,
+        "chain_id": 30,
+        "raw_denom": "ubbn",
+        "symbol": "BABY",
+        "decimals": 6,
+        "lifecycle": "ACTIVE"
+      },
+      {
+        "denom_id": 30,
+        "chain_id": 31,
+        "raw_denom": "aseda",
+        "symbol": "SEDA",
+        "decimals": 18,
+        "lifecycle": "ACTIVE"
+      },
+      {
+        "denom_id": 31,
+        "chain_id": 4,
+        "raw_denom": "erc20:0xa00C59fF5a080D2b954d0c75e46E22a0c371235a",
+        "symbol": "USDC.inj",
+        "decimals": 6,
+        "lifecycle": "ACTIVE_CANONICAL"
+      },
+      {
+        "denom_id": 32,
+        "chain_id": 3,
+        "raw_denom": "dydx:asset/0",
+        "symbol": "dYdX collateral",
+        "decimals": 6,
+        "lifecycle": "ACTIVE"
+      },
+      {
+        "denom_id": 33,
+        "chain_id": 4,
+        "raw_denom": "ibc/2CBC2EA121AE42563B08028466F37B600F2D7D4282342DE938283CC3FB2BC00E",
+        "symbol": "USDC.n",
+        "decimals": 6,
+        "lifecycle": "DEPRECATED_MIGRATE",
+        "pause_at_ms": 1799712000000,
+        "ibc_trace": "transfer/channel-148/uusdc",
+        "manual_redeem_at_ms": 1799798400000
+      },
+      {
+        "denom_id": 34,
+        "chain_id": 3,
+        "raw_denom": "ibc/8E27BA2D5493AF5636760E354E46004562C46AB7EC0CC4C1CA14E9E20E2545B5",
+        "symbol": "USDC.n",
+        "decimals": 6,
+        "lifecycle": "DEPRECATED_MIGRATE",
+        "pause_at_ms": 1799712000000,
+        "ibc_trace": "transfer/channel-0/uusdc",
+        "manual_redeem_at_ms": 1799798400000
+      },
+      {
+        "denom_id": 35,
+        "chain_id": 3,
+        "raw_denom": "ibc/BDC8EC8C66D3D784B2DC7E8F7DAE93A49961AE747CEEBBC7DC4BAFF564E40BD3",
+        "symbol": "USDC.inj",
+        "decimals": 6,
+        "lifecycle": "ACTIVE_CANONICAL",
+        "ibc_trace": "transfer/channel-62/erc20:0xa00C59fF5a080D2b954d0c75e46E22a0c371235a"
+      },
+      {
+        "denom_id": 36,
+        "chain_id": 1,
+        "raw_denom": "ibc/E107DB3E8AABB49C87CB737A1ABBFDBA9803ECAE05E295D8D7A0B1A7FE83706C",
+        "symbol": "USDC.inj",
+        "decimals": 6,
+        "lifecycle": "ACTIVE_CANONICAL",
+        "ibc_trace": "transfer/channel-220/erc20:0xa00C59fF5a080D2b954d0c75e46E22a0c371235a"
+      },
+      {
+        "denom_id": 37,
+        "chain_id": 1,
+        "raw_denom": "ibc/F663521BF1836B00F5F177680F74BFB9A8B5654A694D0D2BC249E03CF2509013",
+        "symbol": "USDC.n",
+        "decimals": 6,
+        "lifecycle": "DEPRECATED_MIGRATE",
+        "ibc_trace": "transfer/channel-536/uusdc",
+        "pause_at_ms": 1799712000000,
+        "manual_redeem_at_ms": 1799798400000
+      },
+      {
+        "denom_id": 38,
+        "chain_id": 2,
+        "raw_denom": "ibc/794C7D7F3B857713878A3A1927251FA6AC1EEE520424C1F6FAFE9BA26D476138",
+        "symbol": "USDC.inj",
+        "decimals": 6,
+        "lifecycle": "ACTIVE_CANONICAL",
+        "ibc_trace": "transfer/channel-122/erc20:0xa00C59fF5a080D2b954d0c75e46E22a0c371235a"
+      },
+      {
+        "denom_id": 39,
+        "chain_id": 2,
+        "raw_denom": "ibc/498A0751C798A0D9A389AA3691123DADA57DAA4FE165D5C75894505B876BA6E4",
+        "symbol": "USDC.n",
+        "decimals": 6,
+        "lifecycle": "DEPRECATED_MIGRATE",
+        "ibc_trace": "transfer/channel-750/uusdc",
+        "pause_at_ms": 1799712000000,
+        "manual_redeem_at_ms": 1799798400000
+      },
+      {
+        "denom_id": 40,
+        "chain_id": 11,
+        "raw_denom": "ibc/77C12480BD8C29BF0ACEC2143736C15BAF8CD232CA27BAE09336677B828955E6",
+        "symbol": "USDC.inj",
+        "decimals": 6,
+        "lifecycle": "ACTIVE_CANONICAL",
+        "ibc_trace": "transfer/channel-31/erc20:0xa00C59fF5a080D2b954d0c75e46E22a0c371235a"
+      }
+    ]
+  }
+}

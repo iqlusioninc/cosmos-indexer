@@ -1,61 +1,83 @@
 # Cosmos Indexer
 
-An experimental regional portfolio replica and self-service IBC toolkit for Cosmos wallets. Apache-2.0.
+Open source portfolio sync and self-service IBC relaying for Cosmos wallets. The edge API reads a regional LMDB replica. A Chrome MV3 client opens its last portfolio from IndexedDB, requests changes in a single Protobuf POST and subscribes to updates while visible.
 
-## Run locally
+**Experimental · Apache-2.0.** The local demo uses synthetic accounts. Production chain profiles start disabled. There is no hosted service, signing key store or independently audited release in this repository.
 
-Use 64-bit x86 Linux, Rust with edition 2024 support, a C compiler, the LMDB runtime (Debian package `liblmdb0`) and Python 3.11+. The Rust binary links the system LMDB library through a small unsafe binding in src/db.rs. Review that boundary before deployment.
+## Try the wallet
+
+Use 64-bit Linux with a current stable Rust toolchain, a C compiler, the LMDB runtime (`liblmdb0` on Debian), Node.js 26 and Zig 0.15.2.
 
 ```sh
 cargo build --locked
-cargo test --locked
-cargo clippy --locked --all-targets -- -D warnings
-python3 -m unittest discover -s tools
-python3 tools/smoke.py
-ACCOUNTS=10000 cargo test --release lookup_benchmark -- --ignored --nocapture
+node extension/build.mjs
+target/debug/cosmos-edge demo
 ```
 
-The smoke test needs a free 127.0.0.1:8080. The benchmark creates a temporary database with one asset per account per chain across 25 chains. It times 10,000 single-key full lookups including decoding and grouping. HTTP, serialization, contention and cold restore are outside this measurement. For the planned scale test set ACCOUNTS=5000000 and provision sufficient temporary storage on NVMe.
+1. Open `chrome://extensions` in a test profile. Enable Developer mode and load `extension/dist` as an unpacked extension.
+2. Open Cosmos Indexer and paste these two public addresses, one per line. Leave prefix mode off for this small dataset.
 
-## Feed and read protocol
+```text
+cosmos1zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3pahzj0
+0x1111111111111111111111111111111111111111
+```
 
-Run `target/debug/cosmos-edge serve` with a trusted feed on stdin. EDGE_DB defaults to ./data. Use one feed writer per database. The service prints the durable sequence at startup and each committed sequence on stdout. All integers in framing and keys use big-endian order.
+3. Watch the Hub balance change every two seconds. Inspect exchange collateral and Transfers, then load an older 50-transaction page in History.
+4. Stop the demo and reopen the popup. It retains the cached portfolio and marks it as cached. Forget the profile before restarting the demo, which starts a fresh sequence.
 
-* Write a four-byte length and a serialized BlockFrame (up to 16 MiB). The adapter must stamp global_seq from a dedicated stream's sequence. Resume at the printed sequence plus one. Each chain accepts any positive initial height followed by consecutive heights. Supply a complete initial state before routing real traffic.
-* Write four zero bytes followed by an eight-byte stream tip every second. GET /healthz requires a heartbeat younger than five seconds and lag below 15 frames. Invalid input, a gap or EOF stops ingestion and fails readiness. Restart from the committed sequence after correcting the feed.
-* POST a binary SyncRequest from [edge.proto](edge.proto) to /v1/sync. Generate each key with `cosmos-edge key 118 RAW_ADDRESS_HEX`. Use 20 or 32 raw bytes. The domain is cosmos-edge:v1 followed by the four-byte coin type and raw bytes, hashed with BLAKE3 and truncated to 16 bytes. Keys are linkable pseudonyms. Keep request bodies out of logs.
-* Start with sequence zero. Reset it whenever keys or journey preferences change. FULL_SNAPSHOT replaces the portfolio. DELTA upserts absolute amounts and removes zero amounts. Amounts are 16-byte unsigned integers. For both statuses replace requested active journeys wholesale. UNCHANGED preserves cached data. Persist the returned watermark with the data atomically. Each journey update must include all participants, including on termination.
-* POST the same request to /v1/stream using streaming fetch. SSE sync events carry an invalidation sequence. Fetch from the last **persisted** watermark after notification or reconnect. Slow clients may see coalesced events. No keys appear in URLs.
-
-The prototype keeps one Protobuf record per account, including zero tombstones. This simplifies atomic updates at the cost of rewriting a whole account. Large portfolios and tombstone growth need measurement. The wire bindings in src/wire.rs are maintained alongside edge.proto.
-
-## Checkpoints
+The demo binds only to `127.0.0.1:8080` and never broadcasts. For a socket-free run, project three recorded observations, replay them and inspect the resulting sequence.
 
 ```sh
-EDGE_DB=./data target/debug/cosmos-edge snapshot ./checkpoint.zst
-# Use the sequence and SHA-256 printed by snapshot.
-EDGE_DB=./recovered target/debug/cosmos-edge restore ./checkpoint.zst "$SHA256" "$SEQ"
+work=$(mktemp -d)
+target/debug/cosmos-origin examples/registry.json "$work/origin" "$work/objects" \
+  < examples/blocks.jsonl > "$work/frames.jsonl"
+EDGE_DB="$work/replica" target/debug/cosmos-edge replay "$work/frames.jsonl"
+EDGE_DB="$work/replica" target/debug/cosmos-edge inspect
 ```
 
-Use fresh output paths. Snapshot reads the watermark from the compact copy itself. Restore verifies the compressed file digest and copied sequence before making the directory visible. Only restore trusted, platform-compatible snapshots. Obtain the digest through an authenticated manifest. A checksum alone cannot authenticate a publisher.
+## Relay a packet yourself
 
-## Self-service IBC
+Save packet references in Transfers or start with a transaction hash and block height. The local tools recover the original packet, inspect both channels and verify an ICS-23 proof against the on-chain IBC client. Review the resulting single-message transaction and fee, sign with your own wallet and explicitly choose whether to broadcast.
 
-The first tool prepares unsigned classic IBC channel v1 messages using [ibc-go message definitions](https://github.com/cosmos/ibc-go/blob/main/proto/ibc/core/channel/v1/tx.proto). No keys are required. Use snake_case gateway JSON, base64 bytes, decimal uint64 strings and explicit timeout_height fields, including zeros.
+[Follow the self-relay guide](docs/relay.md) for receive, acknowledgement, unordered timeout and client updates. No server needs your seed phrase. The operator can disable transaction submission entirely.
 
-1. Reconstruct the original Packet from send_packet. Query PacketCommitment on the source at a height known to the destination client. Save its response including proof and proof_height.
-2. Run `python3 tools/relay.py packet.json commitment.json DEST_SIGNER` to construct MsgRecvPacket for the destination.
-3. After receipt, obtain the raw acknowledgement from write_acknowledgement and query PacketAcknowledgement on the destination. Run `python3 tools/relay.py packet.json acknowledgement.json SOURCE_SIGNER --ack BASE64_RAW_ACK` to construct MsgAcknowledgement for the source.
+## Data flow
 
-The helper checks commitment bytes. It does not verify membership proofs, routes, client freshness, delay periods, receipt status or timeouts. Treat the output as untrusted until checked. A wallet must validate the packet and chain, simulate, display fees, obtain consent, sign locally and broadcast. Live relay, timeout refunds and client updates remain untested and unimplemented.
+```mermaid
+flowchart LR
+    Nodes["SDK streaming or CometBFT + gRPC"] --> Spool["Local durable spool"]
+    Logs["Finalized EVM / Solana and Iris"] --> Spool
+    Spool --> Raw["Private JetStream observations"]
+    Raw --> Origin["Ordered reducer and transfer correlation"]
+    Origin --> Frames["Private JetStream frames"]
+    Frames --> Edge["Regional LMDB + axum"]
+    Origin --> Checkpoint["Signed private checkpoints"]
+    Checkpoint --> Edge
+    Origin --> Archive["Immutable history and metadata"]
+    Archive --> CDN["Public object CDN"]
+    Edge --> LB["Tunnel and geo load balancer"]
+    LB <-->|"Protobuf + SSE"| Wallet["MV3 and IndexedDB"]
+    CDN --> Wallet
+```
 
-## Roadmap
+| Area | Code and verification |
+| --- | --- |
+| Protocol and edge | [Wire schema](edge.proto), [storage](src/state.rs), [HTTP API](src/main.rs), [stream adapter](services/jetstream), [checkpoints](tools/storage.py) |
+| State collection | [SDK plugin](services/adr038), [fallback and log listeners](src/source), [seed importer](tools/seed.py), [parity auditor](src/audit.rs) |
+| Cross-chain tracking | [Injective and dYdX](src/origin/project.rs), [IBC and CCTP reducer](src/origin/correlation.rs), [scenario tests](tests/origin.rs) |
+| Deployment | [Brokers and services](deploy/ansible), [Cloudflare](deploy/cloudflare), [access issuer](deploy/issuer), [monitoring](deploy/monitoring) |
+| Wallet | [TypeScript SDK and MV3 popup](extension), [relay planner](tools/packet.py), [browser test](extension/tests/browser.mjs) |
+| Expansion and verification | [30 candidate networks](config/chains.json), [50 ICS-20 channel pairs](config/routes.json), [proof engines](services/proofs), [soak monitor](tools/soak.py) |
 
-1. Integrate TLS JetStream replay and authenticated R2 manifests. Test five million accounts, cold recovery and 50,000 open streams.
-2. Add ADR-038 ingestion, initial state export, parity auditing, staking, versioned denomination dictionaries and sealed history.
-3. Add Injective subaccounts, CCTP and IBC correlation, proof retrieval and wallet-driven packet relay.
-4. Validate regional failover, abuse controls, metrics and HTTP/3 delivery before exposing public traffic.
-5. Build the MV3 cache, signing flow and popup subscriptions. Measure end-to-end latency across regions.
-6. Expand chain coverage after proof validation and sustained parity tests.
+[Protocol and privacy](docs/protocol.md) · [Operator guide](docs/operations.md) · [Benchmarks and launch gates](docs/benchmarks.md) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md)
 
-Contributions should include regression tests and synthetic fixtures. Keep credentials, private keys and real wallet data out of issues and commits.
+## Check a change
+
+```sh
+bash tools/check.sh
+python3 tools/smoke.py
+```
+
+The first command also needs Go, Python 3.11+, OpenSSL 3, `protoc`, Clippy and rustfmt. Append `--offline` when the locked Rust dependencies are already cached. The second command opens a disposable loopback server. [CI](.github/workflows/check.yml) separates the core suites from checks requiring external modules, a TLS broker cluster, Chromium and infrastructure tooling.
+
+Local latency results apply to the [recorded workload](docs/benchmarks.md). A live rollout, global latency measurements, cross-wallet comparisons, mainnet parity and the seven-day soak are release gates. A registry entry alone does not establish chain compatibility.

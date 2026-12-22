@@ -1,0 +1,278 @@
+//! Loopback-only test network. Uses the real reducer, frame commit, history
+//! archiver, request handler and subscription logic. No RPCs or signing.
+use super::*;
+use cosmos_edge::origin::{Attr, Block, Event, Execution, Input, Kv, Origin, registry::Registry};
+use sha2::{Digest, Sha256};
+use std::path::PathBuf;
+
+struct Demo {
+    _dir: tempfile::TempDir,
+    archive: PathBuf,
+    app: App,
+    origin: Origin,
+    registry: Registry,
+    hub: String,
+    height: u64,
+}
+fn kv(store: &str, key: &[u8], value: &[u8]) -> Kv {
+    Kv {
+        store: store.into(),
+        key: hex::encode(key),
+        value: hex::encode(value),
+        delete: false,
+    }
+}
+fn coin(denom: &str, n: u128) -> Kv {
+    kv(
+        "bank",
+        &[&[2, 20][..], &[17; 20], denom.as_bytes()].concat(),
+        n.to_string().as_bytes(),
+    )
+}
+fn event(kind: &str, attrs: &[(&str, &str)]) -> Event {
+    Event {
+        kind: kind.into(),
+        attributes: attrs
+            .iter()
+            .map(|(k, v)| Attr {
+                key: (*k).into(),
+                value: (*v).into(),
+            })
+            .collect(),
+    }
+}
+impl Demo {
+    fn new() -> Result<Self> {
+        let dir = tempfile::tempdir()?;
+        let registry: Registry = serde_json::from_str(include_str!("../examples/registry.json"))?;
+        let hub = registry.chain(1)?.label(&[17; 20])?;
+        let archive = dir.path().join("objects");
+        let app = App {
+            db: Arc::new(Db::open(&dir.path().join("edge"))?),
+            feed: Default::default(),
+            options: Default::default(),
+        };
+        let origin = Origin::open(
+            &dir.path().join("origin"),
+            registry.clone(),
+            archive.clone(),
+        )?;
+        let d = Self {
+            app,
+            origin,
+            registry,
+            _dir: dir,
+            archive,
+            hub,
+            height: 100,
+        };
+        d.submit(
+            1,
+            100,
+            vec![coin("uatom", 42_000_000)],
+            (1..=52)
+                .map(|_| vec![event("transfer", &[("recipient", &d.hub)])])
+                .collect(),
+        )?;
+        d.submit(2, 100, vec![coin("uosmo", 83_905_000)], vec![])?;
+        d.submit(
+            3,
+            100,
+            vec![coin("adydx", 2_000_000_000_000_000_000)],
+            vec![],
+        )?;
+        let mut deposit = vec![];
+        for (tag, n) in [(10, 20), (18, 25)] {
+            let units = format!("{n}000000000000000000000000");
+            deposit.extend([tag, units.len() as u8]);
+            deposit.extend(units.as_bytes());
+        }
+        let key = [&[0xab][..], &[17; 20], &[0; 12], b"erc20:demo"].concat();
+        let data = serde_json::json!({
+            "sender":d.registry.chain(4)?.label(&[17;20])?,
+            "receiver":d.registry.chain(2)?.label(&[17;20])?,
+            "amount":"7000000","denom":"erc20:demo"
+        })
+        .to_string();
+        let packet = event(
+            "send_packet",
+            &[
+                ("packet_src_port", "transfer"),
+                ("packet_src_channel", "channel-8"),
+                ("packet_dst_channel", "channel-9"),
+                ("packet_sequence", "99"),
+                ("packet_data", &data),
+            ],
+        );
+        d.submit(
+            4,
+            100,
+            vec![
+                coin("inj", 4_500_000_000_000_000_000),
+                coin("erc20:demo", 99_000_000),
+                kv("exchange", &key, &deposit),
+            ],
+            vec![vec![packet]],
+        )?;
+        d.heartbeat();
+        Ok(d)
+    }
+    fn heartbeat(&self) {
+        let mut feed = self.app.feed.lock().unwrap();
+        feed.tip = Some((feed.applied, Instant::now()));
+    }
+    fn submit(
+        &self,
+        id: u32,
+        height: u64,
+        changes: Vec<Kv>,
+        events: Vec<Vec<Event>>,
+    ) -> Result<()> {
+        let hash = |i: usize| hex::encode(Sha256::digest(format!("demo/{id}/{height}/{i}")));
+        let time_ms = chrono::Utc::now().timestamp_millis() as u64;
+        let b = Block {
+            chain_id: id,
+            network: self.registry.chain(id)?.network.clone(),
+            height,
+            hash: hash(0),
+            time_ms,
+            observed_ms: time_ms,
+            changes,
+            executions: events
+                .into_iter()
+                .enumerate()
+                .map(|(i, events)| Execution {
+                    hash: hash(i + 1),
+                    events,
+                    code: 0,
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let f = self
+            .origin
+            .prepare(self.origin.source_seq()? + 1, Input::Block(b))?
+            .ok_or_else(|| anyhow::anyhow!("repeated demo input"))?;
+        let seq = f.global_seq;
+        commit_frame(&self.app, f)?;
+        self.origin.confirm(seq)
+    }
+    fn tick(&mut self) -> Result<()> {
+        self.height += 1;
+        self.submit(
+            1,
+            self.height,
+            vec![coin(
+                "uatom",
+                42_000_000 + (self.height - 100) as u128 * 1000,
+            )],
+            vec![vec![event("transfer", &[("recipient", &self.hub)])]],
+        )?;
+        self.heartbeat();
+        Ok(())
+    }
+    fn router(&self) -> Router {
+        let history = self.archive.join("history");
+        let dictionary = self.registry.dictionary.encode_to_vec();
+        routes(self.app.clone())
+            .route(
+                "/denoms/v1.pb",
+                get(move || async move {
+                    (
+                        [(header::CONTENT_TYPE, "application/x-protobuf")],
+                        dictionary,
+                    )
+                }),
+            )
+            .route(
+                "/history/{file}",
+                get(
+                    move |axum::extract::Path(file): axum::extract::Path<String>| async move {
+                        let hash = file.strip_suffix(".pb.zst").ok_or(Code::BAD_REQUEST)?;
+                        if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+                            return Err(Code::BAD_REQUEST);
+                        }
+                        let bytes = tokio::fs::read(history.join(file))
+                            .await
+                            .map_err(|_| Code::NOT_FOUND)?;
+                        let body = zstd::decode_all(&bytes[..])
+                            .map_err(|_| Code::INTERNAL_SERVER_ERROR)?;
+                        Ok::<_, Code>(([(header::CONTENT_TYPE, "application/x-protobuf")], body))
+                    },
+                ),
+            )
+    }
+}
+
+pub async fn serve() -> Result<()> {
+    let mut demo = Demo::new()?;
+    let listener = tokio::net::TcpListener::bind((
+        "127.0.0.1",
+        std::env::var("EDGE_PORT")
+            .unwrap_or("8080".into())
+            .parse::<u16>()?,
+    ))
+    .await?;
+    eprintln!(
+        "Synthetic local demo at http://{}\nWatch these addresses\n{}\n0x{}",
+        listener.local_addr()?,
+        demo.hub,
+        hex::encode([17; 20])
+    );
+    let router = demo.router();
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(Duration::from_secs(2));
+            if let Err(err) = demo.tick() {
+                eprintln!("demo stopped {err}");
+                break;
+            }
+        }
+    });
+    axum::serve(listener, router).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn demo_roundtrip() -> Result<()> {
+    use axum::{
+        body::{Body, to_bytes},
+        http::Request,
+    };
+    use tower::ServiceExt;
+    let mut d = Demo::new()?;
+    let router = d.router();
+    let mut q = SyncRequest {
+        addr_keys: vec![
+            state::address(118, &[17; 20])?,
+            state::address(60, &[17; 20])?,
+        ],
+        include_history: true,
+        include_journeys: true,
+        ..Default::default()
+    };
+    let res = router
+        .clone()
+        .oneshot(Request::post("/v1/sync").body(Body::from(q.encode_to_vec()))?)
+        .await?;
+    assert_eq!(res.status(), 200);
+    let snapshot = SyncResponse::decode(to_bytes(res.into_body(), 1 << 20).await?)?;
+    assert_eq!(snapshot.chains.len(), 4);
+    assert_eq!(snapshot.active_journeys.len(), 1);
+    let hash = &snapshot.history[0].latest_bucket;
+    let url = format!("/history/{}.pb.zst", hex::encode(hash));
+    let res = router
+        .oneshot(Request::get(url).body(Body::empty())?)
+        .await?;
+    let body = to_bytes(res.into_body(), 1 << 20).await?;
+    assert_eq!(Sha256::digest(&body).as_slice(), hash);
+    assert_eq!(HistoryBucket::decode(body)?.entries.len(), 50);
+    q.known_global_seq = snapshot.global_seq;
+    q.known_denom_dict_ver = 1;
+    d.tick()?;
+    let delta = state::sync(&d.app.db, &q)?;
+    assert_eq!(delta.status, 1);
+    assert_eq!(delta.chains.len(), 1);
+    eprintln!("demo account {}", d.hub);
+    Ok(())
+}

@@ -1,0 +1,22 @@
+{
+  "source": {
+    "id": 1,
+    "channel": "channel-141",
+    "client": "07-tendermint-259",
+    "connection": "connection-257",
+    "network": "cosmoshub-4",
+    "hrp": "cosmos",
+    "rpc": "http://127.0.0.1:26657",
+    "rest": "http://127.0.0.1:1317"
+  },
+  "destination": {
+    "id": 2,
+    "channel": "channel-0",
+    "client": "07-tendermint-1",
+    "connection": "connection-1",
+    "network": "osmosis-1",
+    "hrp": "osmo",
+    "rpc": "http://127.0.0.1:36657",
+    "rest": "http://127.0.0.1:11317"
+  }
+}

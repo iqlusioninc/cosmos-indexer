@@ -1,0 +1,149 @@
+use super::*;
+use crate::origin::{Event, Execution};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
+
+fn parse_events(input: &Value, legacy: bool) -> Result<Vec<Event>> {
+    if input.is_null() {
+        return Ok(vec![]);
+    }
+    let mut events: Vec<Event> = serde_json::from_value(input.clone())?;
+    if legacy {
+        for e in &mut events {
+            for a in &mut e.attributes {
+                a.key = String::from_utf8(STANDARD.decode(&a.key)?)?;
+                a.value = String::from_utf8(STANDARD.decode(&a.value)?)?;
+            }
+        }
+    }
+    Ok(events)
+}
+
+pub fn decode(
+    chain: &Chain,
+    height: u64,
+    block: &Value,
+    results: &Value,
+    legacy: bool,
+) -> Result<Block> {
+    let data = &block["block"];
+    let header = &data["header"];
+    ensure!(header["chain_id"].as_str() == Some(chain.network.as_str()));
+    for h in [&header["height"], &results["height"]] {
+        ensure!(h.as_str().context("missing block height")?.parse::<u64>()? == height);
+    }
+    let time =
+        chrono::DateTime::parse_from_rfc3339(header["time"].as_str().context("block time")?)?;
+    let mut out = Block {
+        chain_id: chain.id,
+        network: chain.network.clone(),
+        height,
+        time_ms: time.timestamp_millis().try_into()?,
+        hash: block["block_id"]["hash"]
+            .as_str()
+            .context("missing block hash")?
+            .to_lowercase(),
+        ..Default::default()
+    };
+    ensure!(hex::decode(&out.hash)?.len() == 32);
+    for key in [
+        "begin_block_events",
+        "finalize_block_events",
+        "end_block_events",
+    ] {
+        out.events.extend(parse_events(&results[key], legacy)?);
+    }
+    let txs = data["data"]["txs"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
+    let receipts = results["txs_results"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
+    ensure!(txs.len() == receipts.len(), "block/results size mismatch");
+    for (encoded, receipt) in txs.iter().zip(receipts) {
+        let tx = STANDARD.decode(encoded.as_str().context("missing transaction")?)?;
+        let code = u32::try_from(
+            receipt["code"]
+                .as_u64()
+                .context("missing transaction status")?,
+        )?;
+        out.executions.push(Execution {
+            hash: hex::encode(Sha256::digest(tx)),
+            code,
+            events: parse_events(&receipt["events"], legacy)?,
+        });
+    }
+    Ok(out)
+}
+
+pub async fn poll(
+    chain: &Chain,
+    spool: &Spool,
+    start: u64,
+    rpc_url: &str,
+    websocket: &str,
+    grpc: &Node,
+    legacy: bool,
+) -> Result<()> {
+    ensure!(chain.uses_bank_queries() && start > 0);
+    let client = rpc::http()?;
+    let mut wake = hints(
+        websocket.into(),
+        json!({"jsonrpc":"2.0","id":1,"method":"subscribe","params":{"query":"tm.event='NewBlock'"}}),
+    )?;
+    let mut height = spool.cursor(start)?;
+    loop {
+        let status = json_rpc(&client, rpc_url, "status", json!({})).await?;
+        ensure!(
+            status["node_info"]["network"] == chain.network,
+            "unexpected RPC chain"
+        );
+        let tip = status["sync_info"]["latest_block_height"]
+            .as_str()
+            .context("missing tip")?
+            .parse::<u64>()?;
+        while height <= tip {
+            let params = json!({"height":height.to_string()});
+            let (block, result) = tokio::try_join!(
+                json_rpc(&client, rpc_url, "block", params.clone()),
+                json_rpc(&client, rpc_url, "block_results", params)
+            )?;
+            let mut b = decode(chain, height, &block, &result, legacy)?;
+            let mut owners: BTreeSet<_> = events::touched(chain, &b.events);
+            for tx in &b.executions {
+                owners.extend(events::touched(chain, &tx.events));
+            }
+            b.bank = futures_util::stream::iter(owners)
+                .map(|address| async move {
+                    let coins = grpc.all_balances(address.clone(), height).await?;
+                    Ok::<_, anyhow::Error>((address, coins))
+                })
+                .buffer_unordered(32)
+                .try_collect()
+                .await?;
+            spool.persist(height, &[Input::Block(b)])?;
+            height += 1;
+        }
+        let _ = tokio::time::timeout(Duration::from_secs(2), wake.recv()).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn height_and_event_compatibility() -> Result<()> {
+        let c = Chain {
+            id: 2,
+            network: "demo".into(),
+            ..Default::default()
+        };
+        let block = json!({"block":{"header":{"chain_id":"demo","height":"7","time":"2025-01-01T00:00:00Z"},"data":{"txs":["AQ=="]}},"block_id":{"hash":"ab".repeat(32)}});
+        let results = json!({"height":"7","txs_results":[{"code":0,"events":[{"type":"transfer","attributes":[{"key":"c2VuZGVy","value":"YWJj"}]}]}]});
+        let b = decode(&c, 7, &block, &results, true)?;
+        assert_eq!(b.executions[0].events[0].attr("sender"), Some("abc"));
+        assert!(decode(&c, 8, &block, &results, true).is_err());
+        Ok(())
+    }
+}

@@ -1,0 +1,195 @@
+//! Stable numeric IDs are registry data, never derived from network names.
+use crate::{state, wire::*};
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields, default)]
+pub struct Chain {
+    pub id: u32,
+    pub network: String,
+    pub hrp: String,
+    pub coin_type: u32,
+    pub bond: String,
+    pub adapter: String,
+    pub enabled: bool,
+    /// Map transfer/channel-N to a configured counterparty numeric id.
+    pub channels: BTreeMap<String, u32>,
+    /// Verified deployment-specific prefix for deposits, in hexadecimal.
+    pub deposit_prefix: String,
+    /// Assets mapped by dYdX asset ID.
+    pub assets: BTreeMap<u32, String>,
+    pub mts: Vec<String>,
+    pub cctp_denom: String,
+    /// Allowlisted CW20 and non-MTS ERC20 contracts mapped to distinct raw denoms.
+    pub contracts: BTreeMap<String, String>,
+    pub ignore: Vec<String>,
+}
+
+impl Chain {
+    pub fn uses_bank_queries(&self) -> bool {
+        self.adapter == "comet"
+    }
+
+    pub fn raw(&self, address: &str) -> Result<Vec<u8>> {
+        if self.coin_type == 60
+            && let Some(raw) = address.strip_prefix("0x")
+        {
+            ensure!(raw.len() == 40);
+            return Ok(hex::decode(raw)?);
+        }
+        let (hrp, raw) = bech32::decode(address)?;
+        ensure!(
+            hrp.as_str() == self.hrp && matches!(raw.len(), 20 | 32),
+            "unexpected address"
+        );
+        ensure!(
+            bech32::encode::<bech32::Bech32>(hrp, &raw)? == address,
+            "invalid address encoding"
+        );
+        Ok(raw)
+    }
+    pub fn key(&self, address: &str) -> Result<Vec<u8>> {
+        state::address(self.coin_type, &self.raw(address)?)
+    }
+    pub fn label(&self, raw: &[u8]) -> Result<String> {
+        Ok(bech32::encode::<bech32::Bech32>(
+            bech32::Hrp::parse(&self.hrp)?,
+            raw,
+        )?)
+    }
+    pub fn ignored(&self, raw: &[u8]) -> bool {
+        !self.ignore.is_empty() && self.ignore.contains(&hex::encode(raw))
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Registry {
+    pub chains: Vec<Chain>,
+    pub dictionary: DenomDictionary,
+}
+impl Registry {
+    pub fn load(path: &std::path::Path) -> Result<Self> {
+        let config: Self = serde_json::from_slice(&std::fs::read(path)?)?;
+        config.validate()?;
+        Ok(config)
+    }
+    pub fn validate(&self) -> Result<()> {
+        let mut ids = BTreeSet::new();
+        let mut names = BTreeSet::new();
+        for c in &self.chains {
+            ensure!(
+                (1..=65535).contains(&c.id)
+                    && ids.insert(c.id)
+                    && !c.network.is_empty()
+                    && names.insert(&c.network)
+            );
+            ensure!(!c.bond.is_empty() && c.coin_type > 0);
+            bech32::Hrp::parse(&c.hrp)?;
+            ensure!(matches!(
+                c.adapter.as_str(),
+                "adr038" | "injective" | "dydx" | "comet"
+            ));
+            if c.enabled && c.adapter == "injective" {
+                ensure!(
+                    c.coin_type == 60 && !hex::decode(&c.deposit_prefix)?.is_empty(),
+                    "verify Injective deposit prefix"
+                );
+            }
+            for (contract, denom) in &c.contracts {
+                ensure!(
+                    !c.mts.iter().any(|a| a.eq_ignore_ascii_case(contract)),
+                    "MTS must be bank-only"
+                );
+                ensure!(
+                    denom.starts_with("cw20:") || denom.starts_with("erc20:"),
+                    "contract denom namespace"
+                );
+            }
+            ensure!(
+                c.ignore
+                    .iter()
+                    .all(|k| hex::decode(k).is_ok_and(|v| matches!(v.len(), 20 | 32)))
+            );
+        }
+        for c in &self.chains {
+            ensure!(
+                c.channels
+                    .values()
+                    .all(|id| ids.contains(id) && *id != c.id)
+            );
+        }
+        ensure!(
+            self.dictionary
+                .entries
+                .iter()
+                .all(|e| ids.contains(&e.chain_id))
+        );
+        Ok(())
+    }
+    pub fn chain(&self, id: u32) -> Result<&Chain> {
+        self.chains
+            .iter()
+            .find(|c| c.id == id && c.enabled)
+            .context("disabled or unknown chain")
+    }
+}
+
+pub struct Denoms {
+    pub dict: DenomDictionary,
+    lookup: BTreeMap<(u32, String), u32>,
+    dirty: bool,
+}
+impl Denoms {
+    pub fn new(dict: DenomDictionary) -> Self {
+        let lookup = dict
+            .entries
+            .iter()
+            .map(|e| ((e.chain_id, e.raw_denom.clone()), e.denom_id))
+            .collect();
+        Self {
+            dict,
+            lookup,
+            dirty: false,
+        }
+    }
+    pub(super) fn committed(&mut self) {
+        self.dirty = false;
+    }
+    pub fn id(&mut self, chain: u32, raw: &str) -> Result<u32> {
+        ensure!(
+            !raw.is_empty() && raw.len() <= 256 && raw.bytes().all(|b| b.is_ascii_graphic()),
+            "invalid denomination"
+        );
+        let key = (chain, raw.to_owned());
+        if let Some(id) = self.lookup.get(&key) {
+            return Ok(*id);
+        }
+        if !self.dirty {
+            self.dict.version = self
+                .dict
+                .version
+                .checked_add(1)
+                .context("dictionary exhausted")?;
+            self.dirty = true;
+        }
+        let id = u32::try_from(self.dict.entries.len() + 1)?;
+        self.dict.entries.push(DenomMeta {
+            denom_id: id,
+            chain_id: chain,
+            raw_denom: raw.into(),
+            lifecycle: "ACTIVE".into(),
+            ..Default::default()
+        });
+        self.lookup.insert(key, id);
+        Ok(id)
+    }
+    pub fn lookup(&self, id: u32) -> Result<&DenomMeta> {
+        self.dict
+            .entries
+            .get(id.checked_sub(1).context("invalid denom")? as usize)
+            .context("missing denom")
+    }
+}

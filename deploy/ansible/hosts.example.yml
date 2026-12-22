@@ -1,0 +1,56 @@
+all:
+  children:
+    brokers:
+      vars:
+        services: [broker]
+        binaries: [nats-server]
+        private_files: [broker.pem, broker.key, broker-ca.pem]
+        nats_store_bytes: 268435456000
+        # Supply admin_hash, aggregate_hash, forward_hash and replica_hash in Vault.
+      hosts:
+        js1: { broker_address: "10.77.0.11", broker_dns: "js1.private.example.org" }
+        js2: { broker_address: "10.77.0.12", broker_dns: "js2.private.example.org" }
+        js3: { broker_address: "10.77.0.13", broker_dns: "js3.private.example.org" }
+    aggregators:
+      vars:
+        services: [aggregate, archive, checkpoint, audit]
+        binaries: [cosmos-edge, cosmos-stream, cosmos-origin, cosmos-audit]
+        private_files: [registry.json, broker-ca.pem, aggregate.key, checkpoint.key, r2-private, r2-public, audit-nodes.json]
+      hosts:
+        origin1:
+    sources:
+      vars:
+        services: [forward]
+        binaries: [cosmos-stream, cosmos-source, cosmos-adr038]
+        private_files: [registry.json, broker-ca.pem, forward.key]
+      hosts:
+        cosmoshub1:
+        osmosis1:
+        dydx1:
+        injective1:
+        injective2:
+        legacy1: { services: [comet, forward] }
+        base1: { services: [evm, iris, forward] }
+        ethereum1: { services: [evm, iris, forward] }
+        arbitrum1: { services: [evm, iris, forward] }
+        solana1: { services: [solana, iris, forward] }
+    chain_nodes:
+      vars:
+        # Supply node_role, binary and genesis digests after preparing each snapshot.
+        keep_recent: 10000
+      hosts:
+        cosmoshub1: { chain_number: 1, chain_name: cosmoshub-4 }
+        osmosis1: { chain_number: 2, chain_name: osmosis-1 }
+        dydx1: { chain_number: 3, chain_name: dydx-mainnet-1 }
+        injective1: { chain_number: 4, chain_name: injective-1, keep_recent: 100 }
+        injective2: { chain_number: 4, chain_name: injective-1, keep_recent: 100 }
+    replicas:
+      vars:
+        services: [replica, tunnel]
+        binaries: [cosmos-edge, cosmos-stream, cloudflared]
+        private_files: [access.key, checkpoint.pem, broker-ca.pem, replica.key, r2-read, tunnel.token]
+      hosts:
+        iad1:
+        sjc1:
+        fra1:
+        nrt1:

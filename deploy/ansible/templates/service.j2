@@ -1,0 +1,41 @@
+[Unit]
+Description=Cosmos Indexer {{ item }}
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+User=cosmos-indexer
+Group=cosmos-indexer
+WorkingDirectory={{ home_dir }}
+Environment=PATH=/opt/cosmos-indexer:/usr/bin:/bin
+Environment=TMPDIR={{ home_dir }}/tmp
+EnvironmentFile={{ config_dir }}/{{ item }}.env
+ExecStart={{ units[item] }}
+{% if item in intervals %}
+Type=oneshot
+TimeoutStartSec=1h
+{% else %}
+Type=simple
+Restart=always
+RestartSec=3
+{% endif %}
+KillMode=control-group
+TimeoutStopSec=30
+UMask=0077
+LimitNOFILE=262144
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+ReadWritePaths={{ home_dir }}
+
+[Install]
+WantedBy=multi-user.target

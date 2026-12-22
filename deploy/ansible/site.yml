@@ -1,0 +1,181 @@
+---
+- name: Roll out one private indexer host at a time
+  hosts: all
+  become: true
+  serial: "{{ '100%' if (bootstrap_brokers | default(false) | bool) else 1 }}"
+  any_errors_fatal: true
+  vars:
+    artifacts: "{{ playbook_dir }}/../../target/fleet"
+    credentials_dir: "{{ playbook_dir }}/../../.deploy-secrets/{{ inventory_hostname }}"
+    config_dir: /etc/cosmos-indexer
+    home_dir: /var/lib/cosmos-indexer
+    bin_dir: /opt/cosmos-indexer
+    units:
+      broker: "/opt/cosmos-indexer/nats-server -c /etc/cosmos-indexer/nats.conf"
+      aggregate: "/opt/cosmos-indexer/cosmos-stream aggregate"
+      forward: "/opt/cosmos-indexer/cosmos-stream forward"
+      replica: "/usr/bin/python3 /opt/cosmos-indexer/replica.py"
+      tunnel: "/opt/cosmos-indexer/cloudflared tunnel --no-autoupdate run --token-file /etc/cosmos-indexer/tunnel.token"
+      comet: "/opt/cosmos-indexer/cosmos-source comet"
+      evm: "/opt/cosmos-indexer/cosmos-source evm"
+      solana: "/opt/cosmos-indexer/cosmos-source solana"
+      iris: "/opt/cosmos-indexer/cosmos-source iris"
+      archive: "/usr/bin/python3 /opt/cosmos-indexer/storage.py archive --root /var/lib/cosmos-indexer/archive --spool --follow"
+      checkpoint: "/usr/bin/python3 /opt/cosmos-indexer/storage.py publish --key /etc/cosmos-indexer/checkpoint.key"
+      audit: "/opt/cosmos-indexer/cosmos-audit"
+    intervals:
+      checkpoint: 15min
+      audit: 24h
+    service_units: "{{ services | difference(intervals.keys() | list) }}"
+    timer_units: "{{ services | intersect(intervals.keys() | list) }}"
+  tasks:
+    - name: Reject incomplete host specifications
+      ansible.builtin.assert:
+        that:
+          - not (bootstrap_brokers | default(false) | bool) or (ansible_play_hosts_all | sort == groups['brokers'] | sort)
+          - ansible_os_family == 'Debian'
+          - services | difference(units.keys() | list) | length == 0
+          - services | unique | length == services | length
+          - "'replica' not in services or ('aggregate' not in services and 'checkpoint' not in services)"
+          - "'tunnel' not in services or 'replica' in services"
+          - "'broker' not in services or groups['brokers'] | length == 3"
+          - "'broker' not in services or broker_address != '0.0.0.0'"
+          - "'replica' not in services or 'access.key' in private_files"
+          - "'replica' not in services or 'checkpoint.pem' in private_files"
+          - "'aggregate' not in services or groups['aggregators'] | length == 1"
+    - name: Install runtime dependencies
+      ansible.builtin.apt:
+        name: [liblmdb0, ca-certificates, openssl, python3, python3-boto3]
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+    - name: Check boto3 supports conditional writes and checksum policy
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/python3
+          - -c
+          - "import boto3; from botocore.config import Config; Config(request_checksum_calculation='when_required', response_checksum_validation='when_required')"
+      changed_when: false
+      when: services | intersect(['checkpoint', 'archive', 'replica']) | length > 0
+    - name: Create service group
+      ansible.builtin.group:
+        name: cosmos-indexer
+        system: true
+    - name: Create unprivileged service user
+      ansible.builtin.user:
+        name: cosmos-indexer
+        system: true
+        group: cosmos-indexer
+        create_home: false
+        home: "{{ home_dir }}"
+        shell: /usr/sbin/nologin
+    - name: Create private configuration, binaries and persistent storage
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: "{{ item.owner }}"
+        group: cosmos-indexer
+        mode: "{{ item.mode }}"
+      loop:
+        - { path: "{{ config_dir }}", owner: root, mode: "0750" }
+        - { path: "{{ bin_dir }}", owner: root, mode: "0755" }
+        - { path: "{{ home_dir }}", owner: cosmos-indexer, mode: "0700" }
+        - { path: "{{ home_dir }}/tmp", owner: cosmos-indexer, mode: "0700" }
+    - name: Install pre-built binaries
+      ansible.builtin.copy:
+        src: "{{ artifacts }}/{{ item }}"
+        dest: "{{ bin_dir }}/{{ item }}"
+        owner: root
+        group: root
+        mode: "0755"
+      loop: "{{ binaries }}"
+      register: installed_bins
+    - name: Install the restore and archive helpers
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../../tools/{{ item }}"
+        dest: "{{ bin_dir }}/{{ item }}"
+        owner: root
+        mode: "0644"
+      loop: [replica.py, storage.py]
+      register: installed_scripts
+    - name: Install host-specific credentials and reviewed network registry
+      ansible.builtin.copy:
+        src: "{{ credentials_dir }}/{{ item }}"
+        dest: "{{ config_dir }}/{{ item }}"
+        owner: root
+        group: cosmos-indexer
+        mode: "0640"
+      no_log: true
+      loop: "{{ private_files + (services | map('regex_replace', '$', '.env') | list) }}"
+      register: installed_credentials
+    - name: Verify the edge requires authentication and checks chain timestamps
+      ansible.builtin.command:
+        argv: [grep, -Eq, "{{ item }}", /etc/cosmos-indexer/replica.env]
+      loop:
+        - "^EDGE_TOKEN_KEY_FILE=/etc/cosmos-indexer/access.key$"
+        - "^EDGE_REQUIRED_CHAINS=[1-9][0-9]*(,[1-9][0-9]*)*$"
+      when: "'replica' in services"
+      changed_when: false
+    - name: Validate and install the broker configuration
+      ansible.builtin.template:
+        src: nats.conf.j2
+        dest: /etc/cosmos-indexer/nats.conf
+        owner: root
+        group: cosmos-indexer
+        mode: "0640"
+        validate: "/opt/cosmos-indexer/nats-server -t -c %s"
+      no_log: true
+      when: "'broker' in services"
+      register: broker_settings
+    - name: Install service definitions
+      ansible.builtin.template:
+        src: service.j2
+        dest: "/etc/systemd/system/cosmos-{{ item }}.service"
+        mode: "0644"
+      loop: "{{ services }}"
+      register: installed_units
+    - name: Install periodic jobs
+      ansible.builtin.template:
+        src: timer.j2
+        dest: "/etc/systemd/system/cosmos-{{ item }}.timer"
+        mode: "0644"
+      loop: "{{ timer_units }}"
+      register: installed_timers
+    - name: Start services other than the public tunnel
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+        name: "cosmos-{{ item }}.service"
+        enabled: true
+        state: "{{ 'restarted' if installed_units.changed or installed_credentials.changed or installed_bins.changed or installed_scripts.changed or broker_settings.changed else 'started' }}"
+      loop: "{{ service_units | difference(['tunnel']) }}"
+    - name: Check broker readiness before rolling another member
+      ansible.builtin.uri:
+        url: http://127.0.0.1:8222/healthz
+        use_proxy: false
+      register: broker_health
+      until: broker_health.status == 200
+      retries: 30
+      delay: 2
+      when: "'broker' in services"
+    - name: Wait for a fresh authenticated replica
+      ansible.builtin.uri:
+        url: http://127.0.0.1:8080/healthz
+        use_proxy: false
+      register: ready
+      until: ready.status == 200
+      retries: 120
+      delay: 2
+      when: "'replica' in services"
+    - name: Start private maintenance timers
+      ansible.builtin.systemd_service:
+        name: "cosmos-{{ item }}.timer"
+        daemon_reload: true
+        enabled: true
+        state: "{{ 'restarted' if installed_timers.changed else 'started' }}"
+      loop: "{{ timer_units }}"
+    - name: Connect the healthy API to its dedicated tunnel
+      ansible.builtin.systemd_service:
+        name: cosmos-tunnel.service
+        enabled: true
+        state: "{{ 'restarted' if installed_units.changed or installed_credentials.changed or installed_bins.changed else 'started' }}"
+      when: "'tunnel' in services"

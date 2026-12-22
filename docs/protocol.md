@@ -1,0 +1,66 @@
+# Protocol, storage and trust boundaries
+
+[The schema](../edge.proto) is the source of truth. Run `python3 tools/generate.py` after a change and commit both generated bindings. The generator supports only the field types used here. Preserve existing field numbers and add golden vectors when changing cross-language encoding.
+
+## Wallet reads
+
+Each address key is the first 16 bytes of BLAKE3 over the literal UTF-8 bytes `cosmos-edge:v1`, a four-byte unsigned coin type in big-endian order, and 20 or 32 raw address bytes. There is no separator or encoded Bech32 prefix. See [vectors](../tests/address.json). Equal raw bytes and coin types intentionally group across networks. Supply each independently derived address. Changing a prefix cannot recover a different key derivation.
+
+| Request | Response and caching |
+| --- | --- |
+| `POST /v1/sync`, serialized `SyncRequest` | Protobuf `SyncResponse`, private and uncacheable |
+| `POST /v1/stream`, same body | SSE event `sync` with decimal sequence in `data`, private and uncacheable |
+| `GET /v1/bucket/{prefix}` | Optional `BucketResponse` for five lowercase hex digits. Only balances. Missing groups return 404. |
+| `POST /v1/simulate` and `/v1/broadcast` | Protobuf `TxRequest` to an allowlisted gRPC endpoint with a relay token |
+| `GET /healthz` | 200 when ready, otherwise 503 |
+| `GET /metrics` | Prometheus text for a private collector on loopback |
+
+Send `application/x-protobuf`. Sync and stream bodies have a 1 KiB limit and require one to three distinct 16-byte keys. Transaction bodies have a 256 KiB limit. The extension uses streaming `fetch` because native EventSource cannot send the binary request body. HTTP/3 terminates at the proxy and depends on the client, edge configuration and network. Metadata and history can require separate object requests, particularly on a cold visit.
+
+1. Start with a zero cursor for a new profile, network epoch or change in keys or inclusion flags. Save the entire portfolio, dictionary version and cursor atomically. Parse uint64 as integers, including on the web.
+2. `FULL_SNAPSHOT` replaces local state for all requested keys. `DELTA` upserts absolute values. A zero balance or margin total, empty stake shares or removed rate deletes the corresponding record. Bank and collateral coefficients use 16 big-endian bytes up to 2^128−1 and 32 bytes above that, up to 2^256−1. Apply collateral sign and scale separately. Never add margin to spendable balance.
+3. On either populated status replace requested history heads, active journeys and recent journeys as complete lists. Up to eight terminal journeys are kept per key. A participant list in a response only exposes requested keys. Replace degraded chains on every response. A changed validator rate can produce a delta on its own.
+4. `UNCHANGED` preserves holdings. Advance the persisted cursor even when other accounts generated those frames. A client ahead of the replica receives an error and keeps its state. Never silently rewind a wallet to make a retry succeed.
+5. Subscribe with the last committed request. The edge registers interests in accounts and their validators, checking the watermark across registration. A notification means that a sync may be necessary. Use the persisted cursor, never the event sequence, for the next POST. Intermediate notifications may coalesce. Cancel on hide, retry after expiry or disconnect, and show the cached timestamp until revalidated.
+
+## Replication
+
+`OBSERVATIONS` is private, containing block observations and external events. Sources persist data before handoff. The forwarder enriches allowlisted contracts at the exact height and removes a file after a JetStream acknowledgement. A block message ID is scoped to chain and height. Node pairs need matching binaries, decoder settings and source state. JetStream deduplication cannot detect disagreeing data suppressed inside its window. Compare redundant sources separately.
+
+The single active aggregator consumes observations in stream order. It checks network identity, block hash length and consecutive heights for each chain. Exact delayed replays are recognized using 65,536 slots per chain with both height and hash. An unrecognized rewind, conflict or skipped height stops that writer. Input cursor, projected tables, correlation state and the pending frame commit in one transaction. A duplicate can advance the input cursor without advancing portfolio state.
+
+`BLOCKS` is a dedicated, unfiltered sequence of finalized block and control frames. The writer reserves its expected next sequence in the outbox. Publication uses expected stream and previous sequence headers. The payload carries a zero global sequence on the broker. The consumer stamps it using the broker's stream sequence. Recovery compares stored bytes if a publication may already have succeeded. A seeded stream starts at 2 because the seed checkpoint occupies sequence 1. An empty development log starts at 1.
+
+The regional adapter starts `cosmos-edge serve`. The child prints its current sequence, then each committed sequence, as decimal lines. On stdin use a four-byte big-endian byte count and a serialized frame of at most 16 MiB. A zero length introduces an eight-byte big-endian broker tip. Normal operation sends a tip every second. Stream closure, protocol errors, missing heartbeats for five seconds, a lag of at least 15 frames, or stale required chain tips invalidate readiness. A live broker heartbeat alone cannot establish freshness of a chain. Set the required chain list in production.
+
+## LMDB and immutable objects
+
+A single writer commits one frame and its sequence atomically before waking subscribers. Each read sees one LMDB transaction. [The binding](../src/db.rs) targets 64-bit Linux and the system LMDB 0.9 ABI. It uses a 64 GiB virtual map and 1,024 reader slots. Read transactions close before waiting on SSE. Do not open multiple handles to the same environment in one process.
+
+| Tables | Keys or contents |
+| --- | --- |
+| `addr_meta`, `balances` | Last account sequence, then address + u16 chain + u32 denom → absolute amount and u64 update sequence |
+| `subaccounts`, `staking` | Nonce distinguishes margin accounts. Stake kind, validator and position ID distinguish concurrent entries. |
+| `val_rates` | Chain, validator and reward denom. Validator updates invalidate subscribers without rewriting delegators. |
+| `journeys`, `recent` | Active records by key and journey ID, bounded recent completions |
+| `tx_head` | Append in frame order then transaction index. Keep 0–49 entries, count of sealed pages and latest page digest. |
+| `sys_meta`, `tips`, `degraded` | Schema 2, sequence, dictionary and rate watermarks, per-chain heights, hashes and timestamps |
+| `origin` | Private state including outbox, raw module inputs, aliases and replay history. Excluded from edge checkpoints. |
+
+Keys sort by big-endian numeric fields. LMDB retains deletion markers for old cursors. Monitor disk and map growth, including the private correlation history. Reclaim old records only with an explicit cursor floor or a new deployment epoch and full resync.
+
+A dictionary version at `denoms/vN.pb` is immutable. Integer IDs start at one and are never reused. Chain, raw denomination and exponent cannot change for an existing ID. Register known scales before ingesting a new asset. Unknown raw units default to exponent zero. A history page contains 50 entries and its predecessor's digest. The key `history/<sha256>.pb.zst` hashes the **uncompressed** Protobuf. R2 stores Zstandard bytes with `Content-Encoding: zstd`. The client checks decoded bytes before rendering. This makes pages immutable and traversable without an address in the URL.
+
+## Portfolio semantics
+
+* SDK bank state comes from committed absolute KV values. The fallback reads all balances for observed owners at a pinned height and clears missing denominations. A change without a recognizable event can evade this fallback. Validate every binary against the deployed SDK version.
+* Injective MultiVM assets including USDC use the bank view. The exchange [deposit key](https://github.com/InjectiveLabs/sdk-go/blob/753a6aee5be6644e495a374ce2e5e6bdc943d84a/chain/exchange/types/key.go) contains the owner and 12-byte nonce. LegacyDec coefficients add 18 places beyond the token exponent. dYdX net collateral can be negative. Neither view is a buying-power calculation.
+* Validator rates and starting stake implement a local bond-denom reward estimate, with historical ratios, slash periods and integer truncation. Consult the chain for withdrawable amounts and other reward denominations. See the [SDK calculation](https://github.com/cosmos/cosmos-sdk/blob/v0.50.13/x/distribution/keeper/delegation.go).
+* IBC aliases use source chain, source port, source channel and sequence. A receive, acknowledgement or timeout may arrive before its send. An application error acknowledgement and the later source refund are distinct. Transferred amounts never produce synthetic credits.
+* CCTP v2 burns into Injective use source domain, transaction ID and event index. The [v2 message layout](https://developers.circle.com/cctp/references/technical-guide) assigns a nonce off-chain. The Iris listener matches immutable message fields and leaves ambiguous burns pending. It records attestation availability only. A finalized MessageReceived log supplies mint evidence. One unambiguous same-transaction IBC send by the recipient for the exact net amount can continue the journey. Other sends stay separate. The correlator cannot infer arbitrary later forwarding or the intent of a hook. Check [contract deployments](https://developers.circle.com/cctp/references/contract-addresses) before enabling a source.
+
+## Privacy
+
+Keys are linkable pseudonyms. Known public chain addresses can be tested against them. POST limits proxy URL leakage, while IP addresses, request bodies, timing and repeated profile combinations remain sensitive. Suppress request and response capture, including at TLS terminators. Signed transactions, proof requests and public history may reveal participants.
+
+Prefix mode is opt-in at both ends. A group must contain 5–64 indexed keys, including the requested key. If unavailable, the client stops without sending the exact key. It uses separate cursors, polls every ten seconds, and omits history, staking, margin, proofs, relay and SSE. Group membership, repeated requests and external data can identify users. This feature offers no anonymity guarantee. Keep the endpoint disabled if exposing neighboring balances or cacheable group responses is unacceptable.

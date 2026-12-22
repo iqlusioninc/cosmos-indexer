@@ -1,10 +1,16 @@
+//! Deterministic BlockFrame application and MVCC reads. Only the transport
+//! assigns sequence numbers. All tables, including the tip, commit together.
 use crate::{
-    db::{Db, Tx},
+    archive,
+    db::{Db, Table, Tx},
     wire::*,
 };
 use anyhow::{Result, ensure};
 use prost::Message;
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
 pub fn address(coin: u32, raw: &[u8]) -> Result<Vec<u8>> {
     ensure!(matches!(raw.len(), 20 | 32));
@@ -15,93 +21,419 @@ pub fn address(coin: u32, raw: &[u8]) -> Result<Vec<u8>> {
     Ok(h.finalize().as_bytes()[..16].to_vec())
 }
 
-#[derive(Clone, PartialEq, Message)]
-struct Asset {
-    #[prost(uint32, tag = "1")]
-    chain: u32,
-    #[prost(message, required, tag = "2")]
-    balance: Balance,
-    #[prost(uint64, tag = "3")]
-    seq: u64,
+fn chain_id(chain: u32) -> Result<[u8; 2]> {
+    ensure!(chain > 0, "invalid chain id");
+    Ok(u16::try_from(chain)?.to_be_bytes())
 }
-#[derive(Clone, PartialEq, Message)]
-struct Account {
-    #[prost(message, repeated, tag = "1")]
-    assets: Vec<Asset>,
-    #[prost(message, repeated, tag = "2")]
-    journeys: Vec<CrossChainJourney>,
-    #[prost(uint64, tag = "3")]
-    seq: u64,
-}
-fn read(tx: &Tx, key: &[u8]) -> Result<Account> {
-    ensure!(key.len() == 16);
-    Ok(Account::decode(
-        tx.get(key)?.unwrap_or_default().as_slice(),
-    )?)
-}
-pub fn apply(db: &Db, f: BlockFrame) -> Result<BTreeSet<Vec<u8>>> {
-    let mut tx = db.begin(true)?;
-    let seq = f.global_seq;
+
+// Canonical unsigned encoding makes lexicographic (width, bytes) comparison
+// exact while keeping common balances at 16 bytes.
+fn amount(b: &[u8]) -> Result<(usize, &[u8])> {
     ensure!(
-        Some(seq) == tx.number(b"seq")?.checked_add(1),
-        "sequence gap or replay"
+        b.len() == 16 || (b.len() == 32 && b[..16] != [0; 16]),
+        "invalid amount width"
     );
-    ensure!((1..=65535).contains(&f.chain_id));
-    let tip = f.chain_id.to_be_bytes();
-    let last = tx.number(&tip)?;
-    ensure!(
-        f.height > 0 && (last == 0 || Some(f.height) == last.checked_add(1)),
-        "height gap or replay"
-    );
-    let mut touched = BTreeSet::new();
-    for c in f.changes {
-        ensure!(c.chain_id == f.chain_id);
-        let mut a = read(&tx, &c.addr_key)?;
-        for b in c.balances {
-            ensure!(b.denom_id != 0 && b.amount.len() == 16);
-            a.assets
-                .retain(|x| x.chain != c.chain_id || x.balance.denom_id != b.denom_id);
-            a.assets.push(Asset {
-                chain: c.chain_id,
-                balance: b,
-                seq,
-            });
-        }
-        a.seq = seq;
-        tx.put(&c.addr_key, &a.encode_to_vec())?;
-        touched.insert(c.addr_key);
-    }
-    for j in f.journeys {
-        ensure!(j.uid.len() == 16 && !j.addr_keys.is_empty() && !j.stage.is_empty());
-        for k in &j.addr_keys {
-            let mut a = read(&tx, k)?;
-            a.journeys.retain(|old| old.uid != j.uid);
-            if !j.terminal {
-                a.journeys.push(j.clone())
-            }
-            a.seq = seq;
-            tx.put(k, &a.encode_to_vec())?;
-            touched.insert(k.clone());
-        }
-    }
-    if f.denom_dict_ver != 0 {
-        let ver = u64::from(f.denom_dict_ver);
-        ensure!(ver >= tx.number(b"dict")?);
-        tx.put(b"dict", &ver.to_be_bytes())?;
-    }
-    tx.put(&tip, &f.height.to_be_bytes())?;
-    tx.put(b"seq", &seq.to_be_bytes())?;
-    tx.commit()?;
-    Ok(touched)
+    Ok((b.len(), b))
 }
+
+fn decimal(s: &str) -> bool {
+    let (whole, fraction) = s.split_once('.').unwrap_or((s, ""));
+    !whole.is_empty()
+        && whole.len() <= 78
+        && fraction.len() <= 36
+        && !s.ends_with('.')
+        && whole
+            .bytes()
+            .chain(fraction.bytes())
+            .all(|b| b.is_ascii_digit())
+}
+
+fn stake_kind(s: &str) -> Result<u8> {
+    match s {
+        "DELEGATION" => Ok(1),
+        "UNBONDING" => Ok(2),
+        "REDELEGATION" => Ok(3),
+        _ => anyhow::bail!("invalid stake kind"),
+    }
+}
+
 pub fn valid(q: &SyncRequest) -> bool {
     (1..=3).contains(&q.addr_keys.len())
         && q.addr_keys.iter().all(|k| k.len() == 16)
         && q.addr_keys.iter().collect::<BTreeSet<_>>().len() == q.addr_keys.len()
 }
-pub fn sync(db: &Db, q: &SyncRequest) -> Result<SyncResponse> {
-    ensure!(valid(q));
+
+fn seq_of(v: &[u8]) -> Result<u64> {
+    ensure!(v.len() >= 8, "invalid record");
+    Ok(u64::from_be_bytes(v[v.len() - 8..].try_into()?))
+}
+
+fn tagged(mut value: Vec<u8>, seq: u64) -> Vec<u8> {
+    value.extend_from_slice(&seq.to_be_bytes());
+    value
+}
+
+fn rate_key(chain: &[u8], validator: &[u8], denom: u32) -> Vec<u8> {
+    [chain, validator, &denom.to_be_bytes()].concat()
+}
+
+#[derive(Default)]
+pub struct Changes {
+    // Address keys have 16 bytes. Validator keys have 26 bytes.
+    pub keys: BTreeSet<Vec<u8>>,
+    pub broadcast: bool,
+}
+
+pub fn apply(db: &Db, f: BlockFrame) -> Result<Changes> {
+    apply_to(db, f, None)
+}
+
+pub fn apply_to(db: &Db, f: BlockFrame, archive_dir: Option<&Path>) -> Result<Changes> {
+    let mut tx = db.begin(true)?;
+    let changes = write_frame(&mut tx, f, archive_dir)?;
+    tx.commit()?;
+    Ok(changes)
+}
+
+pub(crate) fn write_frame(
+    tx: &mut Tx<'_>,
+    f: BlockFrame,
+    archive_dir: Option<&Path>,
+) -> Result<Changes> {
+    ensure!(
+        Some(f.global_seq) == tx.number(b"seq")?.checked_add(1),
+        "sequence gap or replay"
+    );
+    write(tx, f, archive_dir, false)
+}
+
+// Seed chunks have one shared watermark. Only the offline importer can call
+// this on its new staging directory, before publishing a signed checkpoint.
+pub(crate) fn seed_chunk(tx: &mut Tx<'_>, f: BlockFrame) -> Result<()> {
+    ensure!(f.global_seq == 1 && f.chain_id > 0 && tx.number(b"seq")? <= 1);
+    write(tx, f, None, true)?;
+    Ok(())
+}
+fn write(
+    tx: &mut Tx<'_>,
+    f: BlockFrame,
+    archive_dir: Option<&Path>,
+    seed: bool,
+) -> Result<Changes> {
+    let seq = f.global_seq;
+    let mut changed = Changes::default();
+    if f.chain_id == 0 {
+        ensure!(
+            f.height == 0
+                && f.changes.is_empty()
+                && f.val_rates.is_empty()
+                && f.block_hash.is_empty()
+                && (f.denom_dict_ver != 0
+                    || !f.journeys.is_empty()
+                    || !f.mark_degraded.is_empty()
+                    || !f.mark_healthy.is_empty()),
+            "invalid control frame"
+        );
+    } else {
+        let id = chain_id(f.chain_id)?;
+        let prev = tx.get(Table::Tip, &id)?;
+        ensure!(f.height > 0 && (f.block_hash.is_empty() || f.block_hash.len() == 32));
+        if let Some(bytes) = prev {
+            let last = ChainTip::decode(&bytes[..])?;
+            if seed {
+                ensure!(
+                    f.height == last.height
+                        && f.block_hash == last.block_hash
+                        && f.time_ms == last.time_ms,
+                    "mixed seed heights"
+                );
+            } else {
+                ensure!(
+                    Some(f.height) == last.height.checked_add(1),
+                    "height gap or replay"
+                );
+            }
+            ensure!(f.time_ms >= last.time_ms, "block time regressed");
+        }
+        let tip = ChainTip {
+            chain_id: f.chain_id,
+            height: f.height,
+            time_ms: f.time_ms,
+            block_hash: f.block_hash,
+            observed_ms: f.observed_ms,
+        };
+        let mut addresses = BTreeSet::new();
+        for c in f.changes {
+            ensure!(
+                c.chain_id == f.chain_id
+                    && c.addr_key.len() == 16
+                    && addresses.insert(c.addr_key.clone()),
+                "invalid or repeated account"
+            );
+            write_account(tx, c, &id, f.height, seq, archive_dir)?;
+        }
+        changed.keys = addresses;
+        for rate in f.val_rates {
+            ensure!(
+                rate.chain_id == f.chain_id
+                    && rate.commission_bps <= 10000
+                    && rate.validator.len() == 20
+                    && rate.denom_id > 0
+            );
+            ensure!(
+                if rate.removed {
+                    rate.reward_ratio.is_empty() && rate.slashes.is_empty()
+                } else {
+                    decimal(std::str::from_utf8(&rate.reward_ratio)?)
+                },
+                "invalid rate"
+            );
+            ensure!(
+                (rate.tokens.is_empty() || rate.tokens.bytes().all(|b| b.is_ascii_digit()))
+                    && (rate.total_shares.is_empty() || decimal(&rate.total_shares)),
+                "invalid validator stake"
+            );
+            let mut previous = (0, 0);
+            for slash in &rate.slashes {
+                ensure!(
+                    slash.height > 0
+                        && (slash.height, slash.period) > previous
+                        && slash.period < rate.period
+                        && decimal(&slash.reward_ratio)
+                        && decimal(&slash.fraction)
+                        && (slash.fraction == "1"
+                            || slash.fraction == "0"
+                            || slash.fraction.starts_with("0.")),
+                    "bad slash history"
+                );
+                previous = (slash.height, slash.period);
+            }
+            let key = rate_key(&id, &rate.validator, rate.denom_id);
+            let value = rate.encode_to_vec();
+            if let Some(old) = tx.get(Table::Rate, &key)? {
+                ensure!(old.len() >= 8);
+                if old[..old.len() - 8] == value {
+                    continue;
+                }
+            }
+            tx.put(Table::Rate, &key, &tagged(value, seq))?;
+            tx.put(Table::Sys, b"rate_seq", &seq.to_be_bytes())?;
+            changed.keys.insert(key);
+        }
+        tx.put(Table::Tip, &id, &tip.encode_to_vec())?;
+    }
+
+    for j in f.journeys {
+        ensure!(
+            j.uid.len() == 16
+                && (1..=8).contains(&j.addr_keys.len())
+                && (1..=64).contains(&j.stage.len())
+        );
+        ensure!(j.addr_keys.iter().all(|k| k.len() == 16));
+        let bytes = j.encode_to_vec();
+        ensure!(bytes.len() <= 4096);
+        for k in &j.addr_keys {
+            let key = [k.as_slice(), &j.uid].concat();
+            if j.terminal {
+                tx.delete(Table::Journey, &key)?;
+                // A late attestation can join a packet that already completed.
+                // Remove retired aliases from both live and recent histories.
+                let mut closed = RecentJourneys::decode(
+                    tx.get(Table::Recent, k)?.unwrap_or_default().as_slice(),
+                )?;
+                closed.entries.retain(|old| old.uid != j.uid);
+                if j.stage != "LINKED" {
+                    closed.entries.insert(0, j.clone());
+                    closed.entries.truncate(8);
+                }
+                if closed.entries.is_empty() {
+                    tx.delete(Table::Recent, k)?;
+                } else {
+                    tx.put(Table::Recent, k, &closed.encode_to_vec())?;
+                }
+            } else {
+                tx.put(Table::Journey, &key, &bytes)?;
+            }
+            changed.keys.insert(k.clone());
+        }
+    }
+
+    for key in changed.keys.iter().filter(|k| k.len() == 16) {
+        tx.put(Table::Meta, key, &seq.to_be_bytes())?;
+    }
+
+    if f.denom_dict_ver != 0 {
+        let ver = u64::from(f.denom_dict_ver);
+        let last = tx.number(b"dict")?;
+        ensure!(ver >= last, "dictionary regressed");
+        if ver != last {
+            changed.broadcast = true;
+            tx.put(Table::Sys, b"dict", &ver.to_be_bytes())?;
+        }
+    }
+
+    for chain in f.mark_degraded {
+        ensure!(!f.mark_healthy.contains(&chain));
+        let id = chain_id(chain)?;
+        if tx.get(Table::Degraded, &id)?.is_none() {
+            tx.put(Table::Degraded, &id, &seq.to_be_bytes())?;
+            changed.broadcast = true;
+        }
+    }
+    for chain in f.mark_healthy {
+        let id = chain_id(chain)?;
+        if tx.get(Table::Degraded, &id)?.is_some() {
+            tx.delete(Table::Degraded, &id)?;
+            changed.broadcast = true;
+        }
+    }
+    if changed.broadcast {
+        tx.put(Table::Sys, b"control_seq", &seq.to_be_bytes())?;
+    }
+    tx.put(Table::Sys, b"seq", &seq.to_be_bytes())?;
+    Ok(changed)
+}
+
+fn write_account(
+    tx: &mut Tx<'_>,
+    c: ChainDelta,
+    chain: &[u8; 2],
+    height: u64,
+    seq: u64,
+    archive_dir: Option<&Path>,
+) -> Result<()> {
+    let prefix = [c.addr_key.as_slice(), chain].concat();
+    let mut unique = BTreeSet::new();
+    for b in c.balances {
+        ensure!(
+            b.denom_id > 0 && amount(&b.amount).is_ok() && unique.insert(b.denom_id),
+            "invalid or duplicate balance"
+        );
+        let key = [prefix.as_slice(), &b.denom_id.to_be_bytes()].concat();
+        tx.put(Table::Balance, &key, &tagged(b.amount, seq))?;
+    }
+    for s in c.subaccounts {
+        ensure!(s.denom_id > 0 && s.nonce.len() == 12 && s.scale <= 36);
+        ensure!(
+            amount(&s.available)? <= amount(&s.total)? && (!s.negative || s.available == [0; 16]),
+            "invalid margin amounts"
+        );
+        let key = [prefix.as_slice(), &s.denom_id.to_be_bytes(), &s.nonce].concat();
+        tx.put(Table::Subaccount, &key, &tagged(s.encode_to_vec(), seq))?;
+    }
+    for s in c.staking {
+        ensure!(s.validator.len() == 20 && s.denom_id > 0 && s.position_id.len() <= 64);
+        ensure!(
+            (s.shares.is_empty() || decimal(&s.shares))
+                && (s.start_ratio.is_empty() || decimal(&s.start_ratio))
+                && (s.reward_stake.is_empty() || decimal(&s.reward_stake)),
+            "invalid staking amount"
+        );
+        let key = [
+            prefix.as_slice(),
+            &[stake_kind(&s.kind)?],
+            &s.validator,
+            &s.denom_id.to_be_bytes(),
+            &s.position_id,
+        ]
+        .concat();
+        tx.put(Table::Staking, &key, &tagged(s.encode_to_vec(), seq))?;
+    }
+    archive::append(
+        tx,
+        archive_dir,
+        &c.addr_key,
+        c.chain_id,
+        height,
+        c.transactions,
+    )
+}
+
+pub fn tips(tx: &Tx<'_>) -> Result<Vec<ChainTip>> {
+    let mut out = vec![];
+    tx.scan(Table::Tip, &[], |_, v| {
+        out.push(ChainTip::decode(v)?);
+        Ok(true)
+    })?;
+    Ok(out)
+}
+
+fn rates(tx: &Tx<'_>, keys: &[Vec<u8>]) -> Result<BTreeSet<Vec<u8>>> {
+    let mut out = BTreeSet::new();
+    for owner in keys {
+        tx.scan(Table::Staking, owner, |k, v| {
+            ensure!(k.len() >= 43 && v.len() >= 8);
+            if k[18] == 1 && !Stake::decode(&v[..v.len() - 8])?.shares.is_empty() {
+                out.insert([&k[16..18], &k[19..43]].concat());
+            }
+            Ok(true)
+        })?;
+    }
+    Ok(out)
+}
+
+pub fn watch_keys(db: &Db, keys: &[Vec<u8>]) -> Result<(u64, BTreeSet<Vec<u8>>)> {
     let tx = db.begin(false)?;
+    let mut watches = rates(&tx, keys)?;
+    watches.extend(keys.iter().cloned());
+    Ok((tx.number(b"seq")?, watches))
+}
+
+fn read_account(tx: &Tx<'_>, key: &[u8], since: u64, out: &mut SyncResponse) -> Result<()> {
+    let mut chains = BTreeMap::new();
+    for table in [Table::Balance, Table::Subaccount, Table::Staking] {
+        tx.scan(table, key, |k, v| {
+            if seq_of(v)? <= since {
+                return Ok(true);
+            }
+            ensure!(k.len() >= 22);
+            let id = u32::from(u16::from_be_bytes(k[16..18].try_into()?));
+            let value = &v[..v.len() - 8];
+            let delta = chains.entry(id).or_insert_with(|| ChainDelta {
+                addr_key: key.to_vec(),
+                chain_id: id,
+                ..Default::default()
+            });
+            match table {
+                Table::Balance => {
+                    if since != 0 || amount(value)?.1 != [0; 16] {
+                        delta.balances.push(Balance {
+                            denom_id: u32::from_be_bytes(k[18..22].try_into()?),
+                            amount: value.to_vec(),
+                        });
+                    }
+                }
+                Table::Subaccount => {
+                    let s = Subaccount::decode(value)?;
+                    if since != 0 || amount(&s.total)?.1 != [0; 16] {
+                        delta.subaccounts.push(s)
+                    }
+                }
+                Table::Staking => {
+                    let s = Stake::decode(value)?;
+                    if since != 0 || !s.shares.is_empty() {
+                        delta.staking.push(s)
+                    }
+                }
+                _ => unreachable!(),
+            }
+            Ok(true)
+        })?;
+    }
+    out.chains.extend(
+        chains.into_values().filter(|c| {
+            !(c.balances.is_empty() && c.staking.is_empty() && c.subaccounts.is_empty())
+        }),
+    );
+    Ok(())
+}
+
+pub fn sync(db: &Db, q: &SyncRequest) -> Result<SyncResponse> {
+    sync_at(&db.begin(false)?, q)
+}
+
+fn sync_at(tx: &Tx<'_>, q: &SyncRequest) -> Result<SyncResponse> {
+    ensure!(valid(q));
     let global_seq = tx.number(b"seq")?;
     let since = q.known_global_seq;
     ensure!(since <= global_seq, "replica behind client");
@@ -111,39 +443,109 @@ pub fn sync(db: &Db, q: &SyncRequest) -> Result<SyncResponse> {
         denom_dict_ver,
         ..Default::default()
     };
-    let mut accounts = Vec::new();
-    for key in &q.addr_keys {
-        accounts.push((key, read(&tx, key)?))
+    if q.include_tips {
+        out.tips = tips(tx)?;
     }
-    if since != 0
-        && q.known_denom_dict_ver == denom_dict_ver
-        && accounts.iter().all(|(_, a)| a.seq <= since)
-    {
+    tx.scan(Table::Degraded, &[], |k, _| {
+        out.degraded_chains
+            .push(u16::from_be_bytes(k.try_into()?) as u32);
+        Ok(true)
+    })?;
+    let mut updated = since == 0
+        || q.known_denom_dict_ver != denom_dict_ver
+        || tx.number(b"control_seq")? > since;
+    let mut owners = Vec::new();
+    for key in &q.addr_keys {
+        if let Some(meta) = tx.get(Table::Meta, key)?
+            && seq_of(&meta)? > since
+        {
+            updated = true;
+            owners.push(key);
+        }
+    }
+    if !updated && tx.number(b"rate_seq")? <= since {
+        return Ok(out);
+    }
+    // Include the matching rates whenever a delegation changes, even if the
+    // validator last changed before the client's watermark.
+    for key in rates(tx, &q.addr_keys)? {
+        if let Some(v) = tx.get(Table::Rate, &key)?
+            && (updated || seq_of(&v)? > since)
+        {
+            ensure!(v.len() >= 8);
+            out.val_rates
+                .push(ValRewardRate::decode(&v[..v.len() - 8])?);
+        }
+    }
+    if !updated && out.val_rates.is_empty() {
         return Ok(out);
     }
     out.status = if since == 0 { 2 } else { 1 };
+    for key in owners {
+        read_account(tx, key, since, &mut out)?;
+    }
     let mut seen = BTreeSet::new();
-    for (key, a) in accounts {
-        let mut chains = BTreeMap::<u32, Vec<Balance>>::new();
-        for x in a.assets {
-            if x.seq > since && (since != 0 || x.balance.amount != [0; 16]) {
-                chains.entry(x.chain).or_default().push(x.balance);
-            }
-        }
-        for (chain_id, balances) in chains {
-            out.chains.push(ChainDelta {
-                addr_key: key.clone(),
-                chain_id,
-                balances,
-            })
-        }
+    for key in &q.addr_keys {
         if q.include_journeys {
-            for j in a.journeys {
-                if seen.insert(j.uid.clone()) {
-                    out.active_journeys.push(j)
+            if let Some(raw) = tx.get(Table::Recent, key)? {
+                for mut j in RecentJourneys::decode(&raw[..])?.entries {
+                    j.addr_keys.retain(|k| q.addr_keys.contains(k));
+                    if seen.insert(j.uid.clone()) {
+                        out.recent_journeys.push(j);
+                    }
                 }
             }
+            tx.scan(Table::Journey, key, |_, v| {
+                let mut j = CrossChainJourney::decode(v)?;
+                // Do not reveal the user's other address keys to a requester.
+                j.addr_keys.retain(|k| q.addr_keys.contains(k));
+                if seen.insert(j.uid.clone()) {
+                    out.active_journeys.push(j);
+                }
+                Ok(true)
+            })?;
+        }
+        if q.include_history {
+            out.history.push(archive::head(tx, key)?);
         }
     }
     Ok(out)
+}
+
+// Prefix mode returns balances only and is served only with an explicit opt-in.
+pub fn bucket(db: &Db, prefix: u32, min: usize, max: usize) -> Result<Option<BucketResponse>> {
+    ensure!(prefix < 1 << 20 && min >= 2 && min <= max && max <= 256);
+    let tx = db.begin(false)?;
+    let mut out = BucketResponse {
+        global_seq: tx.number(b"seq")?,
+        ..Default::default()
+    };
+    let hi = ((prefix >> 4) as u16).to_be_bytes();
+    tx.scan(Table::Meta, &hi, |key, _| {
+        ensure!(key.len() == 16);
+        if key[2] >> 4 == (prefix & 15) as u8 {
+            out.addr_keys.push(key.to_vec());
+        }
+        Ok(out.addr_keys.len() <= max)
+    })?;
+    if !(min..=max).contains(&out.addr_keys.len()) {
+        return Ok(None);
+    }
+    for key in &out.addr_keys {
+        let mut account = sync_at(
+            &tx,
+            &SyncRequest {
+                addr_keys: vec![key.clone()],
+                ..Default::default()
+            },
+        )?;
+        account.val_rates.clear();
+        account.chains.retain_mut(|c| {
+            c.subaccounts.clear();
+            c.staking.clear();
+            !c.balances.is_empty()
+        });
+        out.accounts.push(account);
+    }
+    Ok(Some(out))
 }

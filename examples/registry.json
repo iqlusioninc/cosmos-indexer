@@ -1,0 +1,18 @@
+{
+  "chains": [
+    {"id":1,"network":"hub-demo","hrp":"cosmos","coin_type":118,"bond":"uatom","adapter":"adr038","enabled":true},
+    {"id":2,"network":"osmosis-demo","hrp":"osmo","coin_type":118,"bond":"uosmo","adapter":"adr038","enabled":true,"channels":{"transfer/channel-9":4}},
+    {"id":3,"network":"dydx-demo","hrp":"dydx","coin_type":118,"bond":"adydx","adapter":"dydx","enabled":true,"assets":{"0":"uusdc"}},
+    {"id":4,"network":"injective-demo","hrp":"inj","coin_type":60,"bond":"inj","adapter":"injective","enabled":true,"deposit_prefix":"ab","cctp_denom":"erc20:demo","mts":["0x1111111111111111111111111111111111111111"],"channels":{"transfer/channel-8":2}},
+    {"id":5,"network":"legacy-demo","hrp":"legacy","coin_type":118,"bond":"ucoin","adapter":"comet","enabled":true}
+  ],
+  "dictionary":{"version":1,"entries":[
+    {"denom_id":1,"chain_id":1,"raw_denom":"uatom","symbol":"ATOM","lifecycle":"ACTIVE","decimals":6},
+    {"denom_id":2,"chain_id":2,"raw_denom":"uosmo","symbol":"OSMO","lifecycle":"ACTIVE","decimals":6},
+    {"denom_id":3,"chain_id":3,"raw_denom":"adydx","symbol":"DYDX","lifecycle":"ACTIVE","decimals":18},
+    {"denom_id":4,"chain_id":4,"raw_denom":"inj","symbol":"INJ","lifecycle":"ACTIVE","decimals":18},
+    {"denom_id":5,"chain_id":4,"raw_denom":"erc20:demo","symbol":"USDC.inj","lifecycle":"ACTIVE_CANONICAL","decimals":6},
+    {"denom_id":6,"chain_id":3,"raw_denom":"uusdc","symbol":"USDC","lifecycle":"ACTIVE","decimals":6},
+    {"denom_id":7,"chain_id":5,"raw_denom":"ucoin","symbol":"COIN","lifecycle":"ACTIVE","decimals":6}
+  ]}
+}

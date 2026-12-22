@@ -1,0 +1,109 @@
+name: Verify
+on:
+  push:
+    branches: [main, "feature/**"]
+  pull_request:
+permissions:
+  contents: read
+
+env:
+  RUSTFLAGS: "-D warnings"
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  core:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version: stable
+          cache: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "26"
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29
+        with:
+          version: 0.15.2
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y liblmdb0 protobuf-compiler
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup component add clippy rustfmt
+      - run: bash tools/check.sh
+      - run: python3 tools/smoke.py
+      - name: Verify the typed SDK and exercise a real MV3 browser
+        working-directory: extension
+        run: |
+          npm install --ignore-scripts --no-save --no-package-lock typescript@5.9.3 playwright@1.66.1
+          ./node_modules/.bin/tsc
+          ./node_modules/.bin/playwright install chromium --with-deps
+          node tests/browser.mjs
+
+  broker:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version: stable
+          cache: false
+      - name: Install broker and build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y liblmdb0 python3-jinja2
+          rustup update stable --no-self-update
+          rustup default stable
+          go install github.com/nats-io/nats-server/v2@v2.15.4
+      - run: cargo build --locked
+      - run: cargo build --manifest-path services/jetstream/Cargo.toml
+      - name: Exercise TLS replication and replica recovery
+        run: /usr/bin/python3 tools/broker_smoke.py
+
+  go:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version: stable
+          cache: false
+      - name: Exercise ABCI plugin and proof engines
+        run: |
+          for module in adr038 proofs; do
+            (cd services/$module && go mod tidy && go mod verify && go test ./... && go build ./...)
+          done
+          cd services/proofs
+          GOARCH=wasm GOOS=js go build -o "$RUNNER_TEMP/proof.wasm" ./cmd/wasm
+
+  infrastructure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd
+        with:
+          terraform_wrapper: false
+      - run: terraform -chdir=deploy/cloudflare init -backend=false -input=false
+      - run: terraform -chdir=deploy/cloudflare validate
+      - name: Check inventory, playbooks, and monitoring
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ansible-core prometheus
+          ansible-playbook -i deploy/ansible/hosts.example.yml deploy/ansible/site.yml --syntax-check
+          ansible-playbook -i deploy/ansible/hosts.example.yml deploy/ansible/nodes.yml --syntax-check
+          promtool check rules deploy/monitoring/rules.yml
+          promtool check config deploy/monitoring/prometheus.yml

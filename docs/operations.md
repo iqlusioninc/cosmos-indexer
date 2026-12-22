@@ -1,0 +1,162 @@
+# Operating an indexer
+
+The local demo is the shortest test. These instructions cover a new isolated deployment with dedicated non-signing full nodes, three private JetStream members, one active origin and independent read replicas. The examples use test hostnames. Prepare compute, network isolation, credentials, node releases and reviewed chain data in your own account before enabling any public route. Do not put a validator signing key on a source machine.
+
+## Build and stage
+
+Use Linux x86-64 with LMDB 0.9, a current stable Rust toolchain, Go, Python 3.11+, OpenSSL 3, `protoc`, Node 26 and Zig 0.15.2. Python packages for R2 and large exports are listed in [requirements.txt](../tools/requirements.txt). Install in an isolated environment, or provide compatible system packages. The service examples use `/usr/bin/python3`. Confirm its boto3 supports conditional PUTs and the checksum options before rollout.
+
+```sh
+bash tools/check.sh
+cargo build --locked --release
+cargo build --release --manifest-path services/jetstream/Cargo.toml
+mkdir -p target/fleet
+cp target/release/cosmos-{edge,origin,source,audit} target/fleet/
+cp services/jetstream/target/release/cosmos-stream target/fleet/
+(cd services/adr038 && go mod tidy && go mod verify && go test ./... && \
+  go build -trimpath -o ../../target/fleet/cosmos-adr038 .)
+export PATH="$PWD/target/fleet:$PATH"
+```
+
+Build the [proof helpers](relay.md#1-build-the-proof-tools) separately. Verify and pin release artifacts, Go module sums, the stream adapter's lockfile, NATS server and cloudflared versions before production use. Add `nats-server` and `cloudflared` to `target/fleet` for the relevant hosts. The SDK plugin targets the [SDK 0.50 streaming interface](https://github.com/cosmos/cosmos-sdk/blob/v0.50.13/store/streaming/streaming.go). Compile against the exact store/CometBFT versions used by each fork and test callback fixtures before promotion.
+
+## Establish an epoch
+
+1. Copy [the chain candidates](../config/chains.json) to a private `registry.local.json`. Enable only chains with trusted nodes and complete initial state. Numeric chain IDs are independent from ICS-20 channel IDs and denomination IDs. ID 21 is reserved. Check [registry provenance](../config/provenance.json) and [channel pairs](../config/routes.json) against the [Cosmos Chain Registry](https://github.com/cosmos/chain-registry) and both on-chain ends. Revalidate network IDs, coin types, raw units, module keys, IBC trace hashes and all custom mappings at each upgrade.
+2. Use a new private broker account, deployment identity (`EDGE_STREAM`, e.g. `mainnet-v2-epoch-1`), bucket namespace and wallet endpoint for a fresh epoch. `EDGE_STREAM` names the signed manifest identity. The stream adapter uses fixed broker names `OBSERVATIONS` and `BLOCKS`. Never reuse those logs for an unrelated genesis or reset a cursor under the same public endpoint.
+3. Choose a finalized height H **per chain**. Obtain the matching block hash, UTC time and verified state export, including every required module. Stage all observations beginning at H+1, continuously, while building the initial state. Check the first captured height. A pruned node cannot recover an arbitrary missing prefix. Keep backfill or a new matched seed available.
+4. Allocate private storage for the database, spools, signed checkpoints and scratch copies. The indexer maps 64 GiB per environment. Plan for worst-case growth including staking history, tombstones and private aliases. Reserve additional scratch space for sorting, compacting the origin twice, compression and rollback. Use local filesystems with reliable fsync, file locking and atomic rename semantics.
+
+### Node setup
+
+[The inventory](../deploy/ansible/hosts.example.yml) groups brokers, the origin, sources and readers. Copy it to an ignored `*.local.yml` file and supply SSH hosts, explicit variables and separate host credentials under `.deploy-secrets/HOST` or an equivalent private directory. The [environment templates](../deploy/ansible/env) document each service. Store secrets and bcrypt password hashes in a vault. Keep the release build tree free of production data.
+
+For the dedicated chain node playbook, install the source host's service account and forwarder first. Prepare a verified, initialized snapshot under `/var/lib/cosmos-indexer/node` owned by `cosmos-indexer`. It needs the chain's original TOML files, trusted genesis and configured outbound peers. Supply the reviewed daemon as `target/fleet/chain-N`, `node_sha256`, `genesis_sha256`, `chain_name`, `chain_number` and `node_role: non-signing-indexer` in private inventory. Use an isolated data directory and a fresh non-validator identity. One daemon per host avoids port and spool conflicts.
+
+Preview staging separately with
+
+```sh
+python3 tools/node.py registry.local.json 1 "$NODE_HOME/config" "$NEW_STAGE" --keep-recent 10000
+```
+
+Review `app.toml`, `config.toml` and `node.env`. The stager checks chain identity, keeps SDK endpoints on loopback, enables custom pruning and disables tx indexing. A remote signer configuration is rejected. The plugin command comes from `COSMOS_SDK_ABCI`. For Injective the example keeps 100 heights. Verify retention exceeds the maximum enrichment and audit delay. Active-active sources require independent spools. Validate the [exchange prefix](https://github.com/InjectiveLabs/sdk-go/blob/753a6aee5be6644e495a374ce2e5e6bdc943d84a/chain/exchange/types/key.go), MTS list, actual key suffixes and LegacyDec encoding on a canary. Verify dYdX asset IDs and quantums for each chain release.
+
+### Bootstrap state
+
+A tip JSON contains numeric `chain_id`, string `network`, integer `height` and `time_ms` and a 64-digit hex `hash`. For an SDK export require the same chain and `initial_height=H+1`. Large exports use `ijson`. Custom adapters need a raw module dump at H with one JSON object per live key and hex `key` and `value` fields plus `store`. Raw dumps must include all relevant bank, staking, distribution and custom records. Dumping only keys updated by the next block will miss dormant accounts. A separate `--contracts` JSONL file supplies contract, owner, decimal amount and height for allowlisted non-bank balances.
+
+```sh
+set -eo pipefail
+umask 077
+python3 tools/seed.py registry.local.json "$HUB_TIP" "$HUB_EXPORT" --format sdk \
+  --sha256 "$HUB_EXPORT_HASH" > "$STAGE/hub.seed"
+python3 tools/seed.py registry.local.json "$OSMO_TIP" "$OSMO_EXPORT" --format sdk \
+  --sha256 "$OSMO_EXPORT_HASH" > "$STAGE/osmo.seed"
+python3 tools/seed.py registry.local.json "$DYDX_TIP" "$DYDX_KV" --format kv \
+  --sha256 "$DYDX_EXPORT_HASH" > "$STAGE/dydx.seed"
+cat "$STAGE/hub.seed" "$STAGE/osmo.seed" "$STAGE/dydx.seed" | \
+  cosmos-origin seed registry.local.json "$ORIGIN_DB" "$EDGE_ARCHIVE"
+EDGE_DB="$ORIGIN_DB" cosmos-edge inspect
+```
+
+This example enables exactly the first three networks. Use fresh target directories with existing parents. Each chain's chunks end with a count and SHA-256 seal. A mixed height, missing chain or truncated export fails import. The seals cover the exported stream. They cannot establish that the upstream export included every account. Compare it independently. State begins at sequence 1, without historical transactions or pre-seed in-flight transfers. Use an earlier matched seed plus retained blocks when history or existing journeys are required.
+
+## Private distribution
+
+Configure three brokers on a private network with encrypted routes, verified DNS/IP SANs and separate admin, forward, aggregate and replica credentials. Use [the broker template](../deploy/ansible/templates/nats.conf.j2). Each client needs comma-separated `NATS_URL` entries, `NATS_CA` and `NATS_USER` with `NATS_PASSWORD_FILE`, or compatible `NATS_CREDS`. The Rust adapter requires TLS. Disable unsolicited network access to the broker ports and keep monitoring on loopback.
+
+```sh
+ansible-playbook -i "$INVENTORY" deploy/ansible/site.yml --limit brokers -e bootstrap_brokers=true
+# With administrator credentials, once per fresh broker account
+STREAM_BOOTSTRAP=seeded cosmos-stream provision
+```
+
+Use `STREAM_BOOTSTRAP=empty` only for isolated unseeded fixtures. Both streams are replicated three ways with a four-hour limit and a ten-minute deduplication window. Provisioned limits are 32 MiB for observations and 16 MiB for frames. Account for subject headers and actual broker capacity. Alert on rejected publications and unblock a stalled writer before the retention window closes. Reduce source volume or change the protocol deliberately if a single finalized block exceeds the limit. Never split a finalized block into unrelated public frames.
+### Start the sources and origin
+
+Deploy sources against the private log. Do not start the writer against an empty database when you intend to import a seed.
+
+```sh
+ansible-playbook -i "$INVENTORY" deploy/ansible/site.yml --limit sources
+ansible-playbook -i "$INVENTORY" deploy/ansible/nodes.yml
+```
+
+For manual operation, load the matching [service environment](../deploy/ansible/env). Run each long-lived command in its own supervised process. All spools are private. Give each independent source its own directory and forwarder.
+
+| Process | Required configuration and checks |
+| --- | --- |
+| `cosmos-stream forward` | Local `INDEXER_SPOOL`, `INDEXER_REGISTRY`, forward credentials and local `SOURCE_GRPC` or `EVM_RPC` for allowlisted contract queries. Avoid overlap with the MTS bank registry. |
+| SDK node plus `cosmos-adr038` | The daemon starts its plugin. Check finalize/commit pairing and a writable fsynced spool. Use one independent pair per redundant source. |
+| `cosmos-source comet` | `INDEXER_CHAIN_ID`, registry, RPC, WS, gRPC and `START_HEIGHT=H+1`. Only candidate profiles marked `comet` use event-driven bank snapshots. Set `COMET_BASE64_EVENTS=1` for legacy attributes. |
+| `cosmos-source evm` | One listener per source. Set `CCTP_DOMAIN` to 0 for Ethereum, 3 for Arbitrum or 6 for Base. Use matching `SOURCE_RPC`, `SOURCE_WS` and a deliberate finalized start height. |
+| `cosmos-source solana` | Finalized slot in `START_HEIGHT` and corresponding RPC and WS. Check transaction history retention and provider paging limits. |
+| `cosmos-source iris` | Run alongside each external listener with its matching spool. It retains unresolved burns for polling. Monitor the age and count of pending entries. |
+| `cosmos-stream aggregate` | Single writer, `ORIGIN_DB`, `INDEXER_REGISTRY`, `EDGE_ARCHIVE`, `AUDIT_ACTIVE_DIR`, `ARCHIVE_DESTINATION` and aggregate credentials. |
+
+Check addresses and networks against [Circle's USDC registry](https://developers.circle.com/stablecoins/usdc-contract-addresses) and [CCTP deployments](https://developers.circle.com/cctp/references/contract-addresses). Finalized external scans use WS to wake the poller. Their latency includes the source's finality and Iris availability. They cannot be covered by a subsecond Cosmos-only target.
+
+The supplied Noble badges use UTC calendar boundaries for the [January 12, 2027 pause and January 13 manual redemption start](https://www.circle.com/fr/blog/circle-is-discontinuing-support-for-usdc-and-cctp-v1-on-noble). These are operator policy dates, with no guaranteed exact pause time. Eligibility depends on the issuer, account and custody state. IBC vouchers cannot establish eligibility. Recheck the policy before publishing or revising the dictionary.
+
+### Archives and signed checkpoints
+
+Use separate R2 buckets and credentials. Only the public archive can have a CDN domain. Keep the checkpoint signing key private on the publisher and pin its public key on each replica. The boto3 backend uses [R2's HTTPS S3 endpoint](https://developers.cloudflare.com/r2/examples/aws/boto3/), `R2_ENDPOINT`, `R2_BUCKET` and standard AWS credential discovery.
+
+```sh
+umask 077
+openssl genpkey -algorithm ed25519 -out "$PRIVATE/checkpoint.key"
+openssl pkey -in "$PRIVATE/checkpoint.key" -pubout -out "$PRIVATE/checkpoint.pem"
+```
+
+Run the following roles with separate environments. For a local test substitute `--directory "$OBJECTS"` for R2 on each storage command, with separate stores per role.
+
+```sh
+# Public archive writer, continuously
+python3 tools/storage.py archive --root "$EDGE_ARCHIVE" --spool --follow
+# Private checkpoint publisher, immediately after seeding and every 15 minutes
+EDGE_DB="$ORIGIN_DB" python3 tools/storage.py publish --key "$PRIVATE/checkpoint.key"
+# Private checkpoint reader, to a fresh test path
+EDGE_DB="$NEW_REPLICA" python3 tools/storage.py restore --key "$PRIVATE/checkpoint.pem"
+```
+
+Only allowlisted file patterns under `history`, `denoms` and `proofs` are published by the archive process. It removes sealed history from the local spool after a successful write and keeps content receipts for dictionaries and proofs. The origin's `ARCHIVE_DESTINATION` must exactly equal the endpoint without a trailing slash, followed by a slash and the public bucket name. For a directory use its absolute `file:///` URI. This gate waits for the correct dictionary receipt before publishing a frame. An archive outage can stall a new dictionary version. Alert on the outbox before the retained input window expires. Disable negative caching for newly sealed history because upload is asynchronous.
+
+The private publisher snapshots a compact copy and reads its own sequence. An unconfirmed outbox prevents publication. Origin-only data is dropped in the copy, which is compacted again. The publisher uploads the digest-named compressed file, then updates `v2/latest.json` with an Ed25519 signature over the stream identity, schema, sequence, time, size and SHA-256 digest. Keep several verified checkpoints, expire old unreferenced files and test recovery. A high-throughput writer may have a pending frame at copy time. Check publisher status and retry before the maximum accepted age of three hours.
+
+### Readers, backups and rollback
+
+`tools/replica.py` asks `cosmos-stream bounds` for the frame window, checks the existing LMDB, and restores a signed checkpoint when necessary. It rejects a snapshot older than the replay window or ahead of the stream. Old or recognized corrupt directories move aside only after verification. Inspect and remove obsolete copies explicitly after recovery. Unexpected paths, incompatible schemas and permission failures need operator attention. The supervisor retains an exclusive lock across exec and starts `cosmos-stream replica`, which owns the child HTTP process.
+
+Set `EDGE_REQUIRED_CHAINS` and an explicit maximum age for launch chains. A required chain stall drains the whole replica, including otherwise healthy chains. Use a sequenced health observation to flag an optional chain as degraded when the operator detects a problem. E.g. `{"type":"health","time_ms":1800000000000,"degraded":[7],"recovered":[]}` in a private forwarder spool, with a current timestamp. Reverse the lists after verification. Monitor readiness, broker retention, disk headroom and per-chain tips with [Prometheus and Grafana](../deploy/monitoring).
+
+* **Data gap** — Stop promotion. Preserve the input and inspect the last durable height and hashes. Recover exact missing finalized data or build a new matched epoch. Never force advance `applied_seq`.
+* **Reader failure** — Withdraw the unhealthy host, recover from checkpoint plus tail, confirm parity and then let the monitor return it to service. An ahead-of-log condition requires checking account and epoch identity.
+* **Writer failure** — Fence the former writer before starting another. Recover the complete private origin database, dictionary files, spool and private audit data from a consistent protected backup. Reconcile pending publications and compare the source cursor to retained observations. The redacted edge checkpoint cannot replace private origin state. Rebootstrap if the gap cannot be replayed.
+* **Upgrade** — Test new module prefixes against a canary, replay a recorded window and compare to height-matched node queries. Roll back a binary only when the storage schema and chain version allow it. A new genesis, scale correction or incompatible schema needs new state and a fresh client cache namespace.
+## Regional ingress and wallet
+
+Review [the Terraform configuration](../deploy/cloudflare) and set `CLOUDFLARE_API_TOKEN` through a protected environment. The launch example covers Ashburn, San Jose, Frankfurt and Tokyo. The larger example adds Seoul, Singapore, São Paulo and London with two readers per metro. Compute hosts, private routes, independent sentries and node data are external inputs. Plan against a test zone first.
+
+```sh
+terraform -chdir=deploy/cloudflare init
+terraform -chdir=deploy/cloudflare validate
+terraform -chdir=deploy/cloudflare plan -var-file=launch.local.tfvars.json
+```
+
+Create `launch.local.tfvars.json` from the example. Review a private plan before applying. Publication is off by default. Zone-wide HTTP/3, WAF, rate and cache rules are opt-in because zone entry points can already exist. Reconcile existing rules, check feature availability and keep the API and session issuer outside the object cache. Public ingress uses a unique [tunnel per reader](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/routing-to-tunnel/public-load-balancers/). Securely install each tunnel token on its own machine. The tunnel denies `/metrics`. The default 60-second monitor cannot guarantee ten-second regional drain. Check the actual detection and propagation times and plan entitlements.
+
+Configure [the challenge Worker](../deploy/issuer) using `wrangler.example.toml`, an extension ID controlled by the operator, a [Turnstile site and secret](https://developers.cloudflare.com/turnstile/get-started/server-side-validation/) and a random 32-byte HMAC key encoded as 64 hex digits. Provision the latter using `wrangler secret put TOKEN_KEY` and the same material as `EDGE_TOKEN_KEY_FILE` on authorized readers. Do not distribute the shared key to the extension. Sessions expire after five minutes, with per-reader budgets of 300 reads and 20 relay requests per session per minute. Configure IP limits separately.
+
+Use `ALLOW_RELAY=false` and omit `EDGE_SENTRIES` until transaction handling has passed review. To opt in, supply a local file mapping numeric IDs to pinned gRPC origins such as `{"1":"http://127.0.0.1:9090"}`, permit relay tokens at the issuer and install protected private tunnels to the right sentries. A relay token enables generic signed transaction forwarding for configured networks. Keep independent admission controls at sentries.
+
+```sh
+ansible-playbook -i "$INVENTORY" deploy/ansible/site.yml --limit aggregators
+ansible-playbook -i "$INVENTORY" deploy/ansible/site.yml --limit replicas
+EDGE_URL=https://edge.example.org CDN_URL=https://assets.example.org \
+  AUTH_URL=https://access.example.org CHAIN_REGISTRY="$PWD/registry.local.json" \
+  node extension/build.mjs
+python3 tools/package.py
+```
+
+For optional verification add `WITH_PROOFS=1` and `GOROOT="$(go env GOROOT)"` to the build environment after preparing the Go proof module. Load `extension/dist` into a test profile. Inspect the generated manifest, permitted origins and `target/cosmos-indexer-mv3.zip` before distribution. Endpoint names and public chain identifiers are compiled into the extension. Dictionary revisions remain server-side.
+
+For the daily auditor set `AUDIT_NODES` to a private JSON file mapping **every** enabled chain ID to a trusted gRPC endpoint. `cosmos-audit` reads the previous UTC day's sampled active owners and checks each local bank view against the node at the same height. It emits counts, ranges and status, never the sampled addresses. It fails for insufficient samples, differences or query failures. Protect and expire sample files on the origin. See [benchmarks and gates](benchmarks.md) before enabling traffic.

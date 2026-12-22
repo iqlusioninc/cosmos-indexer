@@ -1,0 +1,13 @@
+{
+  "account_id": "replace-account",
+  "zone_id": "replace-zone",
+  "zone": "example.org",
+  "metros": {"iad":["iad1"],"sjc":["sjc1"],"fra":["fra1"],"nrt":["nrt1"]},
+  "priorities": {
+    "default":["iad","fra","sjc","nrt"],
+    "ENAM":["iad","sjc"],"WNAM":["sjc","iad"],
+    "WEU":["fra","iad"],"EEU":["fra","iad"],
+    "NEAS":["nrt","sjc"],"SEAS":["nrt","sjc"],
+    "SSAM":["iad","sjc"],"NSAM":["iad","sjc"]
+  }
+}

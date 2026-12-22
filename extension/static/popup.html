@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Cosmos Indexer</title>
+  <link rel="stylesheet" href="popup.css">
+  <script type="module" src="popup.js"></script>
+</head>
+<body>
+<header>
+  <span class="brand"><svg viewBox="0 0 32 32" aria-hidden="true"><ellipse cx="16" cy="16" rx="14" ry="7" transform="rotate(-38 16 16)"/><ellipse cx="16" cy="16" rx="14" ry="7" transform="rotate(38 16 16)"/><circle cx="16" cy="16" r="3"/></svg> Cosmos <b>Indexer</b></span>
+  <button class="ghost" id="connect" hidden>Connect</button>
+  <button class="ghost" id="settings" aria-label="Manage addresses" hidden>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h6m4 0h8M3 17h10m4 0h4"/><circle cx="11" cy="7" r="2"/><circle cx="15" cy="17" r="2"/></svg>
+  </button>
+</header>
+<main>
+  <section id="setup" hidden>
+    <div class="eyebrow">Watch-only portfolio</div>
+    <h1>Follow your accounts</h1>
+    <p>Enter up to three public addresses, one per line. Shared Cosmos addresses only need one entry. Never enter a seed phrase or private key.</p>
+    <form id="profile">
+      <label for="addresses">Bech32 or 0x address</label>
+      <textarea id="addresses" autocomplete="off" spellcheck="false" required rows="4" placeholder="cosmos1…&#10;inj1… or 0x…&#10;terra1…"></textarea>
+      <label class="choice"><input type="checkbox" id="private"> Use prefix groups for balances only</label>
+      <p class="note">Standard sync sends hashed address keys. Prefix mode requests a group of neighboring accounts and disables live updates, history and transfers.</p>
+      <button type="submit" class="primary">Watch portfolio</button>
+      <div class="inline"><button type="button" id="cancel" class="ghost" hidden>Cancel</button><button type="button" class="ghost danger" id="forget" hidden>Remove accounts</button></div>
+    </form>
+  </section>
+  <section id="overview" hidden>
+    <div id="hero">
+      <div class="inline"><span id="live" class="badge">Cached</span><span id="updated"></span></div>
+      <h1 id="summary"></h1>
+      <div id="network"></div>
+    </div>
+    <nav aria-label="Portfolio views">
+      <button data-page="assets" aria-current="page">Assets</button>
+      <button data-page="transfers">Transfers</button>
+      <button data-page="history">History</button>
+      <button data-page="relay">Relay</button>
+    </nav>
+    <div id="list"></div>
+    <details id="verify" hidden>
+      <summary>Verify a historical balance</summary>
+      <p class="note">Use an independently verified cosmos-header file. The proof request identifies one account and height to the archive.</p>
+      <form id="proof-form">
+        <label for="header">Trusted header JSON</label>
+        <textarea id="header" rows="2" required spellcheck="false"></textarea>
+        <label for="owner">Public address</label>
+        <textarea id="owner" rows="1" required spellcheck="false"></textarea>
+        <label for="denom">Raw denomination</label>
+        <textarea id="denom" rows="1" required spellcheck="false"></textarea>
+        <button class="primary">Verify proof</button>
+      </form>
+      <p id="verified" role="status"></p>
+    </details>
+    <section id="relay" hidden>
+      <h2>Relay an IBC packet</h2>
+      <p class="note">Import a plan from the local relay tool and an offline signature. Always check the chain, packet and fee before sending.</p>
+      <form id="review">
+        <label for="plan">Relay plan JSON</label>
+        <textarea id="plan" required rows="2" spellcheck="false" autocomplete="off"></textarea>
+        <label for="signed">Signed TxRaw in base64</label>
+        <textarea id="signed" required rows="2" spellcheck="false" autocomplete="off"></textarea>
+        <button class="primary">Review and simulate</button>
+      </form>
+      <div id="details"></div>
+      <button id="send" class="primary" hidden>Broadcast signed transaction</button>
+      <div id="receipt" role="status"></div>
+    </section>
+  </section>
+  <p role="alert" id="notice" hidden></p>
+</main>
+<footer><span>Watch only</span><span id="endpoint"></span></footer>
+</body>
+</html>

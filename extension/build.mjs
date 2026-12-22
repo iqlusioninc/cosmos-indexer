@@ -1,0 +1,49 @@
+import { cpSync, mkdirSync, readdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import { stripTypeScriptTypes } from "node:module";
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { resolve } from "node:path";
+
+process.chdir(fileURLToPath(new URL(".",import.meta.url)));
+const { EDGE_URL = "http://127.0.0.1:8080", CDN_URL = EDGE_URL, AUTH_URL = "",
+  CHAIN_REGISTRY="../examples/registry.json" } = process.env;
+function endpoint(url) {
+  const u = new URL(url);
+  if ((u.protocol !== "https:" && !(u.protocol === "http:" && u.hostname === "127.0.0.1")) ||
+      u.pathname !== "/" || u.username || u.password || u.search || u.hash)
+    throw new Error("Set a TLS or loopback origin without path or credentials");
+  return u.origin;
+}
+const api = endpoint(EDGE_URL), cdn = endpoint(CDN_URL), auth = AUTH_URL && endpoint(AUTH_URL);
+const origins = [...new Set([api,cdn,auth].filter(Boolean))];
+const registry = JSON.parse(readFileSync(CHAIN_REGISTRY));
+const chains = Object.fromEntries(registry.chains.map(c=>[c.id,{network:c.network,hrp:c.hrp,coin:c.coin_type}]));
+rmSync("dist",{recursive:true,force:true});
+mkdirSync("dist");
+cpSync("static","dist",{recursive:true});
+const manifest = {
+  manifest_version:3, version:"0.2.0", minimum_chrome_version:"123",
+  name:"Cosmos Indexer",description:"View a watch-only Cosmos portfolio and relay signed IBC transactions.",
+  action:{default_popup:"popup.html",default_title:"Cosmos Indexer"},
+  ...(auth?{background:{service_worker:"background.js",type:"module"}}:{}),
+  permissions:auth?["identity","storage"]:[],
+  host_permissions:origins.map(origin=>new URL(origin).protocol+"//"+new URL(origin).hostname+"/*"),
+  content_security_policy:{extension_pages:
+    "script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; connect-src 'self' "+origins.join(" ")+"; base-uri 'none'; frame-src 'none'; style-src 'self';"}
+};
+writeFileSync("dist/manifest.json",JSON.stringify(manifest,null,2));
+const proofs = process.env.WITH_PROOFS==="1";
+if(proofs){
+  const goRoot=process.env.GOROOT;
+  if(!goRoot)throw new Error("Set GOROOT to the directory returned by go env GOROOT");
+  execFileSync("go",["build","-trimpath","-o",resolve("dist/proof.wasm"),"./cmd/wasm"],
+    {cwd:"../services/proofs",env:{...process.env,GOOS:"js",GOARCH:"wasm"},stdio:"inherit"});
+  cpSync(resolve(goRoot,"lib/wasm/wasm_exec.js"),"dist/wasm_exec.js");
+}
+writeFileSync("dist/config.json",JSON.stringify({api,cdn,auth,chains,proofs}));
+for (const file of readdirSync("src").filter(f=>f.endsWith(".ts") && !f.endsWith(".d.ts"))) {
+  const source = stripTypeScriptTypes(readFileSync("src/"+file,"utf8"));
+  writeFileSync("dist/"+file.replace(/\.ts$/,".js"),source.replace(/(from "\.\/[-\w]+)\.ts"/g,'$1.js"'));
+}
+execFileSync("zig",["build-exe","key.zig","-target","wasm32-freestanding","-O","ReleaseSmall",
+  "-fno-entry","-rdynamic","-femit-bin=dist/key.wasm","--global-cache-dir",resolve("../target/zig")],{stdio:"inherit"});

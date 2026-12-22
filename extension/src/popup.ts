@@ -1,0 +1,334 @@
+import {verifyBalance} from "./proof.ts";
+import {openCache} from "./cache.ts";
+import {Client,type Config} from "./client.ts";
+import {hasher,rawAddress} from "./key.ts";
+import {check,hex,unsigned} from "./wire.ts";
+import {bonded,empty,formatUnits,lifecycle,rateId,reward,type Portfolio} from "./portfolio.ts";
+import {fromBase64,reviewSigned,Pending,type RelayPlan} from "./relay.ts";
+import {authorize,connect,forget} from "./session.ts";
+import type {HistoryBucket,TxSummary} from "./schema.ts";
+
+const $=<T extends HTMLElement=HTMLElement>(id:string)=>document.getElementById(id) as T;
+const tabs=Array.from(document.querySelectorAll<HTMLButtonElement>("nav button"));
+const list=$("list");
+const pending=new Pending();
+let page="assets";
+let wallet:Portfolio|undefined;
+let active=new AbortController();
+let config:Config;
+let client:Client;
+let editing=false;
+let reviewed:{chain:number;tx:Uint8Array;effects:Map<string,bigint>}|undefined;
+const pages=new Map<string,HistoryBucket>();
+
+function notice(message:string){
+  $("notice").textContent=message;
+  $("notice").hidden=!message;
+}
+function report(e:unknown){
+  if(e instanceof Error && e.name==="AbortError")return;
+  notice(e instanceof Error?e.message:"Unable to complete this operation");
+}
+function line(tag:string,value:string){
+  const el=document.createElement(tag);
+  el.textContent=value;
+  return el;
+}
+function row(name:string,detail:string,value:string,note="",container:HTMLElement=list){
+  const card=document.createElement("div");
+  card.className="row";
+  for(const [label,sub] of [[name,detail],[value,note]]){
+    const cell=document.createElement("div");
+    cell.append(line("b",label),line("small",sub));
+    card.append(cell);
+  }
+  container.append(card);
+}
+function short(s:string){return s.length<=16?s:s.slice(0,8)+"…"+s.slice(-6);}
+function network(id:number){return config.chains[id]?.network??"Chain "+id;}
+function label(p:Portfolio,id:number){const d=p.metadata.get(id);return d?.symbol || short(d?.raw_denom??"Asset "+id);}
+function badge(p:Portfolio,id:number){
+  const meta=p.metadata.get(id);
+  if(!meta)return "";
+  switch(lifecycle(meta)){
+    case "DEPRECATED_MIGRATE":return "Migration advised";
+    case "PAUSED":return "Paused";
+    case "PAUSED_MANUAL_REDEEM":return "Paused · check redemption eligibility";
+    default:return "";
+  }
+}
+function assets(p:Portfolio){
+  if(p.balances.size)list.append(line("h3","Available in wallet"));
+  for(const [id,{chain,value}] of p.balances){
+    const meta=p.metadata.get(value.denom_id);
+    const amount=unsigned(value.amount);
+    const estimate=pending.estimate(id,amount);
+    row(label(p,value.denom_id),network(chain),formatUnits(estimate,meta?.decimals??0),
+        estimate!==amount?"Pending":badge(p,value.denom_id));
+  }
+  if(p.margin.size)list.append(line("h3","Exchange collateral"));
+  for(const {chain,value} of p.margin.values()){
+    const scale=(p.metadata.get(value.denom_id)?.decimals??0)+value.scale;
+    const amount=unsigned(value.total)*(value.negative?-1n:1n);
+    row(label(p,value.denom_id),network(chain)+" · #"+BigInt("0x"+hex(value.nonce)),
+      formatUnits(amount,scale),value.scale?"Available "+formatUnits(unsigned(value.available),scale):"Net collateral");
+  }
+  if(p.staking.size)list.append(line("h3","Staking"));
+  for(const {chain,value} of p.staking.values()){
+    const id=value.denom_id,meta=p.metadata.get(id);
+    const rate=p.rates.get(rateId(chain,value));
+    const amount=bonded(value,rate),estimate=reward(value,rate);
+    const shares=value.kind==="UNBONDING"?formatUnits(BigInt(value.shares),meta?.decimals??0):value.shares+" shares";
+    const note=value.unlock_time_ms?new Date(Number(value.unlock_time_ms)).toLocaleDateString():
+      estimate===null?"Rewards unavailable":"Est. rewards "+formatUnits(estimate,meta?.decimals??0);
+    row(label(p,id)+" · "+value.kind.toLowerCase(),network(chain)+" · "+short(hex(value.validator)),amount===null?shares:formatUnits(amount,(meta?.decimals??0)+18),note);
+  }
+  if(!list.childElementCount)list.append(line("p",p.seq?"No indexed holdings for these accounts.":"Waiting for the first sync."));
+}
+function transfers(p:Portfolio){
+  for(const [title,journeys] of [["In progress",p.active],["Recent",p.recent]] as const){
+    if(journeys.length)list.append(line("h3",title));
+    for(const j of journeys){
+      const id=new TextDecoder().decode(j.ibc_id);
+      const type=(j.cctp_id.length || j.stage==="BURNED_ON_SOURCE")?(id?"CCTP → IBC":"CCTP"):"IBC";
+      row(type,short(j.source_tx || hex(j.uid)),j.stage.replaceAll("_"," ").toLowerCase(),
+          id || short(j.destination_tx));
+      const match=/^ibc\/(\d+)\/transfer\/(channel-\d+)\/(\d+)$/.exec(id);
+      if(match && !j.ibc_acknowledged && j.ibc_send_height && /^[0-9a-f]{64}$/i.test(j.ibc_send_tx)){
+        const button=line("button","Save packet references") as HTMLButtonElement;
+        button.className="ghost";
+        button.onclick=()=>{
+          const data={source_id:Number(match[1]),channel:match[2],sequence:match[3],
+            packet:{height:String(j.ibc_send_height),hash:j.ibc_send_tx},
+            ack:j.ibc_ack_height && j.ibc_ack_tx?{height:String(j.ibc_ack_height),hash:j.ibc_ack_tx}:null};
+          const a=document.createElement("a");
+          const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:"application/json"}));
+          a.href=url;a.download="ibc-"+match[2]+"-"+match[3]+".json";a.click();
+          setTimeout(()=>URL.revokeObjectURL(url),10000);
+        };
+        list.append(button);
+      }
+    }
+  }
+  if(!list.childElementCount)list.append(line("p","No tracked transfers yet."));
+}
+function addTransactions(entries:TxSummary[],container:HTMLElement){
+  for(const tx of entries.slice().reverse()){
+    row(network(tx.chain_id),short(hex(tx.tx_hash)),tx.code?"Failed":"Included","#"+tx.height,container);
+    const details=line("details","");
+    details.append(line("summary","Transaction details"),line("small",tx.kind),
+      line("small",hex(tx.tx_hash)),line("small",new Date(Number(tx.time_ms)).toLocaleString()));
+    container.append(details);
+  }
+}
+function previous(id:Uint8Array,number:bigint,container:HTMLElement){
+  while(number>=0n){
+    const cached=pages.get(hex(id));
+    if(!cached || cached.number!==number)break;
+    addTransactions(cached.entries,container);
+    id=cached.previous_bucket;
+    number--;
+  }
+  if(number<0n)return;
+  const key=hex(id);
+  const button=line("button","Load 50 earlier transactions") as HTMLButtonElement;
+  button.className="ghost";
+  button.onclick=async()=>{
+    button.disabled=true;
+    try{
+      const result=await client.history(id,number,active.signal);
+      if(!button.isConnected)return;
+      pages.set(key,result);
+      button.remove();
+      addTransactions(result.entries,container);
+      previous(result.previous_bucket,number-1n,container);
+    }catch(e){report(e);button.disabled=false;}
+  };
+  container.append(button);
+}
+function render(p:Portfolio,fresh:boolean){
+  wallet=p;
+  pending.reconcile(p);
+  $("overview").hidden=false;
+  $("settings").hidden=false;
+  const chains=new Set([...p.balances.values(),...p.margin.values(),...p.staking.values()].map(x=>x.chain));
+  $("summary").textContent=p.balances.size+" wallet asset"+(p.balances.size===1?"":"s");
+  $("network").textContent=chains.size+" network"+(chains.size===1?"":"s")+" · "+
+    (p.profile.privateMode?"Prefix mode":p.profile.keys.length+" address key"+(p.profile.keys.length===1?"":"s"));
+  $("updated").textContent=p.updated?new Date(p.updated).toLocaleTimeString():"First sync";
+  $("live").textContent=fresh?"Synced":p.seq?"Cached":"Connecting";
+  $("live").dataset.fresh=fresh?"yes":"no";
+  if(fresh)notice(p.degraded.length?"Delayed chains · "+p.degraded.map(network).join(", "):"");
+  for(const tab of tabs){
+    tab.hidden=p.profile.privateMode && tab.dataset.page!=="assets";
+    if(tab.dataset.page===page)tab.setAttribute("aria-current","page");
+    else tab.removeAttribute("aria-current");
+  }
+  $("relay").hidden=page!=="relay";
+  $("verify").hidden=!config.proofs || p.profile.privateMode || page!=="assets";
+  list.replaceChildren();
+  if(page==="assets")assets(p);
+  if(page==="transfers")transfers(p);
+  if(page==="history"){
+    for(const [i,head] of p.history.entries()){
+      if(!head.entries.length && !head.sealed)continue;
+      const container=line("section","");
+      if(p.history.length>1)container.append(line("h3","Account "+(i+1)));
+      list.append(container);
+      addTransactions(head.entries,container);
+      previous(head.latest_bucket,head.sealed-1n,container);
+    }
+    if(!list.childElementCount)list.append(line("p","No transactions indexed yet."));
+  }
+}
+function stop(){
+  active.abort();
+  active=new AbortController();
+  reviewed=undefined;
+  $("send").hidden=true;
+}
+function start(){
+  stop();
+  if(!wallet || editing || document.hidden)return;
+  const signal=active.signal;
+  void client.watch(wallet,signal,p=>{if(!signal.aborted)render(p,true);},why=>{
+    if(signal.aborted)return;
+    $("live").dataset.fresh="no";
+    $("live").textContent=wallet?.seq?"Cached":"Offline";
+    notice(why);
+  }).catch(report);
+}
+function manage(open:boolean){
+  stop();
+  editing=open;
+  $("setup").hidden=!open;
+  $("overview").hidden=open;
+  $("settings").hidden=open;
+  $("cancel").hidden=$("forget").hidden=!wallet;
+  $("addresses").textContent="";
+  $("profile").querySelector("textarea")!.value="";
+  notice("");
+  if(!open && wallet){render(wallet,false);start();}
+}
+function clearRelay(){
+  reviewed=undefined;
+  $("send").hidden=true;
+  $("details").textContent="";
+  $("receipt").textContent="";
+}
+async function review(){
+  clearRelay();
+  const plan:RelayPlan=JSON.parse($<HTMLTextAreaElement>("plan").value);
+  const tx=fromBase64($<HTMLTextAreaElement>("signed").value.trim());
+  const chain=config.chains[plan.chain_id];
+  check(chain && plan.network===chain.network && plan.message.signer.startsWith(chain.hrp+"1"),"Signer or chain mismatch");
+  const fee=reviewSigned(plan,tx);
+  const packet=plan.message.packet;
+  const transfer=JSON.parse(new TextDecoder("utf8",{fatal:true}).decode(fromBase64(packet.data)));
+  check(typeof transfer.amount==="string" && /^\d+$/.test(transfer.amount) &&
+    (!transfer.memo || (typeof transfer.memo==="string" && /^[ -~]{1,2048}$/.test(transfer.memo))) &&
+    [transfer.sender,transfer.receiver,transfer.denom].every(v=>typeof v==="string" && /^[!-~]{1,256}$/.test(v)),"Unreadable transfer");
+  const previous=$<HTMLTextAreaElement>("signed").value;
+  const original=$<HTMLTextAreaElement>("plan").value;
+  const signal=active.signal;
+  const effects=new Map<string,bigint>();
+  const derive=await hasher();
+  const sender=hex(derive(chain.coin,rawAddress(plan.message.signer)));
+  check(wallet && !wallet.profile.privateMode,"Relay unavailable for this profile");
+  for(const [id,holding] of wallet.balances){
+    if(holding.owner===sender && holding.chain===plan.chain_id &&
+       wallet.metadata.get(holding.value.denom_id)?.raw_denom===fee.denom)effects.set(id,-BigInt(fee.amount));
+  }
+  const simulation=await client.submit(plan.chain_id,tx,true,signal);
+  signal.throwIfAborted();
+  if(previous!==$<HTMLTextAreaElement>("signed").value || original!==$<HTMLTextAreaElement>("plan").value)return;
+  check(simulation.gas_used<=fee.gas,"Gas limit below simulated usage");
+  $("details").textContent=[
+    plan.network+" · "+plan.message["@type"].split(".").at(-1),
+    packet.source_channel+" → "+packet.destination_channel+" · packet #"+packet.sequence,
+    transfer.amount+" "+transfer.denom+" (base units)",
+    "Sender "+transfer.sender,"Receiver "+transfer.receiver,"Relayer "+plan.message.signer,
+    "Proof height "+plan.message.proof_height.revision_number+"-"+plan.message.proof_height.revision_height,
+    ...(transfer.memo?["Packet memo "+JSON.stringify(transfer.memo)]:[]),
+    "Fee "+fee.amount+" "+fee.denom,"Gas "+simulation.gas_used+" / "+fee.gas+" · sequence "+fee.sequence,
+  ].join("\n");
+  reviewed={chain:plan.chain_id,tx,effects};
+  $("send").hidden=false;
+}
+
+async function main(){
+  const cache=openCache();
+  const [settings,saved]=await Promise.all([fetch("config.json").then(r=>r.json()),cache.then(c=>c.load())]);
+  config=settings;
+  client=new Client(config,await cache,authorize(config));
+  $("endpoint").textContent=new URL(config.api).host;
+  $("connect").hidden=!config.auth;
+  $("connect").onclick=()=>{void connect(page==="relay").then(start).catch(report);};
+  $("settings").onclick=()=>manage(true);
+  $("cancel").onclick=()=>manage(false);
+  $("forget").onclick=async()=>{
+    stop();wallet=undefined;pages.clear();pending.records.clear();
+    await client.cache.reset();await forget(config);
+    document.querySelectorAll("textarea").forEach(e=>e.value="");
+    $("verified").textContent="";
+    clearRelay();manage(true);
+  };
+  $("profile").onsubmit=event=>{
+    event.preventDefault();
+    void (async()=>{
+      const derive=await hasher();
+      const lines=$<HTMLTextAreaElement>("addresses").value.trim().split(/\s+/);
+      check(lines.length>=1 && lines.length<=3,"Enter one to three addresses");
+      const keys=lines.map(line=>{
+        if(/^0x/i.test(line))check(/^0x[0-9a-f]{40}$/i.test(line),"Enter a 20-byte public EVM address");
+        const hrp=line.slice(0,line.lastIndexOf("1"));
+        const coin=/^0x/i.test(line)?60:Object.values(config.chains).find(c=>c.hrp===hrp)?.coin;
+        check(coin!==undefined,"Unrecognized address prefix");
+        return derive(coin,rawAddress(line));
+      });
+      const distinct=[...new Map(keys.map(k=>[hex(k),k])).values()];
+      const p=empty({id:crypto.randomUUID(),keys:distinct,network:config.api,privateMode:$<HTMLInputElement>("private").checked});
+      await client.cache.reset(p);
+      pending.records.clear();pages.clear();clearRelay();
+      document.querySelectorAll("textarea").forEach(e=>e.value="");
+      $("verified").textContent="";
+      page="assets";wallet=p;manage(false);
+    })().catch(report);
+  };
+  for(const t of tabs)t.onclick=()=>{
+    page=t.dataset.page!;
+    $("connect").textContent=page==="relay"?"Relay access":"Connect";
+    if(wallet)render(wallet,$("live").dataset.fresh==="yes");
+  };
+  $("proof-form").onsubmit=event=>{
+    event.preventDefault();
+    $("verified").textContent="";
+    void (async()=>{
+      check(wallet,"Wallet missing");
+      const header=JSON.parse($<HTMLTextAreaElement>("header").value);
+      const denom=$<HTMLTextAreaElement>("denom").value.trim();
+      const owner=$<HTMLTextAreaElement>("owner");
+      const address=owner.value.trim();
+      owner.value="";
+      const amount=await verifyBalance(config,wallet,header,address,denom,active.signal);
+      $("verified").textContent="Verified at state height "+(BigInt(header.height)-1n)+" · "+amount+" "+denom+" (base units)";
+    })().catch(report);
+  };
+  $("review").onsubmit=event=>{event.preventDefault();void review().catch(report);};
+  $("review").oninput=clearRelay;
+  $("send").onclick=()=>{
+    if(!reviewed)return;
+    const {chain,tx,effects}=reviewed;
+    reviewed=undefined;$("send").hidden=true;
+    $("receipt").textContent="Submitting signed packet…";
+    void pending.broadcast(client,chain,tx,effects,active.signal)
+      .then(hash=>{$("receipt").textContent="CheckTx accepted · inclusion pending · "+hash;})
+      .catch(()=>{$("receipt").textContent="Submission unconfirmed. Check the transaction hash before retrying.";});
+  };
+  document.addEventListener("visibilitychange",()=>document.hidden?stop():start());
+  window.addEventListener("pagehide",stop);
+  wallet=saved?.profile.network===config.api?saved:undefined;
+  manage(!wallet);
+  performance.mark("portfolio-rendered");
+}
+void main().catch(report);

@@ -11,6 +11,7 @@ fn frame(seq: u64) -> BlockFrame {
                 denom_id: 1,
                 amount: (seq as u128).to_be_bytes().to_vec(),
             }],
+            ..Default::default()
         }],
         ..Default::default()
     }
@@ -114,6 +115,7 @@ async fn http_and_sse() -> Result<()> {
     use tower::ServiceExt;
     let dir = tempfile::tempdir()?;
     let app = App {
+        options: Default::default(),
         db: Arc::new(Db::open(dir.path())?),
         feed: Default::default(),
     };
@@ -161,10 +163,15 @@ fn lookup_benchmark() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let db = Db::open(dir.path())?;
     let mut seq = 0;
-    for start in (0..count).step_by(1000) {
+    let build = Instant::now();
+    let batch = 5000;
+    for start in (0..count).step_by(batch as usize) {
+        if start % 250000 == 0 {
+            eprintln!("loaded {start}/{count} after {:?}", build.elapsed());
+        }
         for chain in 1..=25 {
             seq += 1;
-            let changes = (start..count.min(start + 1000))
+            let changes = (start..count.min(start + batch))
                 .map(|id| ChainDelta {
                     addr_key: id.to_be_bytes().to_vec(),
                     chain_id: chain,
@@ -172,6 +179,7 @@ fn lookup_benchmark() -> Result<()> {
                         denom_id: chain,
                         amount: 1u128.to_be_bytes().to_vec(),
                     }],
+                    ..Default::default()
                 })
                 .collect();
             state::apply(
@@ -179,14 +187,20 @@ fn lookup_benchmark() -> Result<()> {
                 BlockFrame {
                     global_seq: seq,
                     chain_id: chain,
-                    height: (start / 1000) as u64 + 1,
+                    height: (start / batch) as u64 + 1,
                     changes,
                     ..Default::default()
                 },
             )?;
         }
     }
+    println!(
+        "built in {:?}, data.mdb={} bytes",
+        build.elapsed(),
+        std::fs::metadata(dir.path().join("data.mdb"))?.len()
+    );
     let mut samples = Vec::new();
+    let mut fast = Vec::new();
     for i in 0..10000u128 {
         let key = (i * 104729 % count).to_be_bytes().to_vec();
         let q = SyncRequest {
@@ -197,11 +211,92 @@ fn lookup_benchmark() -> Result<()> {
         let r = state::sync(&db, &q)?;
         samples.push(start.elapsed());
         assert_eq!(r.chains.len(), 25);
+        let q = SyncRequest {
+            known_global_seq: r.global_seq,
+            ..q
+        };
+        let start = Instant::now();
+        assert_eq!(state::sync(&db, &q)?.status, 0);
+        fast.push(start.elapsed());
+    }
+    fast.sort();
+    println!("unchanged p50 {:?}, p99 {:?}", fast[4999], fast[9899]);
+    if std::env::var_os("BENCH_CHECKPOINT").is_some() {
+        let tmp = tempfile::tempdir()?;
+        let file = tmp.path().join("copy.zst");
+        let started = Instant::now();
+        let (_, digest) = checkpoint_file(&db, &file)?;
+        println!(
+            "checkpoint {:?}, {} bytes",
+            started.elapsed(),
+            file.metadata()?.len()
+        );
+        let started = Instant::now();
+        restore(&tmp.path().join("cold"), &file, &digest, seq)?;
+        println!("restore from local compressed file {:?}", started.elapsed());
     }
     samples.sort();
     println!(
         "{count} accounts, 25 chains, full lookup p50 {:?}, p99 {:?}",
         samples[4999], samples[9899]
     );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "in-process load test; does not measure TCP, TLS or kernel limits"]
+async fn streams_benchmark() -> Result<()> {
+    use axum::{body::Body, http::Request};
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+    let count = std::env::var("STREAMS")
+        .unwrap_or("50000".into())
+        .parse::<usize>()?;
+    let dir = tempfile::tempdir()?;
+    let app = App {
+        db: Arc::new(Db::open(dir.path())?),
+        feed: Default::default(),
+        options: Default::default(),
+    };
+    let router = routes(app.clone());
+    let start = Instant::now();
+    let mut streams = Vec::with_capacity(count);
+    for i in 0..count {
+        if i % 1000 == 0 {
+            app.feed.lock().unwrap().tip = Some((0, Instant::now()));
+        }
+        let key = if i == 0 {
+            vec![1; 16]
+        } else {
+            (i as u128).to_be_bytes().to_vec()
+        };
+        let q = SyncRequest {
+            addr_keys: vec![key],
+            ..Default::default()
+        };
+        let r = router
+            .clone()
+            .oneshot(Request::post("/v1/stream").body(Body::from(q.encode_to_vec()))?)
+            .await?;
+        assert_eq!(r.status(), 200);
+        streams.push(r.into_body());
+    }
+    assert_eq!(app.feed.lock().unwrap().active, count);
+    println!(
+        "{count} concurrent response bodies in {:?}",
+        start.elapsed()
+    );
+    let start = Instant::now();
+    let changes = state::apply(&app.db, frame(1))?;
+    app.feed.lock().unwrap().notify(changes, 1);
+    let e = tokio::time::timeout(Duration::from_secs(2), streams[0].frame())
+        .await?
+        .unwrap()?
+        .into_data()
+        .unwrap();
+    assert_eq!(e, "event: sync\ndata: 1\n\n");
+    println!("one subscriber notified in {:?}", start.elapsed());
+    drop(streams);
+    assert!(app.feed.lock().unwrap().listeners.is_empty());
     Ok(())
 }

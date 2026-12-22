@@ -1,0 +1,16 @@
+{
+  "region": "us-east",
+  "rounds": 20,
+  "indexer": {
+    "profile": "target/lab/indexer-profile",
+    "extension": "extension/dist",
+    "popup": "chrome-extension://REPLACE_INDEXER_ID/popup.html",
+    "selector": "#overview:not([hidden]) #list .row b"
+  },
+  "reference": {
+    "profile": "target/lab/reference-profile",
+    "extension": "target/lab/reference-dist",
+    "popup": "chrome-extension://REPLACE_REFERENCE_ID/REPLACE_POPUP_PATH",
+    "selector": "REPLACE_WITH_VISIBLE_NONEMPTY_HOLDING_SELECTOR"
+  }
+}

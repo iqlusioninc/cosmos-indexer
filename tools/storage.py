@@ -1,0 +1,262 @@
+"""Signed LMDB checkpoint publication, verified boot, and immutable CDN objects.
+
+R2 and local directories implement the same object contract. Snapshot buckets
+must stay private. A separate credential publishes only public archive objects.
+"""
+import argparse
+import base64
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+from urllib.parse import urlsplit
+
+CACHE = "public, max-age=31536000, immutable"
+PRIVATE = "private, no-store"
+MANIFEST = "v2/latest.json"
+MAX_MANIFEST = 8192
+
+
+def require(condition, reason):
+    if not condition:
+        raise ValueError(reason)
+
+
+def canonical(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
+
+
+def signature(payload, key, verify=None):
+    with tempfile.TemporaryDirectory() as tmp:
+        body = Path(tmp) / "data"
+        body.write_bytes(canonical(payload))
+        args = ["openssl", "pkeyutl", "-rawin", "-inkey", str(key), "-in", str(body)]
+        if verify is None:
+            return base64.b64encode(subprocess.check_output(args + ["-sign"])).decode()
+        sig = Path(tmp) / "signature"
+        sig.write_bytes(base64.b64decode(verify, validate=True))
+        status = subprocess.run(args + ["-verify", "-pubin", "-sigfile", str(sig)],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        require(status.returncode == 0, "invalid checkpoint signature")
+
+
+class Directory:
+    def __init__(self, path):
+        self.path = Path(path)
+        self.destination = self.path.resolve().as_uri()
+
+    def put(self, key, src, cache, replace=False):
+        dest = self.path / key
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=dest.parent, delete=False) as temp:
+            with src.open("rb") as file:
+                shutil.copyfileobj(file, temp)
+            temp.flush()
+            os.fsync(temp.fileno())
+        try:
+            if replace:
+                os.replace(temp.name, dest)
+            else:
+                os.link(temp.name, dest)
+        except FileExistsError:
+            with dest.open("rb") as a, src.open("rb") as b:
+                require(hashlib.file_digest(a, "sha256").digest() ==
+                        hashlib.file_digest(b, "sha256").digest(), "immutable object conflict")
+        finally:
+            Path(temp.name).unlink(missing_ok=True)
+
+    def get(self, key, target, limit):
+        source = self.path / key
+        require(source.stat().st_size <= limit, "oversized object")
+        shutil.copyfile(source, target)
+
+
+class R2:
+    def __init__(self, bucket):
+        import boto3
+        from botocore.config import Config
+        endpoint = os.environ["R2_ENDPOINT"]
+        parsed = urlsplit(endpoint)
+        require(parsed.scheme == "https" and parsed.hostname and not parsed.username, "R2 requires HTTPS")
+        self.client = boto3.client("s3", region_name="auto", endpoint_url=endpoint,
+                                   config=Config(retries={"max_attempts": 5, "mode": "standard"},
+                                                 request_checksum_calculation="when_required",
+                                                 response_checksum_validation="when_required"))
+        self.bucket = bucket
+        self.destination = f"{endpoint.rstrip('/')}/{bucket}"
+
+    def put(self, key, src, cache, replace=False):
+        from botocore.exceptions import ClientError
+        if key.startswith("v2/checkpoints/"):
+            # Multipart transfers use immutable, digest-derived names.
+            self.client.upload_file(str(src), self.bucket, key, ExtraArgs={"CacheControl": PRIVATE})
+            return
+        with src.open("rb") as data:
+            opts = {} if replace else {"IfNoneMatch": "*"}
+            if key.endswith(".pb.zst"):
+                opts["ContentEncoding"] = "zstd"
+            if key.endswith((".pb", ".pb.zst")):
+                opts["ContentType"] = "application/x-protobuf"
+            try:
+                self.client.put_object(Bucket=self.bucket, Key=key, Body=data,
+                                       CacheControl=cache, **opts)
+            except ClientError as error:
+                if replace or error.response["ResponseMetadata"]["HTTPStatusCode"] != 412:
+                    raise
+                with tempfile.TemporaryDirectory() as tmp:
+                    existing = Path(tmp) / "existing"
+                    self.get(key, existing, src.stat().st_size)
+                    require(existing.read_bytes() == src.read_bytes(), "immutable R2 object conflict")
+
+    def get(self, key, target, limit):
+        metadata = self.client.head_object(Bucket=self.bucket, Key=key)
+        require(metadata["ContentLength"] <= limit, "oversized R2 object")
+        self.client.download_file(self.bucket, key, str(target))
+        require(target.stat().st_size <= limit, "oversized R2 object")
+
+
+def run(binary, db, *args):
+    return subprocess.check_output([binary, *args], text=True,
+                                   env=dict(os.environ, EDGE_DB=str(db))).strip()
+
+
+def publish(store, binary, db, stream, key):
+    require((db / "data.mdb").is_file(), "source database missing")
+    with tempfile.TemporaryDirectory() as tmp:
+        file = Path(tmp) / "snapshot.zst"
+        seq, digest = run(binary, db, "snapshot", file).split()
+        require(int(seq) > 0, "refusing to publish empty replica")
+        payload = dict(schema=2, snapshot_seq=int(seq), sha256=digest,
+                       size=file.stat().st_size, created=int(time.time()), stream=stream)
+        manifest = Path(tmp) / "manifest"
+        manifest.write_bytes(canonical(dict(payload=payload, signature=signature(payload, key))))
+        store.put(f"v2/checkpoints/{digest}.lmdb.zst", file, PRIVATE)
+        store.put(MANIFEST, manifest, PRIVATE, replace=True)
+        return payload
+
+
+def restore(store, binary, db, stream, key, minimum=1, max_age=10800, maximum=None):
+    require(not db.exists(), "restore requires a new directory")
+    db.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=db.parent) as tmp:
+        manifest = Path(tmp) / "manifest"
+        store.get(MANIFEST, manifest, MAX_MANIFEST)
+        signed = json.loads(manifest.read_bytes())
+        payload = signed["payload"]
+        signature(payload, key, signed["signature"])
+        require(payload["stream"] == stream and payload["schema"] == 2, "snapshot identity mismatch")
+        seq, digest, size = payload["snapshot_seq"], payload["sha256"], payload["size"]
+        require(maximum is None or seq <= maximum, "checkpoint ahead of stream")
+        require(1 <= minimum <= seq and -30 <= time.time() - payload["created"] <= max_age,
+                "old or future checkpoint")
+        require(re.fullmatch("[0-9a-f]{64}", digest) and 0 < size <= (64 << 30),
+                "bad snapshot descriptor")
+        file = Path(tmp) / "snapshot.zst"
+        store.get(f"v2/checkpoints/{digest}.lmdb.zst", file, size)
+        require(file.stat().st_size == size, "incomplete download")
+        run(binary, db, "restore", file, digest, str(seq))
+        return payload
+
+
+ARCHIVE = (
+    ("denoms", r"v[1-9][0-9]*\.pb"),
+    ("proofs", r"[a-f0-9]{64}\.json"),
+    ("history", r"[a-f0-9]{64}\.pb\.zst"),
+)
+
+
+def receipt_path(store, root):
+    return root / ".published" / hashlib.sha256(store.destination.encode()).hexdigest()
+
+
+def upload_archive(store, root, spool=False, directories=None):
+    """Never scan the private DB or snapshot namespace.
+
+    A spool receipt commits only after the object store has acknowledged the
+    immutable bytes. Losing a receipt is safe. An interrupted upload retries.
+    """
+    require(root.is_dir() and not root.is_symlink(), "invalid archive root")
+    journal = Directory(receipt_path(store, root)) if spool else None
+    count = 0
+    for directory, pattern in ARCHIVE:
+        path = root / directory
+        if path.is_symlink() or not path.is_dir() or (directories is not None and directory not in directories):
+            continue
+        for file in sorted(path.iterdir()):
+            if not re.fullmatch(pattern, file.name) or file.is_symlink() or not file.is_file():
+                continue
+            key = f"{directory}/{file.name}"
+            if journal and directory != "history":
+                with file.open("rb") as data:
+                    digest = hashlib.file_digest(data, "sha256").digest()
+                receipt = journal.path / key
+                if receipt.exists():
+                    require(receipt.read_bytes() == digest, "immutable archive changed after publication")
+                    continue
+            store.put(key, file, CACHE)
+            if journal:
+                if directory == "history":
+                    file.unlink()
+                else:
+                    with tempfile.TemporaryDirectory() as tmp:
+                        marker = Path(tmp) / "digest"
+                        marker.write_bytes(digest)
+                        journal.put(key, marker, PRIVATE)
+            count += 1
+    return count
+
+
+def follow_archive(store, root):
+    # Watch directory changes without relisting every historical dictionary
+    # or re-uploading idle objects. Rescan periodically on coarse filesystems.
+    previous = {}
+    refresh = 0
+    while True:
+        now = time.monotonic()
+        if now >= refresh:
+            previous.clear()
+            refresh = now + 60
+        times = {d: (root / d).lstat().st_mtime_ns for d, _ in ARCHIVE if (root / d).exists()}
+        changed = {d for d, stamp in times.items() if previous.get(d) != stamp}
+        if changed:
+            n = upload_archive(store, root, True, changed)
+            if n:
+                print(f"published {n} archive objects", flush=True)
+        previous = times
+        time.sleep(.1)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=["publish", "restore", "archive"])
+    parser.add_argument("--directory", type=Path, help="local object store for testing")
+    parser.add_argument("--binary", default=os.getenv("EDGE_BINARY", "cosmos-edge"))
+    parser.add_argument("--db", type=Path, default=Path(os.getenv("EDGE_DB", "./data")))
+    parser.add_argument("--stream", default=os.getenv("EDGE_STREAM", "BLOCKS"))
+    parser.add_argument("--key", type=Path, help="private for publish, public for restore")
+    parser.add_argument("--minimum", type=int, default=1)
+    parser.add_argument("--root", type=Path)
+    parser.add_argument("--spool", action="store_true", help="remove uploaded history from the local spool")
+    parser.add_argument("--follow", action="store_true", help="continuously drain the archive spool")
+    args = parser.parse_args()
+    require(not args.follow or args.action == "archive" and args.spool, "--follow requires archive --spool")
+    store = Directory(args.directory) if args.directory else R2(os.environ["R2_BUCKET"])
+    if args.action == "archive":
+        require(args.root and args.root.is_dir(), "missing archive root")
+        if args.follow:
+            return follow_archive(store, args.root)
+        print(upload_archive(store, args.root, args.spool))
+        return
+    require(args.key, "specify an Ed25519 PEM file with --key")
+    values = (store, args.binary, args.db, args.stream, args.key)
+    print(json.dumps(publish(*values) if args.action == "publish"
+                     else restore(*values, minimum=args.minimum)))
+
+
+if __name__ == "__main__":
+    main()
