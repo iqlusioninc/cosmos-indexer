@@ -50,7 +50,24 @@ Add `BENCH_PROFILE=varied` or `BENCH_PROFILE=wallet` to the command above and re
 
 A repeat with the [seekable codec](../src/checkpoint.rs) and `EDGE_CHECKPOINT_WORKERS=4` used the same wallet inputs and produced the same database size and response lengths. Compacting and compressing took **52.69 s**. The checkpoint was **8,588,944,276 B** and local verification and restore took **21.61 s**. Full reads measured 17.790 µs p50 and 31.260 µs p99. Unchanged reads measured 1.044 µs and 1.324 µs. The 15 s target remains open. The calculator rounds the object size to 8.6 GB.
 
+I also replayed the 8,588,944,276-byte object above with a 108,057-byte authenticated frame index and four decoder workers. The release binary with a regular file redirected to stdin took 14.38 s and 15.90 s on two attempts. A separate `cat` process piping the same bytes took 19.65 s. The [supervisor's restore function](../tools/storage.py) verified an Ed25519-signed manifest, streamed the same object from the local directory store and installed the database in **15.89 s**. It read back sequence 25,000 and a 22,652,039,168-byte compact file. The compressed input may have been cached. These runs exclude R2 transport, queue replay, service startup and health probes. **The cold start SLO is unproven**.
+
+To time the authenticated streaming decoder on files retained by the current benchmark, substitute the saved `seq`, `digest` and `file` values. Keep the generated index next to the file. This measures the decoder and installation only. Use the operator's [signed restore](operations.md#archives-and-signed-checkpoints) for an actual deployment.
+
+```sh
+index=${file%.zst}.idx
+index_sha=$(sha256sum "$index" | cut -d' ' -f1)
+work=$(mktemp -d)
+time EDGE_DB="$work/cold" EDGE_CHECKPOINT_WORKERS=4 \
+  taskset -c 0-3 target/release/cosmos-edge restore-stream \
+    "$digest" "$seq" "$index" "$index_sha" < "$file"
+```
+
 ## TCP and browser measurements
+
+The [mixed load run](https://github.com/iqlusioninc/cosmos-indexer/actions/runs/51188682212/job/158101813135) opened 50,000 real TCP streams in 60.36 s. All were still open after a 30 s hold. Five hundred subscribed to the same changing demo account and all 500 saw a notification. During the hold the client timed 100 full portfolio POSTs at intervals of roughly 300 ms. Their round trips measured **3.53 ms p50** and **17.32 ms p99** on loopback. This exercises a shared hot account and mostly idle subscriptions. It excludes TLS, Cloudflare, intercontinental links and a large resident portfolio dataset.
+
+After that load stopped, the same job measured five successive changes from the demo source timestamp to Chromium painting the new holding. Those took 21, 19, 17, 15 and 14 ms. This covers the synthetic producer, LMDB, SSE, a delta sync and the browser. It excludes consensus, an SDK sidecar and JetStream. In 25 offline reloads the cached portfolio reached the DOM in 19.5 ms p50 and 22.3 ms p95. First holding paint was **36 ms p50** and **44 ms p95**.
 
 The [December 22 hosted core job](https://github.com/iqlusioninc/cosmos-indexer/actions/runs/51173200909/job/158048172223) ran the debug demo on a four-CPU Linux runner with 16,367,488 KiB of memory. It admitted 50,000 separate loopback TCP streams in 40.03 seconds. All stayed open through a further 30 seconds, with zero unexpected closes and a server peak RSS of 1,092,304 KiB. Each stream used a random synthetic key. This tests mostly idle connections. The five-million-account test ran separately.
 

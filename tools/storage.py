@@ -5,6 +5,7 @@ must stay private. A separate credential publishes only public archive objects.
 """
 import argparse
 import base64
+import fcntl
 import hashlib
 import json
 import os
@@ -22,6 +23,7 @@ MANIFEST = "v2/latest.json"
 LOCAL_IDENTITY = ".edge-checkpoint.json"
 MAX_MANIFEST = 8192
 PART_BYTES = 8 * 1024 * 1024
+MAX_INDEX = 40 * 8192 + 17
 
 
 def require(condition, reason):
@@ -77,6 +79,30 @@ class Directory:
         require(source.stat().st_size <= limit, "oversized object")
         shutil.copyfile(source, target)
 
+    def stream(self, key, output, size):
+        with (self.path / key).open("rb") as source:
+            require(os.fstat(source.fileno()).st_size == size, "wrong checkpoint size")
+            checked = SizedWriter(output, size)
+            shutil.copyfileobj(source, checked, 1024 * 1024)
+            checked.finish()
+
+
+class SizedWriter:
+    """A non-seekable sink. Check the signed size even if the object changes."""
+    def __init__(self, output, size):
+        self.output = output
+        self.remaining = size
+
+    def write(self, data):
+        require(len(data) <= self.remaining, "oversized download")
+        n = self.output.write(data)
+        require(n == len(data), "short checkpoint write")
+        self.remaining -= n
+        return n
+
+    def finish(self):
+        require(self.remaining == 0, "incomplete download")
+
 
 class R2:
     def __init__(self, bucket):
@@ -93,6 +119,7 @@ class R2:
                                                  request_checksum_calculation="when_required",
                                                  response_checksum_validation="when_required"))
         self.transfer = TransferConfig(multipart_threshold=PART_BYTES, multipart_chunksize=PART_BYTES,
+                                       max_io_queue=8, io_chunksize=1024 * 1024,
                                        preferred_transfer_client="classic")
         self.bucket = bucket
         self.destination = f"{endpoint.rstrip('/')}/{bucket}"
@@ -127,6 +154,13 @@ class R2:
         self.client.download_file(self.bucket, key, str(target), Config=self.transfer)
         require(target.stat().st_size <= limit, "oversized R2 object")
 
+    def stream(self, key, output, size):
+        metadata = self.client.head_object(Bucket=self.bucket, Key=key)
+        require(metadata["ContentLength"] == size, "wrong checkpoint size")
+        checked = SizedWriter(output, size)
+        self.client.download_fileobj(self.bucket, key, checked, Config=self.transfer)
+        checked.finish()
+
 
 def run(binary, db, *args):
     return subprocess.check_output([binary, *args], text=True,
@@ -137,13 +171,17 @@ def publish(store, binary, db, stream, key):
     require((db / "data.mdb").is_file(), "source database missing")
     with tempfile.TemporaryDirectory() as tmp:
         file = Path(tmp) / "snapshot.zst"
-        seq, digest = run(binary, db, "snapshot", file).split()
+        index = Path(tmp) / "snapshot.idx"
+        seq, digest = run(binary, db, "snapshot", file, index).split()
         require(int(seq) > 0, "refusing to publish empty replica")
-        payload = dict(schema=2, snapshot_seq=int(seq), sha256=digest,
+        require(57 <= index.stat().st_size <= MAX_INDEX, "invalid checkpoint index")
+        index_hash = hashlib.sha256(index.read_bytes()).hexdigest()
+        payload = dict(schema=2, snapshot_seq=int(seq), sha256=digest, index_sha256=index_hash,
                        size=file.stat().st_size, created=int(time.time()), stream=stream)
         manifest = Path(tmp) / "manifest"
         manifest.write_bytes(canonical(dict(payload=payload, signature=signature(payload, key))))
         store.put(f"v2/checkpoints/{digest}.lmdb.zst", file, PRIVATE)
+        store.put(f"v2/checkpoints/{index_hash}.idx", index, PRIVATE)
         store.put(MANIFEST, manifest, PRIVATE, replace=True)
         return payload
 
@@ -178,15 +216,38 @@ def restore(store, binary, db, stream, key, minimum=1, max_age=10800, maximum=No
         require(maximum is None or seq <= maximum, "checkpoint ahead of stream")
         require(1 <= minimum <= seq and -30 <= time.time() - payload["created"] <= max_age,
                 "old or future checkpoint")
-        require(re.fullmatch("[0-9a-f]{64}", digest) and 0 < size <= (64 << 30),
+        require(re.fullmatch("[0-9a-f]{64}", digest) and type(size) is int and 0 < size <= (64 << 30),
                 "bad snapshot descriptor")
-        file = Path(tmp) / "snapshot.zst"
-        store.get(f"v2/checkpoints/{digest}.lmdb.zst", file, size)
-        require(file.stat().st_size == size, "incomplete download")
+        snapshot = f"v2/checkpoints/{digest}.lmdb.zst"
+        staged = Path(tmp) / "unpacked"
+        if "index_sha256" in payload:
+            index_hash = payload["index_sha256"]
+            require(re.fullmatch("[0-9a-f]{64}", index_hash), "bad index descriptor")
+            index = Path(tmp) / "snapshot.idx"
+            store.get(f"v2/checkpoints/{index_hash}.idx", index, MAX_INDEX)
+            require(hashlib.sha256(index.read_bytes()).hexdigest() == index_hash, "bad index digest")
+            # The child authenticates each compressed frame against the index
+            # before decoding it. A partial object cannot pass the final hash.
+            args = [binary, "restore-stream", digest, str(seq), index, index_hash]
+            with subprocess.Popen(args, stdin=subprocess.PIPE, env=dict(os.environ, EDGE_DB=str(staged))) as proc:
+                with proc.stdin as pipe:
+                    # Reduce context switches for the transfer manager's MiB
+                    # writes. Restricted service users can keep the OS default.
+                    try:
+                        fcntl.fcntl(pipe, fcntl.F_SETPIPE_SZ, 1024 * 1024)
+                    except (AttributeError, OSError):
+                        pass
+                    store.stream(snapshot, pipe, size)
+                if proc.wait():
+                    raise subprocess.CalledProcessError(proc.returncode, args)
+        else:
+            # Old signed checkpoints only authenticate the whole object.
+            file = Path(tmp) / "snapshot.zst"
+            store.get(snapshot, file, size)
+            require(file.stat().st_size == size, "incomplete download")
+            run(binary, staged, "restore", file, digest, str(seq))
         # Install the original signed identity with the database. A restarted
         # supervisor can validate its epoch even when R2 is unavailable.
-        staged = Path(tmp) / "unpacked"
-        run(binary, staged, "restore", file, digest, str(seq))
         with (staged / LOCAL_IDENTITY).open("xb") as marker:
             marker.write(manifest.read_bytes())
             marker.flush()

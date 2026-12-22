@@ -179,7 +179,7 @@ fn has_private_data(tx: &db::Tx<'_>) -> Result<bool> {
     Ok(present)
 }
 
-fn checkpoint_file(db: &Db, path: &Path) -> Result<(u64, String)> {
+fn checkpoint_file(db: &Db, path: &Path) -> Result<(u64, String, Vec<u8>)> {
     let dir = tempfile::tempdir()?;
     db.copy(dir.path())?;
     let copy = Db::open(dir.path())?;
@@ -201,24 +201,40 @@ fn checkpoint_file(db: &Db, path: &Path) -> Result<(u64, String)> {
     };
     let seq = copy.begin(false)?.number(b"seq")?;
     let mut file = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
-    let digest = checkpoint::pack(
+    let (digest, index) = checkpoint::pack(
         &std::fs::File::open(source.join("data.mdb"))?,
         file.as_file_mut(),
     )?;
     file.as_file().sync_all()?;
     file.persist_noclobber(path)?;
-    Ok((seq, digest))
+    Ok((seq, digest, index))
 }
-fn snapshot(db: &Db, path: &Path) -> Result<()> {
-    let (seq, digest) = checkpoint_file(db, path)?;
+fn snapshot(db: &Db, path: &Path, index_path: Option<&Path>) -> Result<()> {
+    let (seq, digest, index) = checkpoint_file(db, path)?;
+    if let Some(path) = index_path {
+        let mut file = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
+        file.write_all(&index)?;
+        file.as_file().sync_all()?;
+        file.persist_noclobber(path)?;
+    }
     println!("{seq} {digest}");
     Ok(())
 }
 fn restore(target: &Path, path: &Path, digest: &str, seq: u64) -> Result<()> {
-    ensure!(!target.exists() && path.is_file());
+    ensure!(path.is_file());
+    install_replica(target, seq, |file| {
+        checkpoint::unpack(&std::fs::File::open(path)?, digest, file)
+    })
+}
+fn install_replica(
+    target: &Path,
+    seq: u64,
+    unpack: impl FnOnce(&std::fs::File) -> Result<()>,
+) -> Result<()> {
+    ensure!(!target.exists());
     let dir = tempfile::tempdir_in(target.parent().unwrap())?;
     let file = std::fs::File::create_new(dir.path().join("data.mdb"))?;
-    checkpoint::unpack(&std::fs::File::open(path)?, digest, &file)?;
+    unpack(&file)?;
     {
         let db = Db::open(dir.path())?;
         let tx = db.begin(false)?;
@@ -348,9 +364,24 @@ async fn main() -> Result<()> {
             "{}",
             hex::encode(state::address(coin.parse()?, &hex::decode(raw)?)?)
         ),
-        [op, file] if op == "snapshot" => snapshot(&Db::open(path)?, Path::new(file))?,
+        [op, file, index @ ..] if op == "snapshot" && index.len() <= 1 => snapshot(
+            &Db::open(path)?,
+            Path::new(file),
+            index.first().map(Path::new),
+        )?,
         [op, file, digest, seq] if op == "restore" => {
             restore(path, Path::new(file), digest, seq.parse()?)?
+        }
+        [op, digest, seq, index, index_digest] if op == "restore-stream" => {
+            install_replica(path, seq.parse()?, |file| {
+                checkpoint::stream(
+                    std::io::stdin().lock(),
+                    digest,
+                    std::fs::File::open(index)?,
+                    index_digest,
+                    file,
+                )
+            })?
         }
         [op] if op == "demo" => demo::serve().await?,
         [op] if op == "serve" => {
@@ -409,7 +440,7 @@ async fn main() -> Result<()> {
         }
         _ => {
             anyhow::bail!(
-                "expected demo | serve | inspect | query | replay FILE | dictionary FILE DIR | key COIN HEX | snapshot FILE | restore FILE SHA256 SEQ"
+                "expected demo | serve | inspect | query | replay FILE | dictionary FILE DIR | key COIN HEX | snapshot FILE [INDEX] | restore FILE SHA256 SEQ | restore-stream SHA256 SEQ INDEX INDEX_SHA256"
             )
         }
     }

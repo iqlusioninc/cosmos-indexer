@@ -14,7 +14,7 @@ test("25 chains include two Injective nodes, readers are priced independently",(
   assert.equal(launch.checkpointTB,4.32);
   assert.equal(launch.downloadSeconds,12);
   assert.equal(launch.tailMB,90);
-  assert.equal(launch.opsA,5711160);
+  assert.equal(launch.opsA,5714040);
   assert.equal(launch.costs["R2 history and checkpoints"].toFixed(2),"30.53");
 });
 
@@ -40,7 +40,7 @@ test("measured high-occupancy checkpoint and larger readers",()=>{
   const dense=model.estimate("dense","base");
   assert.equal(dense.total.toFixed(2),"3651.74");
   assert.equal(dense.costs["Regional readers"],340);
-  assert.equal(dense.opsA,8150520);
+  assert.equal(dense.opsA,8153400);
   assert.equal(dense.checkpointTB,24.768);
   assert.equal(dense.downloadSeconds,68.8);
   assert.equal(model.estimate("dense","base",{checkpointMinutes:30}).total.toFixed(2),"3627.48");

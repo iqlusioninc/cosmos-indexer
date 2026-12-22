@@ -1,3 +1,4 @@
+import io
 import json
 from pathlib import Path
 import subprocess
@@ -5,10 +6,62 @@ import tempfile
 import unittest
 
 from replica import recover
-from storage import Directory, MANIFEST, publish, restore, run, upload_archive
+from storage import Directory, MANIFEST, SizedWriter, canonical, publish, restore, run, signature, upload_archive
 
 
 class Checkpoints(unittest.TestCase):
+    def test_stream_enforces_exact_byte_count_and_short_writes(self):
+        out = io.BytesIO()
+        sink = SizedWriter(out, 3)
+        sink.write(b"a")
+        with self.assertRaisesRegex(ValueError, "incomplete"):
+            sink.finish()
+        with self.assertRaisesRegex(ValueError, "oversized"):
+            sink.write(b"xyz")
+        sink.write(b"bc")
+        sink.finish()
+        self.assertEqual(out.getvalue(), b"abc")
+        class ShortWriter:
+            def write(self, data):
+                return len(data) - 1
+        with self.assertRaisesRegex(ValueError, "short checkpoint"):
+            SizedWriter(ShortWriter(), 4).write(b"test")
+
+    def test_authenticated_stream_failure_and_legacy_fallback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            secret, public = root / "private", root / "public"
+            subprocess.run(["openssl", "genpkey", "-algorithm", "ed25519", "-out", secret], check=True)
+            subprocess.run(["openssl", "pkey", "-in", secret, "-pubout", "-out", public], check=True)
+            binary = "target/debug/cosmos-edge"
+            db, boot, frame = root / "db", root / "cold", root / "frame.jsonl"
+            store = Directory(root / "objects")
+            frame.write_text('{"global_seq":1,"chain_id":1,"height":4}\n')
+            run(binary, db, "replay", frame)
+            payload = publish(store, binary, db, "BLOCKS", secret)
+            obj = store.path / "v2/checkpoints" / (payload["sha256"] + ".lmdb.zst")
+            idx = obj.with_name(payload["index_sha256"] + ".idx")
+            good = idx.read_bytes()
+            idx.write_bytes(bytes(len(good)))
+            with self.assertRaisesRegex(ValueError, "bad index digest"):
+                restore(store, binary, boot, "BLOCKS", public)
+            self.assertFalse(boot.exists())
+            idx.write_bytes(good)
+            good = obj.read_bytes()
+            obj.write_bytes(bytes(len(good)))
+            with self.assertRaises(subprocess.CalledProcessError):
+                restore(store, binary, boot, "BLOCKS", public)
+            self.assertFalse(boot.exists())
+            obj.write_bytes(good)
+            idx.unlink()
+            with self.assertRaises(FileNotFoundError):
+                restore(store, binary, boot, "BLOCKS", public)
+            self.assertFalse(boot.exists())
+            del payload["index_sha256"]
+            (store.path / MANIFEST).write_bytes(canonical(dict(payload=payload, signature=signature(payload, secret))))
+            self.assertEqual(restore(store, binary, boot, "BLOCKS", public), payload)
+            self.assertEqual(json.loads(run(binary, boot, "inspect"))["seq"], 1)
+
     def test_signed_restore_and_tail(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

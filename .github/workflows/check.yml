@@ -113,6 +113,16 @@ jobs:
           rustup default stable
           go install github.com/nats-io/nats-server/v2@v2.15.4
       - run: cargo build --locked
+      - name: Exercise the offline storage runtime and signed checkpoint over loopback TLS
+        run: |
+          python3 -m pip download --only-binary=:all: --require-hashes \
+            -r tools/r2-requirements.txt -d target/fleet/r2-wheels
+          python3 -m venv "$RUNNER_TEMP/storage-env"
+          python="$RUNNER_TEMP/storage-env/bin/python"
+          "$python" -m pip install --no-index --only-binary=:all: --require-hashes \
+            --find-links=target/fleet/r2-wheels -r tools/r2-requirements.txt
+          "$python" -m pip check
+          "$python" tools/r2_integration.py --edge target/debug/cosmos-edge
       - run: cargo build --locked --manifest-path services/jetstream/Cargo.toml
       - name: Drive TLS replication and replica recovery with SDK plugin output
         run: |
@@ -187,16 +197,6 @@ jobs:
           terraform_wrapper: false
       - run: terraform -chdir=deploy/cloudflare init -backend=false -input=false
       - run: terraform -chdir=deploy/cloudflare validate
-      - name: Exercise the offline storage runtime over loopback TLS
-        run: |
-          python3 -m pip download --only-binary=:all: --require-hashes \
-            -r tools/r2-requirements.txt -d target/fleet/r2-wheels
-          python3 -m venv "$RUNNER_TEMP/storage-env"
-          python="$RUNNER_TEMP/storage-env/bin/python"
-          "$python" -m pip install --no-index --only-binary=:all: --require-hashes \
-            --find-links=target/fleet/r2-wheels -r tools/r2-requirements.txt
-          "$python" -m pip check
-          "$python" tools/r2_integration.py
       - name: Check inventory, playbooks, and monitoring
         run: |
           sudo apt-get update

@@ -133,7 +133,7 @@ fn checkpoint() -> Result<()> {
         tx.commit()?;
     }
     let file = dir.path().join("snapshot");
-    snapshot(&db, &file)?;
+    snapshot(&db, &file, None)?;
     let raw = zstd::decode_all(std::fs::File::open(&file)?)?;
     assert!(!raw.windows(secret.len()).any(|window| window == secret));
     assert!(has_private_data(&db.begin(false)?)?);
@@ -332,19 +332,32 @@ fn lookup_benchmark() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let file = tmp.path().join("copy.zst");
         let started = Instant::now();
-        let (_, digest) = checkpoint_file(&db, &file)?;
+        let (_, digest, index) = checkpoint_file(&db, &file)?;
+        let index_digest = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&index));
         println!(
             "checkpoint {:?}, {} bytes",
             started.elapsed(),
             file.metadata()?.len()
         );
         let started = Instant::now();
-        restore(&tmp.path().join("cold"), &file, &digest, seq)?;
-        println!("restore from local compressed file {:?}", started.elapsed());
+        install_replica(&tmp.path().join("cold"), seq, |out| {
+            checkpoint::stream(
+                std::fs::File::open(&file)?,
+                &digest,
+                &index[..],
+                &index_digest,
+                out,
+            )
+        })?;
+        println!(
+            "stream restore from local compressed file {:?}",
+            started.elapsed()
+        );
         if std::env::var("BENCH_KEEP").as_deref() == Ok("1") {
             // Retain the synthetic checkpoint for repeated recovery runs
             // without paying for a second five-million-account import.
             std::fs::remove_dir_all(tmp.path().join("cold"))?;
+            std::fs::write(file.with_extension("idx"), index)?;
             println!(
                 "saved {seq} {digest} {}",
                 tmp.keep().join("copy.zst").display()

@@ -3,7 +3,10 @@
 This covers request shapes and the configured transfer manager without a cloud
 account. The loopback fixture is not a general S3 emulator or a pricing probe.
 """
+import argparse
 import hashlib
+import io
+import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
 from pathlib import Path
@@ -15,7 +18,7 @@ from threading import Thread
 from urllib.parse import parse_qs, urlsplit
 from unittest.mock import patch
 
-from storage import CACHE, MANIFEST, PRIVATE, R2, require
+from storage import CACHE, MANIFEST, PRIVATE, R2, publish, require, restore, run
 
 
 class Fixture(BaseHTTPRequestHandler):
@@ -116,6 +119,15 @@ def exercise(tmp, server):
     private.put(key, file, PRIVATE)
     private.get(key, tmp/"restored", file.stat().st_size)
     require((tmp/"restored").read_bytes() == file.read_bytes(), "multipart mismatch")
+    sink = io.BytesIO()
+    private.stream(key, sink, file.stat().st_size)
+    require(sink.getvalue() == file.read_bytes(), "range stream not reassembled in order")
+    try:
+        private.stream(key, io.BytesIO(), file.stat().st_size - 1)
+    except ValueError as error:
+        require("wrong checkpoint size" in str(error), "unexpected length error")
+    else:
+        raise AssertionError("accepted inconsistent signed size")
     for seq in (1, 2):
         file.write_text(str(seq))
         private.put(MANIFEST, file, PRIVATE, replace=True)
@@ -129,7 +141,34 @@ def exercise(tmp, server):
     print("Verified SigV4 request headers, immutable archive, multipart snapshot and private manifest")
 
 
+def exercise_checkpoint(tmp, server, binary):
+    store = R2("private")
+    key, pin = tmp / "checkpoint.key", tmp / "checkpoint.pem"
+    subprocess.run(["openssl", "genpkey", "-algorithm", "ed25519", "-out", key], check=True)
+    subprocess.run(["openssl", "pkey", "-in", key, "-pubout", "-out", pin], check=True)
+    db, frame, replica = tmp / "writer", tmp / "frame", tmp / "replica"
+    frame.write_text('{"global_seq":1,"chain_id":1,"height":7}\n')
+    run(binary, db, "replay", frame)
+    signed = publish(store, binary, db, "BLOCKS", key)
+    received = restore(store, binary, replica, "BLOCKS", pin)
+    require(received == signed and json.loads(run(binary, replica, "inspect"))["seq"] == 1,
+            "unexpected signed checkpoint result")
+    idx = "v2/checkpoints/" + signed["index_sha256"] + ".idx"
+    server.objects[idx] = bytes(len(server.objects[idx]))
+    try:
+        restore(store, binary, tmp / "corrupted", "BLOCKS", pin)
+    except ValueError as error:
+        require("bad index digest" in str(error), "unexpected integrity error")
+    else:
+        raise AssertionError("accepted a corrupted frame index")
+    require(not (tmp / "corrupted").exists(), "published damaged replica")
+    print("Signed LMDB restore over loopback TLS and invalid index rejection passed")
+
+
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--edge", help="also round-trip a signed LMDB checkpoint with this binary")
+    args = parser.parse_args()
     with TemporaryDirectory() as work, ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
         tmp = Path(work)
         cert, key = tmp/"test.crt", tmp/"test.key"
@@ -151,6 +190,8 @@ def main():
                 "HOME": work,
             }, clear=True):
                 exercise(tmp, server)
+                if args.edge:
+                    exercise_checkpoint(tmp, server, args.edge)
         finally:
             server.shutdown()
             thread.join()

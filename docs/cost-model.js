@@ -79,8 +79,8 @@ const CosmosCosts = (() => {
     const downloadSeconds=8*p.checkpointGB/p.linkGbps;
     const tailMB=p.framesKBps*p.checkpointMinutes*60/1000;
     const chunks=p.checkpointGB*1e9/(8*1024*1024);
-    // Includes multipart start, completion and publication of the latest manifest.
-    const checkpointOps=perDay*30*(chunks===0?0:chunks<1?2:Math.ceil(chunks)+3);
+    // Includes the frame index, signed manifest and any multipart start and completion.
+    const checkpointOps=perDay*30*(chunks===0?0:chunks<1?3:Math.ceil(chunks)+4);
     const opsA=pages+checkpointOps+3000;
     const r2=Math.ceil(Math.max(0,historyGB+retainedGB-10))*p.r2GB+
       Math.ceil(Math.max(0,opsA-1000000)/1000000)*4.5+
