@@ -11,8 +11,29 @@ test("25 chains include two Injective nodes, readers are priced independently",(
   assert.equal(reuse.total.toFixed(2),"762.03");
   assert.equal(launch.costs["Chain nodes"],22*85+147*2+198*2);
   assert.equal(launch.monthlyFramesGB,1036.8);
+  assert.equal(launch.checkpointTB,4.32);
+  assert.equal(launch.downloadSeconds,12);
+  assert.equal(launch.tailMB,90);
   assert.equal(launch.opsA,5711160);
   assert.equal(launch.costs["R2 history and checkpoints"].toFixed(2),"30.53");
+});
+
+test("writer transfer allowance, download floor and checkpoint cadence",()=>{
+  const quote=(inputs={})=>model.estimate("launch","base",{checkpointGB:8,...inputs});
+  const r=quote({overagePerTB:5});
+  assert.equal(r.checkpointTB,23.04);
+  assert.equal(r.retainedGB,1536);
+  assert.equal(r.writerUploadTB.toFixed(5),"23.05296");
+  assert.equal(r.costs["Writer upload overage"].toFixed(3),"15.265");
+  assert.equal(r.downloadSeconds,64);
+  const slower=quote({checkpointMinutes:30,linkGbps:10});
+  assert.equal(slower.downloadSeconds,6.4);
+  assert.equal(slower.checkpointTB,11.52);
+  assert.equal(slower.retainedGB,768);
+  assert.equal(slower.tailMB,180);
+  assert.equal(slower.overageTB,0);
+  assert.equal(slower.opsA-5187000,(r.opsA-5187000)/2);
+  for(const p of [{linkGbps:0},{checkpointMinutes:17},{overagePerTB:-1}])assert.throws(()=>quote(p));
 });
 
 test("relay fees, archive retention, ingress, and plan changes",()=>{

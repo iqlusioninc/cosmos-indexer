@@ -13,6 +13,7 @@ all:
         js3: { broker_address: "10.77.0.13", broker_dns: "js3.private.example.org" }
     aggregators:
       vars:
+        checkpoint_minutes: 15
         services: [aggregate, archive, checkpoint, audit]
         binaries: [cosmos-edge, cosmos-stream, cosmos-origin, cosmos-audit]
         private_files: [registry.json, broker-ca.pem, aggregate.key, checkpoint.key, r2-private, r2-public, audit-nodes.json]

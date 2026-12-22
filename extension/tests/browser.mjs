@@ -106,6 +106,16 @@ try{
   await page.locator("summary").first().click();
   await page.selectOption("#scenario","pilot");
   assert.equal(await page.locator("#cost").innerText(),"$1,537.03");
+  const checkpoints=page.getByText("History and checkpoints",{exact:true});
+  await checkpoints.click();
+  await page.fill("#checkpointGB","8");
+  assert.match(await page.locator("#warning").innerText(),/3\.05 TB.*15-second/);
+  await page.fill("#checkpointMinutes","30");
+  assert.doesNotMatch(await page.locator("#warning").innerText(),/allowance/);
+  assert.match(await page.locator("#volume").innerText(),/180 MB/);
+  await checkpoints.click();
+  await page.click("#reset");
+  assert.equal(await page.locator("#warning").innerText(),"");
   await page.setViewportSize({width:360,height:740});
   await page.locator("summary").first().click();
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));

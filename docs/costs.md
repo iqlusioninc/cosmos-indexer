@@ -56,6 +56,12 @@ The example credits 10 standard nodes, one Osmosis or dYdX node and one Injectiv
 * **Demand.** Launch uses 1.5 million wallet sessions, two Worker calls per session at 3 CPU-ms each and 2 million metered DNS queries. The eight-region fleet uses 60 million sessions, 30 million DNS queries and 20 million Class B operations. Sync and SSE bypass the issuer Worker. Size RPC from actual log volume, polling, retry and backfill rates. Solana transaction lookups can exhaust a small plan.
 * **Excluded.** Engineering and on-call time, tax, setup fees, dedicated validator sentries, archive nodes, enterprise support, failover contracts, additional RPC throughput and premium analytics are outside the estimate. If all dedicated hosts charged a month's setup fee, budget another $2,917 upfront. The default 60-second health monitor cannot establish a ten-second regional failover SLO. Faster monitoring may require add-ons or an enterprise quote.
 
+## Check upload and recovery capacity
+
+Use `checkpointMinutes` to match the publisher timer. At 15 minutes a 1.5 GB checkpoint costs 4.32 TB of writer uploads every 30 days plus 12.96 GB of new history. The calculator estimates this traffic separately from broker fan-out. Its illustrative 20 TB included allowance applies only to the publisher. Set `writerIncludedTB` and `overagePerTB` from the host contract. A zero overage rate excludes those charges. Include other metered traffic, such as cross-region replication or off-site backups, in `extraTransit`.
+
+At 1 Gbit/s the 1.5 GB download needs at least 12 seconds. This leaves only three seconds for verification, disk writes and replay to meet a 15-second target. A 30-minute timer halves uploads and retained checkpoint bytes but adds about 90 MB to a full interval of replay at 100 kB/s. An outage or slow publication can add more. Measure complete cold starts on the chosen links. Keep a warm regional spare for short failover deadlines.
+
 ## Check the RPC allowance
 
 The EVM budget covers 150 million compute units. Without WebSockets, the three listeners can make about 1.944 million finalized-head calls every 30 days at four-second intervals. At [20 units per head and 60 per log query](https://www.alchemy.com/docs/reference/compute-unit-costs), that is 38.88 million units for heads and up to 116.64 million for one log request after every head. A smaller fraction of polls usually finds new finalized heights. Backfills, retries and WebSocket wake-ups add calls. At the listed $0.50 per million, 155.52 million costs $77.76.

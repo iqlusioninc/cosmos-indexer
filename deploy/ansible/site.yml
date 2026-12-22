@@ -26,7 +26,7 @@
       checkpoint: "{{ storage_env }}/bin/python /opt/cosmos-indexer/storage.py publish --key /etc/cosmos-indexer/checkpoint.key"
       audit: "/opt/cosmos-indexer/cosmos-audit"
     intervals:
-      checkpoint: 15min
+      checkpoint: "{{ checkpoint_minutes | default(15) | int }}min"
       audit: 24h
     service_units: "{{ services | difference(intervals.keys() | list) }}"
     timer_units: "{{ services | intersect(intervals.keys() | list) }}"
@@ -38,6 +38,7 @@
           - ansible_os_family == 'Debian'
           - services | difference(units.keys() | list) | length == 0
           - services | unique | length == services | length
+          - (checkpoint_minutes | default(15) | string) in ['5', '10', '15', '20', '30', '60']
           - "'replica' not in services or ('aggregate' not in services and 'checkpoint' not in services)"
           - "'tunnel' not in services or 'replica' in services"
           - "'broker' not in services or groups['brokers'] | length == 3"

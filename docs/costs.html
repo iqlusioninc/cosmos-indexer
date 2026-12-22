@@ -37,7 +37,8 @@ strong,output{font-variant-numeric:tabular-nums}
 ul{padding:0;margin:22px 0 0;list-style:none}
 li{font-size:14px;margin:13px 0;background:linear-gradient(#c8e9da 0 0) bottom left/var(--width) 4px no-repeat;padding-bottom:9px}
 #volume{font-size:14px;padding-top:16px;border-top:1px solid var(--line);margin-bottom:0}
-#warning{font-size:14px;color:#8c3703}
+#warning{font-size:14px;color:#8c3703;margin-top:10px}
+#warning:empty{display:none}
 footer{margin-top:18px;flex-wrap:wrap;font-size:13px}
 a{color:var(--accent)}
 @media(max-width:720px){main{grid-template-columns:1fr}#quote{position:static;grid-row:1}section{padding:15px}body{padding:20px 12px}.options{gap:8px}}
@@ -92,7 +93,10 @@ const groups = [
     ["sessionsMillions","Wallet sessions, millions"],["framesKBps","Frame feed, decimal kB/s"]],
   ["History and checkpoints",["summaries","Account summaries per second"],["summaryBytes","Compressed bytes per entry"],
     ["months","Accumulated history, months",1,120],["checkpointGB","Compressed GB per checkpoint"],
+    ["checkpointMinutes","Checkpoint interval in minutes",5,60],
     ["checkpointDays","Retained days",2,30],["classBMillions","Class B requests, millions"],["r2GB","Storage, USD per GB-month"]],
+  ["Writer uploads and recovery",["writerIncludedTB","Included uploads, TB/month"],
+    ["overagePerTB","USD per extra TB"],["linkGbps","Reader download, Gbit/s"]],
   ["Optional fee sponsorship",["sponsorships","Sponsored transactions"],["gasUSD","Average USD per transaction"]]
 ];
 const byId=id=>document.getElementById(id);
@@ -105,7 +109,11 @@ function render(){
   try{
     const config=Object.fromEntries([...fields].map(([name,input])=>[name,input.type==="checkbox"?input.checked:input.valueAsNumber]));
     const m=CosmosCosts.estimate("launch","base",config);
-    byId("warning").textContent="";
+    const warnings=[];
+    if(m.overageTB>0)warnings.push("Writer uploads exceed the allowance by "+m.overageTB.toFixed(2)+
+      " TB."+(config.overagePerTB===0?" Check the overage rate.":""));
+    if(m.downloadSeconds>=15)warnings.push("The checkpoint download alone misses the 15-second recovery goal.");
+    byId("warning").textContent=warnings.join(" ");
     byId("cost").textContent=usd(m.total);
     byId("annual").textContent=usd(m.annualized)+" annualized at this run rate";
     byId("setup").textContent=m.setup?usd(m.setup)+" one-time setup":"";
@@ -119,7 +127,9 @@ function render(){
     }
     byId("volume").textContent=m.chainNodes+" additional chain hosts · "+m.readers+" readers · "+
       m.monthlyFramesGB.toFixed(0)+" GB/month frame fan-out · "+(m.historyGB+m.retainedGB).toFixed(0)+
-      " GB stored · "+(m.opsA/1e6).toFixed(2)+"M Class A operations/month.";
+      " GB stored · "+(m.opsA/1e6).toFixed(2)+"M Class A operations/month. "+
+      m.writerUploadTB.toFixed(2)+" TB/month uploaded to R2. Download takes at least "+
+      m.downloadSeconds.toFixed(1)+" seconds. One interval adds about "+m.tailMB.toFixed(0)+" MB of replay.";
   }catch(e){
     byId("cost").textContent="—";
     byId("annual").textContent=byId("volume").textContent=byId("setup").textContent="";
