@@ -8,6 +8,7 @@ These are monthly USD planning estimates using public rates checked on December 
 | --- | ---: | ---: | ---: |
 | Four chains, four regions | $1,074 | $1,537 | $3,767 |
 | 25 chains, four regions | $2,544 | $3,322 | $6,917 |
+| 25 chains, 5M wallets with recent history | $2,834 | $3,652 | $7,316 |
 | Same launch using existing nodes | $510 | $762 | $2,621 |
 | 25 chains with redundant hosts in four regions | $4,482 | $5,753 | $11,143 |
 | All 30 candidates, four regions | $2,894 | $3,747 | $7,667 |
@@ -24,6 +25,7 @@ Open [costs.html](costs.html) from the checkout. The browser calculator makes no
 ```sh
 node tools/cost.mjs
 node tools/cost.mjs launch base
+node tools/cost.mjs dense base
 printf '%s\n' '{"reuseStandard":10,"reuseBusy":1,"reuseInjective":1,"setupMonths":0.5}' > rates.local.json
 node tools/cost.mjs launch base rates.local.json
 node tools/cost.mjs --html /tmp/cosmos-indexer-costs.html
@@ -57,6 +59,17 @@ The example credits 10 standard nodes, one Osmosis or dYdX node and one Injectiv
 * **Excluded.** Engineering and on-call time, tax, setup fees, dedicated validator sentries, archive nodes, enterprise support, failover contracts, additional RPC throughput and premium analytics are outside the estimate. If all dedicated hosts charged a month's setup fee, budget another $2,917 upfront. The default 60-second health monitor cannot establish a ten-second regional failover SLO. Faster monitoring may require add-ons or an enterprise quote.
 
 ## Check upload and recovery capacity
+
+The [five-million-wallet benchmark](benchmarks.md) with recent activity measured a **22.67 GB** replica file and **8.60 GB** compressed checkpoint. For that synthetic workload use `dense`. It assumes the same session traffic as launch, $85 per reader with at least 32 GB RAM, and $198 for a larger writer. Allow more memory for active compaction, staking data, margin accounts, operating system caches and traffic. The hardware amounts are planning allowances. Reprice them in the target regions and test the selected instance sizes.
+
+| 5M wallets | 15-minute checkpoints | 30-minute checkpoints |
+| --- | ---: | ---: |
+| Monthly checkpoint uploads | 24.77 TB | 12.38 TB |
+| Two days of checkpoint storage | 1,651 GB | 826 GB |
+| R2 total including history | $69.24 | $44.98 |
+| Total monthly cost before any upload overage | $3,651.74 | $3,627.48 |
+
+Reusing the chain hosts drops the 15-minute case to **$1,092 per month**. Using the redundant host counts raises it to **$6,374 per month**. A single checkpoint download takes at least 68.8 s at 1 Gbit/s or 22.9 s at 3 Gbit/s. The local restore alone took 32.34 s. Carry spare serving capacity for failover and price full rebuilds separately from rerouting.
 
 Use `checkpointMinutes` to match the publisher timer. At 15 minutes a 1.5 GB checkpoint costs 4.32 TB of writer uploads every 30 days plus 12.96 GB of new history. The calculator estimates this traffic separately from broker fan-out. Its illustrative 20 TB included allowance applies only to the publisher. Set `writerIncludedTB` and `overagePerTB` from the host contract. A zero overage rate excludes those charges. Include other metered traffic, such as cross-region replication or off-site backups, in `extraTransit`.
 

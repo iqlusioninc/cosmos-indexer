@@ -191,3 +191,89 @@ test("Noble pause and manual redemption have separate calendar boundaries",()=>{
     assert.equal(lifecycle(d,Date.parse("2027-01-13T00:00:00Z")),"PAUSED_MANUAL_REDEEM");
   }
 });
+const spare={...conf,backup:"https://backup.example"};
+
+test("read retries once at the alternate region and never repeats a broadcast",async()=>{
+  const cache=memory(),calls=[],signal=new AbortController().signal;
+  const client=new Client(spare,cache,async scope=>({Authorization:"Bearer "+scope}),async (url,opts)=>{
+    calls.push(url);
+    if(url.endsWith("broadcast")){
+      assert.equal(opts.headers.Authorization,"Bearer relay");
+      return new Response("",{status:503});
+    }
+    assert.equal(opts.headers.Authorization,"Bearer read");
+    assert.equal(opts.redirect,"error");
+    if(calls.length===1)return new Response("",{status:503});
+    const query=decode("SyncRequest",opts.body);
+    assert.equal(query.known_global_seq,calls.length===2?0n:11n);
+    return new Response(encode("SyncResponse",response(calls.length+9,21)));
+  });
+  const saved=await client.sync(await cache.load(),signal);
+  assert.equal(saved.seq,11n);
+  assert.equal((await client.sync(saved,signal)).seq,12n);
+  await assert.rejects(client.submit(1,new Uint8Array([1]),false,signal),/HTTP 503/);
+  assert.deepEqual(calls,[spare.api+"/v1/sync",spare.backup+"/v1/sync",spare.backup+"/v1/sync",
+    spare.api+"/v1/broadcast"]);
+});
+
+test("a stream hint ahead of either replica cannot be lost on failover",async()=>{
+  const cache=memory(),calls=[],signal=new AbortController().signal;
+  const client=new Client(spare,cache,undefined,async url=>{
+    calls.push(url);
+    return new Response(encode("SyncResponse",response(20+calls.length,21)));
+  });
+  await assert.rejects(client.sync(await cache.load(),signal,23n),/behind/);
+  assert.equal((await cache.load()).seq,0n);
+  assert.equal(calls.length,2);
+  assert.equal((await client.sync(await cache.load(),signal,23n)).seq,23n);
+});
+
+test("prefix mode retries only its prefix and keeps exact wallet keys local",async()=>{
+  const p=empty({...profile,privateMode:true}),calls=[];
+  const client=new Client(spare,memory(p),undefined,async (url,options)=>{
+    calls.push(url);
+    assert.equal(options.method,"GET");
+    assert.equal(options.body,undefined);
+    if(calls.length===1)throw new TypeError("connection failed");
+    return new Response("",{status:404});
+  });
+  await assert.rejects(client.sync(p,new AbortController().signal),/Exact keys/);
+  assert.deepEqual(calls,[spare.api+"/v1/bucket/4d7ad",spare.backup+"/v1/bucket/4d7ad"]);
+});
+
+test("retry policy respects server denials, aborts and configured origins",async()=>{
+  for(const backup of [conf.api,spare.backup+"/x","https://backup.other","http://backup.example",
+    "https://backup.example@other","https://backup.example:444"]){
+    assert.throws(()=>new Client({...conf,backup},memory()),/same zone/);
+  }
+  for(const status of [400,401,403,404,429,500,0]){
+    const controller=new AbortController(),calls=[];
+    const client=new Client(spare,memory(),undefined,async url=>{
+      calls.push(url);
+      if(status)return new Response("",{status});
+      controller.abort();
+      throw new TypeError("connection closed");
+    });
+    await assert.rejects(client.sync(empty(profile),controller.signal));
+    assert.deepEqual(calls,[conf.api+"/v1/sync"]);
+  }
+});
+
+test("an unavailable stream handshakes in the second region and refreshes there",async()=>{
+  const cache=memory(),controller=new AbortController(),calls=[],paints=[];
+  const client=new Client(spare,cache,undefined,async (url,options)=>{
+    calls.push(url);
+    if(url===conf.api+"/v1/stream")return new Response("",{status:522});
+    if(url===spare.backup+"/v1/stream"){
+      assert.equal(decode("SyncRequest",options.body).known_global_seq,40n);
+      return new Response("event: sync\ndata: 41\n\n",{headers:{"content-type":"text/event-stream"}});
+    }
+    return new Response(encode("SyncResponse",response(calls.length===1?40:41,8)));
+  });
+  await client.watch(await cache.load(),controller.signal,p=>{
+    paints.push(p.seq);
+    if(p.seq===41n)controller.abort();
+  },message=>assert.fail(message));
+  assert.deepEqual(paints,[40n,41n]);
+  assert.deepEqual(calls,[conf.api+"/v1/sync",conf.api+"/v1/stream",spare.backup+"/v1/stream",spare.backup+"/v1/sync"]);
+});

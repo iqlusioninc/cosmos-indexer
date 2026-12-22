@@ -56,6 +56,9 @@ jobs:
       - run: bash tools/check.sh
       - run: python3 tools/smoke.py
         id: smoke
+      - name: Stop a reader feed and time SDK failover between two local regions
+        run: node extension/tests/regions.mjs
+        timeout-minutes: 1
       - name: Hold 50,000 loopback TCP streams
         timeout-minutes: 4
         run: |

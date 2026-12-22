@@ -31,6 +31,23 @@ STREAMS=50000 taskset -c 0-3 cargo test --locked --release \
 
 Choose CPUs in your allowed set. Reserve at least 40 GiB of temporary storage. For a smoke run use `ACCOUNTS=10000` and omit `BENCH_CHECKPOINT`. Measure a real checkpoint from request start until `/healthz` becomes ready. Retain download, verification, decompression, tail size, replay time and total wall time separately.
 
+## Effect of recent history
+
+On the same host and CPU affinity, `BENCH_PROFILE=wallet` at 5 million accounts generated 125 million varying balances, sorted hashed address keys and 0–49 unsealed transaction summaries per wallet. The 122,499,136 summaries have pseudorandom 32-byte transaction hashes. This is a synthetic high-occupancy workload. It does not estimate how many actual users transact on every chain.
+
+| Metric | Balances with recent history |
+| --- | ---: |
+| Build time | 373.10 s |
+| LMDB file | 22,672,433,152 B |
+| Full read p50 / p99 | 17.888 / 31.378 µs |
+| Unchanged read p50 / p99 | 1.031 / 1.297 µs |
+| Full encoded response p50 / p99 | 2,652 / 4,165 B |
+| Compact and compress | 138.54 s |
+| Checkpoint size | 8,599,403,377 B |
+| Verify and restore local file | 32.34 s |
+
+Add `BENCH_PROFILE=wallet` to the command above and reserve at least 80 GiB on disk. The check starts with a replica database and omits any extra pass to redact an origin. The lookup target held on this host with warm pages. The file exceeds a 16 GiB machine's RAM. This recovery missed both the 15 s and 30 s targets even before remote transfer. See the [dense budget](costs.md#check-upload-and-recovery-capacity).
+
 ## TCP and browser measurements
 
 The [December 22 hosted core job](https://github.com/iqlusioninc/cosmos-indexer/actions/runs/51173200909/job/158048172223) ran the debug demo on a four-CPU Linux runner with 16,367,488 KiB of memory. It admitted 50,000 separate loopback TCP streams in 40.03 seconds. All stayed open through a further 30 seconds, with zero unexpected closes and a server peak RSS of 1,092,304 KiB. Each stream used a random synthetic key. This tests mostly idle connections. The five-million-account test ran separately.
@@ -60,6 +77,7 @@ Runs alternate browser order and include a newly started browser with a persiste
 
 ## Network probes and fault injection
 
+* With the debug binaries and extension built, run `node extension/tests/regions.mjs` from the repository root. It removes a reader's private heartbeats while keeping its HTTP socket up. It checks refusal of stale reads, measures when the SDK displays a newer backup balance and requires a further update through the backup SSE stream. This is a local client test. Repeat it with real geographic routing, TLS, a stalled connection and an ingress outage.
 * Use a curl build with HTTP/3 and Zstandard support. Run `PROBE_REGION=fra PROBE_ORIGIN=https://edge.example.org PROBE_TOKEN_FILE=/run/secrets/probe node tools/probe.mjs` from each controlled probe location. Provide a **synthetic** `PROBE_KEY` and set `PROBE_SEQ` and `PROBE_DICT` for a warm-cursor trial. Omit the bearer and use `PROBE_ORIGIN=https://assets.example.org PROBE_HISTORY=$DIGEST` for a sealed page. The probe requires genuine HTTP/3, verifies responses and separates the first request.
 * Run `python3 tools/broker_smoke.py` with the two debug builds, Jinja2, OpenSSL and `nats-server` on PATH. This uses a disposable three-member TLS cluster, simulates a stalled feed, stops the writer and the frame stream leader, then recovers a replica from an earlier signed checkpoint. [One hosted run](https://github.com/iqlusioninc/cosmos-indexer/actions/runs/51174762702/job/158053576909) returned to readiness at the next sequence in 115 ms after leader removal. This measures a local election. A public load balancer has separate detection and drain delays.
 * Run `python3 tools/soak.py --chains 1,2,3` on a replica under controlled synthetic load. Specify **every** enabled chain for launch. The default duration is seven days. It checks availability, height progression, lag, heartbeat and agreement between counter deltas and sequence changes. Retain the daily audit results too. An interrupted or stale sample fails the run.
@@ -67,6 +85,8 @@ Runs alternate browser order and include a newly started browser with a persiste
 ## Cosmos SDK and IBC integration
 
 The [December 22 SimApp run](https://github.com/iqlusioninc/cosmos-indexer/actions/runs/51181506256/job/158076932595) used ibc-go v8.8.0 with two local SDK apps. The self-relay planner recovered packet data from a send event, verified IAVL and multistore proofs and produced messages accepted by the SDK decoder. The apps committed a receive and acknowledgement for sequence 1, and a timeout for sequence 2. The test checked voucher credit, commitment removal and the sender's refund. Two ADR-038 plugins delivered 11 committed blocks. A separate LMDB reader matched both balances and packet outcomes.
+
+A [follow-up test](https://github.com/iqlusioninc/cosmos-indexer/actions/runs/51183443017/job/158083614791) signed the three transactions using the SimApp accounts. The TypeScript SDK reviewed each signed body and fee, masked the signature during simulation and submitted through a loopback Rust edge. The local sentry required an exact match to the signed transaction and called the SDK's `CheckTx`. Every check passed. The ibc-go harness then committed each message using its own transaction builder. This separates admission from inclusion.
 
 In the same job, 110 SDK bank multisends created 11,000 recipients. The auditor compared 10,000 distinct active addresses against the SDK's own gRPC bank service at height 111. All matched. A second replica with one deliberately modified amount reported 9,999 matches and one difference. Neither pass reported query errors. The two passes plus local setup took 8.23 seconds. The sample is synthetic, and the bank run covers a single SDK version. Reproduce both checks with [the simulation instructions](relay.md#test-against-two-local-chains).
 

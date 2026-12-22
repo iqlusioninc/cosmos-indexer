@@ -98,6 +98,9 @@ try{
   assert.equal(await page.locator("#cost").innerText(),"$3,322.03");
   await page.check("#reuseNodes");
   assert.equal(await page.locator("#cost").innerText(),"$762.03");
+  await page.selectOption("#scenario","dense");
+  assert.equal(await page.locator("#cost").innerText(),"$3,651.74");
+  assert.match(await page.locator("#warning").innerText(),/4\.78 TB/);
   await page.selectOption("#scenario","redundant");
   assert.equal(await page.locator("#cost").innerText(),"$5,753.03");
   await page.locator("summary").first().click();

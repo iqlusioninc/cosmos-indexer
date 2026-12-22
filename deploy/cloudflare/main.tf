@@ -48,8 +48,10 @@ variable "priorities" {
   description = "Cloudflare region codes to ordered metro lists. Include a default list."
   type        = map(list(string))
   validation {
-    condition     = contains(keys(var.priorities), "default") && alltrue([for p in values(var.priorities) : length(p) > 1])
-    error_message = "Every route needs a primary and a backup."
+    condition = contains(keys(var.priorities), "default") && alltrue([
+      for p in values(var.priorities) : length(p) > 1 && length(distinct(p)) == length(p)
+    ])
+    error_message = "Every route needs a primary and at least one distinct backup."
   }
 }
 variable "manage_zone_policy" {

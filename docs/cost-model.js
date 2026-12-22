@@ -25,6 +25,7 @@ const CosmosCosts = (() => {
   const scenarios = {
     pilot: {chains:4},
     launch: {chains:25},
+    dense: {chains:25,checkpointGB:8.6},
     existing: {chains:25, reuseNodes:true},
     redundant: {chains:25, perRegion:2, copies:2, writers:2},
     all: {chains:30},
@@ -35,7 +36,11 @@ const CosmosCosts = (() => {
   function inputs(scenario="launch", profile="base", overrides={}) {
     if(!Object.hasOwn(cases,profile) || !Object.hasOwn(scenarios,scenario))
       throw new Error("Unknown scenario or profile");
-    const options={...base,...cases[profile],...scenarios[scenario],...overrides};
+    // More memory per reader and at the writer for the measured workload
+    // with 5M active wallets and 122M unsealed transaction summaries.
+    const dense={lean:{edge:70,writer:147},base:{edge:85,writer:198},high:{edge:147,writer:300}};
+    const options={...base,...cases[profile],...scenarios[scenario],
+      ...(scenario==="dense"?dense[profile]:{}),...overrides};
     for(const [key,value] of Object.entries(options)){
       if(!Object.hasOwn(base,key) ||
         (key==="reuseNodes"? typeof value!=="boolean" : !Number.isFinite(value) || value<0))

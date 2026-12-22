@@ -1,11 +1,13 @@
 import { check,decode,encode,hex } from "./wire.ts";
 import { patch,type Portfolio } from "./portfolio.ts";
 import { forSimulation } from "./relay.ts";
+import { Readers, StaleRead } from "./readers.ts";
 import type { Cache } from "./cache.ts";
 import type { DenomMeta,SyncRequest,SyncResponse } from "./schema.ts";
 
 export interface Config {
   api:string;
+  backup?:string;
   cdn:string;
   auth:string;
   proofs:boolean;
@@ -34,7 +36,7 @@ async function bytes(response:Response,limit=8*1024*1024):Promise<Uint8Array>{
   return output;
 }
 
-export async function* invalidations(response:Response,idleMs=35000):AsyncGenerator<bigint>{
+export async function* invalidations(response:Response,idleMs=6000):AsyncGenerator<bigint>{
   check(response.ok && response.body && response.headers.get("content-type")?.startsWith("text/event-stream"),
     "Live updates unavailable");
   const reader=response.body.pipeThrough(new TextDecoderStream()).getReader();
@@ -94,26 +96,16 @@ export class Client {
   cache:Cache;
   auth:Authorize;
   request:typeof fetch;
+  private readers:Readers;
   constructor(config:Config,cache:Cache,auth:Authorize=async()=>({}),request:typeof fetch=fetch){
     this.config=config;
     this.cache=cache;
     this.auth=auth;
     // Window.fetch rejects calls with a Client instance as the receiver.
     this.request=request.bind(globalThis);
+    this.readers=new Readers(config.api,config.backup,this.request);
   }
 
-  async post(path:string,body:Uint8Array,signal:AbortSignal,scope:"read"|"relay"="read"){
-    const headers=await this.auth(scope);
-    const timeout=scope==="relay"?15000:8000;
-    const controller=new AbortController();
-    const stream=path==="/v1/stream";
-    const timer=stream?setTimeout(()=>controller.abort(new Error("Stream handshake timed out")),timeout):undefined;
-    try{return await this.request(this.config.api+path,{
-      method:"POST",body:Uint8Array.from(body),signal:AbortSignal.any([signal,stream?controller.signal:AbortSignal.timeout(timeout)]),
-      cache:"no-store",credentials:"omit",redirect:"error",referrerPolicy:"no-referrer",
-      headers:{"Content-Type":"application/x-protobuf",...headers}
-    });}finally{clearTimeout(timer);}
-  }
   private payload(p:Portfolio){
     const request:SyncRequest={addr_keys:p.profile.keys,known_global_seq:p.seq,known_denom_dict_ver:p.dictionary,
       include_history:true,include_journeys:true,include_tips:false};
@@ -124,10 +116,12 @@ export class Client {
     const headers=await this.auth("read");
     const reads=await Promise.all(p.profile.keys.map(async key=>{
       const prefix=hex(key).slice(0,5);
-      const result=await this.request(this.config.api+"/v1/bucket/"+prefix,
-        {signal:AbortSignal.any([signal,AbortSignal.timeout(8000)]),headers,credentials:"omit",redirect:"error"});
-      check(result.status!==404,"Prefix group unavailable. Exact keys were not sent.");
-      const bucket=decode("BucketResponse",await bytes(result));
+      const bucket=await this.readers.read("/v1/bucket/"+prefix,undefined,headers,signal,async response=>{
+        const result=decode("BucketResponse",await bytes(response));
+        if(result.global_seq<(p.prefixSeq?.get(hex(key))??p.seq))
+          throw new StaleRead("Prefix group behind local cache");
+        return result;
+      });
       check(bucket.addr_keys.length>=5 && bucket.addr_keys.length<=64 &&
         bucket.addr_keys.length===bucket.accounts.length &&
         new Set(bucket.addr_keys.map(hex)).size===bucket.addr_keys.length &&
@@ -137,7 +131,6 @@ export class Client {
       const r=bucket.accounts[i];
       check(r.status===2 && r.global_seq===bucket.global_seq && r.chains.every(c=>hex(c.addr_key)===hex(key)),
         "Incorrect bucket owner");
-      check(r.global_seq >= (p.prefixSeq?.get(hex(key))??p.seq),"Prefix group behind local cache");
       check(!r.history.length && !r.active_journeys.length && !r.recent_journeys.length && !r.val_rates.length &&
         r.chains.every(c=>!c.staking.length && !c.subaccounts.length),"Unexpected private response");
       return r;
@@ -165,10 +158,14 @@ export class Client {
     return new Map(dict.entries.map(e=>[e.denom_id,e]));
   }
 
-  async sync(p:Portfolio,signal:AbortSignal):Promise<Portfolio>{
+  async sync(p:Portfolio,signal:AbortSignal,minimum=p.seq):Promise<Portfolio>{
     check(p.profile.network===this.config.api,"Wrong deployment");
     const result:SyncResponse & {prefixSeq?:Map<string,bigint>}=p.profile.privateMode?await this.privateRead(p,signal):
-      decode("SyncResponse",await bytes(await this.post("/v1/sync",this.payload(p),signal)));
+      await this.readers.read("/v1/sync",this.payload(p),await this.auth("read"),signal,async response=>{
+        const r=decode("SyncResponse",await bytes(response));
+        if(r.global_seq<p.seq || r.global_seq<minimum)throw new StaleRead("Replica behind wallet cursor");
+        return r;
+      });
     const dictionary=await this.metadata(p,result,signal);
     const next=trimmed(patch(p,result,dictionary));
     if(result.prefixSeq)next.prefixSeq=result.prefixSeq;
@@ -184,18 +181,19 @@ export class Client {
   // One live request per visible popup. Each notification is a hint, never a
   // replacement for the watermark saved atomically with its balances.
   async watch(start:Portfolio,signal:AbortSignal,paint:(p:Portfolio)=>void,offline:(reason:string)=>void){
-    let p=start,backoff=500;
+    let p=start,backoff=500,minimum=p.seq;
     while(!signal.aborted){
       try{
-        p=await this.sync(p,signal);
+        p=await this.sync(p,signal,minimum);
         if(signal.aborted)return;
         paint(p);
         if(p.profile.privateMode){await pause(10000,signal);continue;}
-        const response=await this.post("/v1/stream",this.payload(p),signal);
+        const response=await this.readers.read("/v1/stream",this.payload(p),await this.auth("read"),signal,async r=>r);
         for await(const seq of invalidations(response)){
           if(signal.aborted)return;
           if(seq<=p.seq)continue;
-          p=await this.sync(p,signal);
+          minimum=seq;
+          p=await this.sync(p,signal,minimum);
           if(signal.aborted)return;
           paint(p);
           backoff=500;
@@ -229,7 +227,13 @@ export class Client {
   async submit(chain:number,tx:Uint8Array,simulate:boolean,signal:AbortSignal){
     check(tx.length>0 && tx.length<=250000,"Invalid transaction size");
     const request=encode("TxRequest",{chain_id:chain,tx_bytes:simulate?forSimulation(tx):tx});
-    const response=await this.post(simulate?"/v1/simulate":"/v1/broadcast",request,signal,"relay");
+    const headers=await this.auth("relay");
+    signal.throwIfAborted();
+    const response=await this.request(this.config.api+(simulate?"/v1/simulate":"/v1/broadcast"),{
+      method:"POST",body:Uint8Array.from(request),signal:AbortSignal.any([signal,AbortSignal.timeout(15000)]),
+      cache:"no-store",credentials:"omit",redirect:"error",referrerPolicy:"no-referrer",
+      headers:{"Content-Type":"application/x-protobuf",...headers}
+    });
     const result=decode("TxResult",await bytes(response,4096));
     if(!simulate){
       const digest=new Uint8Array(await crypto.subtle.digest("SHA-256",Uint8Array.from(tx)));

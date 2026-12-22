@@ -36,6 +36,17 @@ test("writer transfer allowance, download floor and checkpoint cadence",()=>{
   for(const p of [{linkGbps:0},{checkpointMinutes:17},{overagePerTB:-1}])assert.throws(()=>quote(p));
 });
 
+test("measured high-occupancy checkpoint and larger readers",()=>{
+  const dense=model.estimate("dense","base");
+  assert.equal(dense.total.toFixed(2),"3651.74");
+  assert.equal(dense.costs["Regional readers"],340);
+  assert.equal(dense.opsA,8150520);
+  assert.equal(dense.checkpointTB,24.768);
+  assert.equal(dense.downloadSeconds,68.8);
+  assert.equal(model.estimate("dense","base",{checkpointMinutes:30}).total.toFixed(2),"3627.48");
+  assert.equal(model.estimate("dense","base",{reuseNodes:true}).total.toFixed(2),"1091.74");
+});
+
 test("relay fees, archive retention, ingress, and plan changes",()=>{
   const estimate=inputs=>model.estimate("launch","base",inputs);
   assert.equal(estimate({sponsorships:20000,gasUSD:.05}).costs["Sponsored gas"],1000);

@@ -6,7 +6,7 @@ use axum::{
     http::{StatusCode as Code, header},
     response::{
         IntoResponse,
-        sse::{Event, KeepAlive, Sse},
+        sse::{Event, Sse},
     },
     routing::{get, post},
 };
@@ -302,6 +302,9 @@ async fn bucket(
         .map_err(|_| Code::INTERNAL_SERVER_ERROR)?
         .map_err(|_| Code::SERVICE_UNAVAILABLE)?
         .ok_or(Code::NOT_FOUND)?;
+    if !a.feed.lock().unwrap().ready() {
+        return Err(Code::SERVICE_UNAVAILABLE);
+    }
     Ok((
         [
             (header::CONTENT_TYPE, "application/x-protobuf"),

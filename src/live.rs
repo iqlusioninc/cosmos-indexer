@@ -161,7 +161,11 @@ pub async fn stream(
                     let Ok(next)=sub.refresh().await else {break};
                     current=next;
                 }
-                Err(_) if sub.app.feed.lock().unwrap().ready()=>continue,
+                // Send a heartbeat only after a fresh feed check. A half-open
+                // connection must become visible to clients before LB drain.
+                Err(_) if sub.app.feed.lock().unwrap().ready() && chrono::Utc::now().timestamp()<expiry.0=>{
+                    yield Ok(Event::default().comment("ok"));
+                }
                 _=>break,
             }
         }
@@ -171,6 +175,6 @@ pub async fn stream(
             (header::CACHE_CONTROL, "private, no-store"),
             (header::HeaderName::from_static("x-accel-buffering"), "no"),
         ],
-        Sse::new(events).keep_alive(KeepAlive::default()),
+        Sse::new(events),
     ))
 }
