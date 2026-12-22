@@ -214,6 +214,41 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  daemons:
+    if: github.event_name == 'pull_request' || contains(github.event.head_commit.message, '[chains]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - profile: osmosis
+            repository: osmosis-labs/osmosis
+            revision: da679e44f2442a5e34a07687f96c4e3369fb2347
+          - profile: dydx
+            repository: dydxprotocol/v4-chain
+            revision: 7497f56326d809d89e03de3489859dd6e74bfc23
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: ${{ matrix.repository }}
+          ref: ${{ matrix.revision }}
+          persist-credentials: false
+          path: target/upstream
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: stable
+          cache: false
+      - name: Build the pinned indexer node without changing upstream files
+        env:
+          CHAIN: ${{ matrix.profile }}
+        run: |
+          python3 tools/build_daemon.py "$CHAIN" target/upstream target/node
+          target/node version
+
   infrastructure:
     runs-on: ubuntu-24.04
     timeout-minutes: 12

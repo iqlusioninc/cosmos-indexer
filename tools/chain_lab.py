@@ -121,7 +121,7 @@ class Gaia:
     def submit(self, signer, *args):
         info = json.loads(self.cli("tx", *args, "--chain-id", NETWORK, "--node", RPC,
                                    "--from", signer, "--keyring-backend", "test", "--gas", "500000",
-                                   "--fees", "50000stake", "--broadcast-mode", "sync", "-o", "json", "-y"))
+                                   "--fees", "500000stake", "--broadcast-mode", "sync", "-o", "json", "-y"))
         require(int(info["code"]) == 0, "transaction rejected by local node " + str(info.get("raw_log")))
         return info["txhash"].lower()
 
