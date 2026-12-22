@@ -93,6 +93,39 @@ fn enqueue(spool: &Spool, number: u64, burns: Vec<Burn>) -> Result<()> {
     spool.persist(number, &inputs)
 }
 
+fn finalized_burns(
+    domain: u32,
+    token: &str,
+    from: u64,
+    to: u64,
+    result: Value,
+) -> Result<Vec<Burn>> {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Finalized {
+        block_number: Value,
+        #[serde(flatten)]
+        log: Log,
+    }
+    let mut positions = std::collections::BTreeSet::new();
+    let mut burns = Vec::new();
+    for event in serde_json::from_value::<Vec<Finalized>>(result)? {
+        let block = hex_u64(&event.block_number)?;
+        ensure!(
+            (from..=to).contains(&block) && !event.log.removed,
+            "inconsistent finalized log range"
+        );
+        if let Some(b) = cctp::burn(domain, &event.log, token)? {
+            ensure!(
+                positions.insert((block, b.id.index)),
+                "duplicate finalized log position"
+            );
+            burns.push(b);
+        }
+    }
+    Ok(burns)
+}
+
 pub async fn evm(domain: u32, spool: &Spool, start: u64, url: &str, ws: &str) -> Result<()> {
     let (network, token) = match domain {
         0 => (1, "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48"),
@@ -132,12 +165,7 @@ pub async fn evm(domain: u32, spool: &Spool, start: u64, url: &str, ws: &str) ->
                 "fromBlock":format!("0x{from:x}"),"toBlock":format!("0x{to:x}")}]),
             )
             .await?;
-            let mut burns = vec![];
-            for log in serde_json::from_value::<Vec<Log>>(result)? {
-                if let Some(b) = cctp::burn(domain, &log, token)? {
-                    burns.push(b);
-                }
-            }
+            let burns = finalized_burns(domain, token, from, to, result)?;
             enqueue(spool, to, burns)?;
             from = to + 1;
         }
@@ -328,6 +356,14 @@ pub fn match_iris(burns: &[Burn], data: &Value) -> Result<Option<Vec<Signal>>> {
 }
 
 pub async fn iris(spool: &Spool) -> Result<()> {
+    iris_at(spool, IRIS).await
+}
+
+/// Poll a trusted Iris v2 messages endpoint. The CLI uses Circle's endpoint.
+pub async fn iris_at(spool: &Spool, endpoint: &str) -> Result<()> {
+    let url = rpc::checked_url(endpoint)?;
+    ensure!(matches!(url.scheme(), "http" | "https") && url.query().is_none());
+    let base = endpoint.trim_end_matches('/');
     let http = rpc::http()?;
     let dir = spool.root.join("pending");
     std::fs::create_dir_all(&dir)?;
@@ -342,7 +378,7 @@ pub async fn iris(spool: &Spool) -> Result<()> {
             burn.id.id()?;
             tokio::time::sleep(Duration::from_millis(100)).await;
             let result = http
-                .get(format!("{IRIS}/{}", burn.id.domain))
+                .get(format!("{base}/{}", burn.id.domain))
                 .query(&[("transactionHash", &burn.id.tx)])
                 .send()
                 .await
@@ -417,6 +453,16 @@ mod tests {
         };
         assert!(cctp::burn(6, &log, &hex0(&[4; 20]))?.is_none());
         let burn = cctp::burn(6, &log, &hex0(&[3; 20]))?.unwrap();
+        let mut record = serde_json::to_value(&log)?;
+        record["blockNumber"] = json!("0x64");
+        let finalized = |logs| finalized_burns(6, &hex0(&[3; 20]), 100, 101, logs);
+        assert_eq!(finalized(json!([record]))?, vec![burn.clone()]);
+        assert!(finalized(json!([record, record])).is_err());
+        record["removed"] = json!(true);
+        assert!(finalized(json!([record])).is_err());
+        record["removed"] = json!(false);
+        record["blockNumber"] = json!("0x66");
+        assert!(finalized(json!([record])).is_err());
         let mut unusual = data;
         unusual[32] = 1;
         let full = cctp::burn(

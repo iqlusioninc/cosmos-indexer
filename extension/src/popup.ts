@@ -92,7 +92,12 @@ function assets(p:Portfolio){
   if(!list.childElementCount)list.append(line("p",p.seq?"No indexed holdings for these accounts.":"Waiting for the first sync."));
 }
 function transfers(p:Portfolio){
-  for(const [title,journeys] of [["In progress",p.active],["Recent",p.recent]] as const){
+  const pendingAck=new Set([...p.active,...p.recent].filter(j=>packetReference(j)?.ack));
+  for(const [title,journeys] of [
+      ["Acknowledgement pending",[...pendingAck]],
+      ["In progress",p.active.filter(j=>!pendingAck.has(j))],
+      ["Recent",p.recent.filter(j=>!pendingAck.has(j))],
+    ] as const){
     if(journeys.length)list.append(line("h3",title));
     for(const j of journeys){
       const id=new TextDecoder().decode(j.ibc_id);

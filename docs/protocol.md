@@ -19,7 +19,7 @@ Send `application/x-protobuf`. Sync and stream bodies have a 1 KiB limit and req
 
 1. Start with a zero cursor for a new profile, network epoch or change in keys or inclusion flags. Save the entire portfolio, dictionary version and cursor atomically. Parse uint64 as integers, including on the web.
 2. `FULL_SNAPSHOT` replaces local state for all requested keys. `DELTA` upserts absolute values. A zero balance or margin total, empty stake shares or removed rate deletes the corresponding record. Bank and collateral coefficients use 16 big-endian bytes up to 2^128−1 and 32 bytes above that, up to 2^256−1. Apply collateral sign and scale separately. Never add margin to spendable balance.
-3. On either populated status replace requested history heads, active journeys and recent journeys as complete lists. Up to eight terminal journeys are kept per key. A participant list in a response only exposes requested keys. Replace degraded chains on every response. A changed validator rate can produce a delta on its own.
+3. On either populated status replace requested history heads, active journeys and recent journeys as complete lists. Each key retains up to eight settled journeys. A successful destination credit awaiting its source acknowledgement stays available in `recent_journeys` in addition to those eight. A participant list in a response only exposes requested keys. Replace degraded chains on every response. A changed validator rate can produce a delta on its own.
 4. `UNCHANGED` preserves holdings. Advance the persisted cursor even when other accounts generated those frames. A client ahead of the replica receives an error and keeps its state. Never silently rewind a wallet to make a retry succeed.
 5. Subscribe with the last committed request. The edge registers interests in accounts and their validators, checking the watermark across registration. A notification means that a sync may be necessary. Use the persisted cursor, never the event sequence, for the next POST. Intermediate notifications may coalesce. Cancel on hide, retry after expiry or disconnect, and show the cached timestamp until revalidated.
 
@@ -46,7 +46,7 @@ A single writer commits one frame and its sequence atomically before waking subs
 | `addr_meta`, `balances` | Last account sequence, then address + u16 chain + u32 denom → absolute amount and u64 update sequence |
 | `subaccounts`, `staking` | Nonce distinguishes margin accounts. Stake kind, validator and position ID distinguish concurrent entries. |
 | `val_rates` | Chain, validator and reward denom. Validator updates invalidate subscribers without rewriting delegators. |
-| `journeys`, `recent` | Active records by key and journey ID, bounded recent completions |
+| `journeys`, `recent` | Active records and pending acknowledgements by key and journey ID, bounded recent completions |
 | `tx_head` | Append in frame order then transaction index. Keep 0–49 entries, count of sealed pages and latest page digest. |
 | `sys_meta`, `tips`, `degraded` | Schema 2, sequence, dictionary and rate watermarks, per-chain heights, hashes and timestamps |
 | `origin` | Private state including outbox, raw module inputs, aliases and replay history. Excluded from edge checkpoints. |
@@ -64,6 +64,12 @@ A dictionary version at `denoms/vN.pb` is immutable. Integer IDs start at one an
 * Validator rates and starting stake implement a local bond-denom reward estimate, with historical ratios, slash periods and integer truncation. Consult the chain for withdrawable amounts and other reward denominations. See the [SDK calculation](https://github.com/cosmos/cosmos-sdk/blob/v0.50.13/x/distribution/keeper/delegation.go).
 * IBC aliases use source chain, source port, source channel and sequence. A receive, acknowledgement or timeout may arrive before its send. An application error acknowledgement and the later source refund are distinct. Transferred amounts never produce synthetic credits.
 * CCTP v2 burns into Injective use source domain, transaction ID and event index. The [v2 message layout](https://developers.circle.com/cctp/references/technical-guide) assigns a nonce off-chain. The Iris listener matches immutable message fields and leaves ambiguous burns pending. It records attestation availability only. A finalized MessageReceived log supplies mint evidence. One unambiguous same-transaction IBC send by the recipient for the exact net amount can continue the journey. Other sends stay separate. The correlator cannot infer arbitrary later forwarding or the intent of a hook. Check [contract deployments](https://developers.circle.com/cctp/references/contract-addresses) before enabling a source.
+
+### Correlation retention
+
+Finalized blocks drain at most 128 eligible records per block, using block time and a 24-hour grace period. The private writer schedules an IBC path after observing its send and either a timeout or both sides of the acknowledgement. Pending receipts and unconfirmed refunds remain available. On a CCTP path all of the burn, attestation and mint must be linked as well. The writer stores compact burn and nonce receipts so a repeated external log cannot create a second journey. Changed identifiers or participants are rejected. A later join reschedules cleanup in the same LMDB transaction.
+
+Cleanup applies to newly settled or updated records. A writer upgraded with older, untouched records keeps those records. Permanent CCTP receipts, unresolved transfers and private module state still need capacity monitoring. Replica history and wallet relay references are independent of writer cleanup.
 
 ## Privacy
 

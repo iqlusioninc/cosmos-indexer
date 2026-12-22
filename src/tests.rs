@@ -77,6 +77,61 @@ fn journeys_and_deletions() -> Result<()> {
     Ok(())
 }
 #[test]
+fn unrelayed_ack_survives_the_recent_window_and_restarts() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = Db::open(dir.path())?;
+    let mut q = request();
+    let mut pending = CrossChainJourney {
+        uid: vec![99; 16],
+        addr_keys: q.addr_keys.clone(),
+        stage: "COMPLETED".into(),
+        ibc_id: b"ibc/1/transfer/channel-12/47".to_vec(),
+        ibc_ack_tx: "01".repeat(32),
+        ibc_ack_height: 41,
+        ibc_send_height: 30,
+        ibc_send_tx: "02".repeat(32),
+        terminal: true,
+        ..Default::default()
+    };
+    let mut f = frame(1);
+    f.journeys.push(pending.clone());
+    state::apply(&db, f)?;
+    for n in 2..=14 {
+        let mut f = frame(n);
+        f.journeys.push(CrossChainJourney {
+            uid: vec![n as u8; 16],
+            ibc_acknowledged: true,
+            ibc_id: format!("ibc/1/transfer/channel-12/{}", 47 + n).into_bytes(),
+            ..pending.clone()
+        });
+        state::apply(&db, f)?;
+    }
+    drop(db);
+    let db = Db::open(dir.path())?;
+    q.addr_keys.truncate(1);
+    let r = state::sync(&db, &q)?;
+    assert!(r.active_journeys.is_empty());
+    assert_eq!(r.recent_journeys.len(), 9);
+    let ack = r
+        .recent_journeys
+        .iter()
+        .find(|j| !j.ibc_acknowledged)
+        .unwrap();
+    assert_eq!(ack.uid, pending.uid);
+    assert_eq!(ack.addr_keys, q.addr_keys);
+    assert_eq!(ack.ibc_ack_tx, "01".repeat(32));
+    q.known_global_seq = r.global_seq;
+    pending.ibc_acknowledged = true;
+    let mut f = frame(15);
+    f.journeys.push(pending.clone());
+    state::apply(&db, f)?;
+    let r = state::sync(&db, &q)?;
+    assert_eq!(r.recent_journeys.len(), 8);
+    assert!(r.recent_journeys.iter().all(|j| j.ibc_acknowledged));
+    assert_eq!(r.recent_journeys[0].uid, pending.uid);
+    Ok(())
+}
+#[test]
 fn readiness() {
     let mut f = Feed::default();
     assert!(!f.ready());

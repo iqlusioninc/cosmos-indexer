@@ -235,14 +235,22 @@ fn write(
         for k in &j.addr_keys {
             let key = [k.as_slice(), &j.uid].concat();
             if j.terminal {
-                tx.delete(Table::Journey, &key)?;
+                // A destination-side success is final for credit, but a wallet
+                // may still need to relay the acknowledgement to the source.
+                let needs_ack =
+                    j.stage == "COMPLETED" && !j.ibc_id.is_empty() && !j.ibc_acknowledged;
+                if needs_ack {
+                    tx.put(Table::Journey, &key, &bytes)?;
+                } else {
+                    tx.delete(Table::Journey, &key)?;
+                }
                 // A late attestation can join a packet that already completed.
                 // Remove retired aliases from both live and recent histories.
                 let mut closed = RecentJourneys::decode(
                     tx.get(Table::Recent, k)?.unwrap_or_default().as_slice(),
                 )?;
                 closed.entries.retain(|old| old.uid != j.uid);
-                if j.stage != "LINKED" {
+                if j.stage != "LINKED" && !needs_ack {
                     closed.entries.insert(0, j.clone());
                     closed.entries.truncate(8);
                 }
@@ -552,7 +560,11 @@ fn sync_at(tx: &Tx<'_>, q: &SyncRequest) -> Result<SyncResponse> {
                 // Do not reveal the user's other address keys to a requester.
                 j.addr_keys.retain(|k| q.addr_keys.contains(k));
                 if seen.insert(j.uid.clone()) {
-                    out.active_journeys.push(j);
+                    if j.terminal {
+                        out.recent_journeys.push(j);
+                    } else {
+                        out.active_journeys.push(j);
+                    }
                 }
                 Ok(true)
             })?;

@@ -154,22 +154,26 @@ fn mint(nonce: &str) -> Result<Event> {
     body[3] = 1;
     body[48..68].fill(7);
     body[99] = 100;
+    received_log(nonce, body)
+}
+fn received_log(nonce: &str, body: Vec<u8>) -> Result<Event> {
+    let length = body.len();
     let mut data = [
         padded(&[6]),
         padded(&cctp::unhex(cctp::MESSENGER)?),
         padded(&[96]),
-        padded(&[228]),
+        padded(&(length as u32).to_be_bytes()),
         body,
     ]
     .concat();
-    data.resize(384, 0);
+    data.resize(128 + length.next_multiple_of(32), 0);
     Ok(log_event(cctp::Log {
         address: cctp::TRANSMITTER.into(),
         topics: vec![
             cctp::topic(cctp::RECEIVE_EVENT),
             hex0(&[0; 32]),
             nonce.into(),
-            hex0(&[0; 32]),
+            hex0(&padded(&1000u32.to_be_bytes())),
         ],
         data: hex0(&data),
         ..Default::default()
@@ -205,8 +209,14 @@ fn with_events(id: u32, events: Vec<Event>) -> Block {
     b
 }
 
-#[test]
-fn base_to_injective_to_osmosis() -> Result<()> {
+#[path = "cctp/pipeline.rs"]
+mod cctp_pipeline;
+
+fn track_base_to_osmosis(
+    burn_input: Input,
+    attestation_input: Input,
+    received: Event,
+) -> Result<()> {
     let dir = tempfile::tempdir()?;
     let o = Origin::open(
         &dir.path().join("origin"),
@@ -214,12 +224,6 @@ fn base_to_injective_to_osmosis() -> Result<()> {
         dir.path().join("cdn"),
     )?;
     let edge = Db::open(&dir.path().join("replica"))?;
-    let burn = BurnId {
-        domain: 6,
-        tx: hex0(&[3; 32]),
-        index: 5,
-    };
-    let nonce = hex0(&[2; 32]);
     let source = state::address(60, &[9; 20])?;
     let recipient = state::address(118, &[8; 20])?;
     let mut q = SyncRequest {
@@ -227,32 +231,15 @@ fn base_to_injective_to_osmosis() -> Result<()> {
         include_journeys: true,
         ..Default::default()
     };
-    let first = prepare(
-        &o,
-        external(
-            10,
-            Signal::Burn {
-                burn: burn.clone(),
-                participants: q.addr_keys.clone(),
-            },
-        ),
-    )?;
+    let first = prepare(&o, burn_input)?;
+    assert_eq!(first.journeys[0].addr_keys.len(), 2);
     let uid = first.journeys[0].uid.clone();
     state::apply(&edge, first)?;
     assert_eq!(
         state::sync(&edge, &q)?.active_journeys[0].stage,
         "BURNED_ON_SOURCE"
     );
-    let ready = prepare(
-        &o,
-        external(
-            20,
-            Signal::Attestation {
-                burn,
-                nonce: nonce.clone(),
-            },
-        ),
-    )?;
+    let ready = prepare(&o, attestation_input)?;
     state::apply(&edge, ready)?;
     assert_eq!(
         state::sync(&edge, &q)?.active_journeys[0].stage,
@@ -268,10 +255,7 @@ fn base_to_injective_to_osmosis() -> Result<()> {
         data: hex0(&padded(&[100])),
         ..Default::default()
     });
-    let mut b = with_events(
-        4,
-        vec![mint(&nonce)?, packet("send_packet", "42")?, transfer],
-    );
+    let mut b = with_events(4, vec![received, packet("send_packet", "42")?, transfer]);
     b.changes.push(bank(7, "erc20:demo", "100"));
     let frame = run(&o, b)?;
     assert_eq!(frame.changes[0].balances.len(), 1);
@@ -291,6 +275,18 @@ fn base_to_injective_to_osmosis() -> Result<()> {
     assert_eq!(r.recent_journeys[0].stage, "COMPLETED");
     assert_eq!(r.recent_journeys[0].uid, uid);
     assert_eq!(r.chains[0].balances[0].amount, 100u128.to_be_bytes());
+    assert!(!r.recent_journeys[0].ibc_acknowledged);
+    let mut ack = block(4, 21);
+    ack.executions.push(Execution {
+        hash: ack.hash.clone(),
+        code: 0,
+        events: vec![packet("acknowledge_packet", "42")?],
+    });
+    state::apply(&edge, run(&o, ack)?)?;
+    let end = state::sync(&edge, &q)?;
+    assert_eq!(end.recent_journeys.len(), 1);
+    assert_eq!(end.recent_journeys[0].uid, uid);
+    assert!(end.recent_journeys[0].ibc_acknowledged);
     Ok(())
 }
 

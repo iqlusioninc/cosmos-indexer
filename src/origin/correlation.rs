@@ -9,6 +9,8 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod retention;
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(deny_unknown_fields)]
 pub struct Packet {
@@ -107,6 +109,8 @@ struct Path {
     ack_tx: String,
     acknowledged: bool,
     burn: Option<BurnId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    burn_fingerprint: Option<[u8; 32]>,
     nonce: Option<String>,
     packet: Option<String>,
     participants: BTreeSet<Vec<u8>>,
@@ -157,6 +161,7 @@ impl Path {
         merge_option!(ack_height);
         self.acknowledged |= other.acknowledged;
         merge_option!(burn);
+        merge_option!(burn_fingerprint);
         merge_option!(nonce);
         merge_option!(packet);
         for (ours, theirs) in [
@@ -260,6 +265,9 @@ pub fn correlate(
     height: u64,
 ) -> Result<Vec<CrossChainJourney>> {
     let mut changes = BTreeMap::new();
+    if height > 0 {
+        retention::sweep(tx, time)?;
+    }
     for signal in signals {
         let mut path = Path {
             time,
@@ -269,6 +277,13 @@ pub fn correlate(
             Signal::Burn { burn, participants } => {
                 path.burn = Some(burn);
                 path.participants.extend(participants);
+                ensure!(!path.participants.is_empty() && path.participants.len() <= 8);
+                let mut hasher = blake3::Hasher::new();
+                for key in &path.participants {
+                    ensure!(key.len() == 16);
+                    hasher.update(key);
+                }
+                path.burn_fingerprint = Some(*hasher.finalize().as_bytes());
             }
             Signal::Attestation { burn, nonce } => {
                 path.nonce = Some(nonce_id(burn.domain, &nonce)?);
@@ -316,6 +331,9 @@ pub fn correlate(
                 path.outcome = Some(outcome);
             }
         }
+        if retention::duplicate(tx, &path)? {
+            continue;
+        }
         let mut previous = vec![];
         for id in path.keys()? {
             if let Some(v) = tx.get(Table::Origin, id.as_bytes())? {
@@ -327,6 +345,7 @@ pub fn correlate(
         ensure!(path.participants.len() <= 8 && path.participants.iter().all(|k| k.len() == 16));
         let journey = path.journey()?;
         for other in previous {
+            other.cancel(tx)?;
             let mut alias = other.journey()?;
             if alias.uid != journey.uid && !alias.addr_keys.is_empty() {
                 alias.stage = "LINKED".into();
@@ -335,7 +354,9 @@ pub fn correlate(
             }
         }
         let data = serde_json::to_vec(&path)?;
-        for id in path.keys()? {
+        let keys = path.keys()?;
+        path.schedule(tx, &keys[0])?;
+        for id in keys {
             tx.put(Table::Origin, id.as_bytes(), &data)?;
         }
         if !journey.addr_keys.is_empty() {
@@ -344,3 +365,6 @@ pub fn correlate(
     }
     Ok(changes.into_values().collect())
 }
+
+#[cfg(test)]
+mod tests;

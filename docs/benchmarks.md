@@ -52,6 +52,8 @@ A repeat with the [seekable codec](../src/checkpoint.rs) and `EDGE_CHECKPOINT_WO
 
 I also replayed the 8,588,944,276-byte object above with a 108,057-byte authenticated frame index and four decoder workers. The release binary with a regular file redirected to stdin took 14.38 s and 15.90 s on two attempts. A separate `cat` process piping the same bytes took 19.65 s. The [supervisor's restore function](../tools/storage.py) verified an Ed25519-signed manifest, streamed the same object from the local directory store and installed the database in **15.89 s**. It read back sequence 25,000 and a 22,652,039,168-byte compact file. The compressed input may have been cached. These runs exclude R2 transport, queue replay, service startup and health probes. **The cold start SLO is unproven**.
 
+A clean five-million-wallet rebuild using the new index took 365.96 s. Full lookup p50/p99 was 13.528/22.016 µs, unchanged lookup 0.991/1.169 µs, compact checkpoint generation 52.09 s and the local streaming decode and install 14.96 s. This benchmark supplies the index digest directly and excludes the supervisor.
+
 To time the authenticated streaming decoder on files retained by the current benchmark, substitute the saved `seq`, `digest` and `file` values. Keep the generated index next to the file. This measures the decoder and installation only. Use the operator's [signed restore](operations.md#archives-and-signed-checkpoints) for an actual deployment.
 
 ```sh

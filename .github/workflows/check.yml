@@ -54,6 +54,8 @@ jobs:
       - run: npm ci --ignore-scripts --no-audit --no-fund
         working-directory: extension
       - run: bash tools/check.sh
+      - name: Track a raw finalized Base burn through Iris, Injective and Osmosis over loopback
+        run: cargo test --locked --test origin finalized_source_to_cosmos -- --ignored
       - run: python3 tools/smoke.py
         id: smoke
       - name: Stop a reader feed and time SDK failover between two local regions
