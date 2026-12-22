@@ -484,3 +484,5 @@ async fn streams_benchmark() -> Result<()> {
     assert!(app.feed.lock().unwrap().listeners.is_empty());
     Ok(())
 }
+
+mod accelerated;

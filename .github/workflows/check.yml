@@ -54,6 +54,14 @@ jobs:
       - run: npm ci --ignore-scripts --no-audit --no-fund
         working-directory: extension
       - run: bash tools/check.sh
+      - name: Replay 25 synthetic chains across two writer restarts and reader restores
+        timeout-minutes: 5
+        env:
+          SIM_ROUNDS: "2"
+          SIM_SECONDS: "180"
+          SIM_ACCOUNTS: "500"
+          EDGE_CHECKPOINT_WORKERS: "2"
+        run: cargo test --locked --bin cosmos-edge accelerated_chain_time -- --ignored --nocapture
       - name: Track a raw finalized Base burn through Iris, Injective and Osmosis over loopback
         run: cargo test --locked --test origin finalized_source_to_cosmos -- --ignored
       - run: python3 tools/smoke.py

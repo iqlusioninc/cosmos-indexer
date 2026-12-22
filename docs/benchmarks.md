@@ -100,6 +100,20 @@ Runs alternate browser order and include a newly started browser with a persiste
 
 The [loopback CCTP run](https://github.com/iqlusioninc/cosmos-indexer/actions/runs/51192039817/job/158113316301) checked the Base chain ID, decoded a finalized `DepositForBurn` log, restarted the listener and resumed from the next block. A synthetic Iris endpoint returned 404 and then a V2 message. A 101-unit burn with a one-unit fee matched a 100-unit Injective send and Osmosis credit. The reducer preserved the same journey ID through source acknowledgement. The test also exercised a MultiVM transfer log alongside a bank update. It used no funded account or real attestation. Reproduce it with `cargo test --locked --test origin finalized_source_to_cosmos -- --ignored` on a loopback-capable host.
 
+## Replay seven days of synthetic blocks
+
+[The workload](../src/tests/accelerated.rs) advances chain timestamps in 600 ms steps. One synthetic chain produces a block every step and 24 others every ten steps. Each simulated second represents 1,000 bank mutations and 100 account summaries on average. IBC success, refund and timeout rotate once a minute. Balances, unsealed history and compressed page contents are checked against independently tracked expectations.
+
+```sh
+SIM_ROUNDS=7 SIM_SECONDS=86400 SIM_ACCOUNTS=10000 EDGE_CHECKPOINT_WORKERS=2 \
+  taskset -c 0-3 cargo test --locked --release --bin cosmos-edge \
+  accelerated_chain_time -- --ignored --nocapture
+```
+
+Each round reopens the origin with an unconfirmed frame, checks replay of the durable outbox, rejects duplicate input and tests reader refusal of gaps and duplicates. A second reader restores a compact checkpoint and replays the last 15 minutes of frames, or half of the round for short runs. The test checks every generated wallet on both readers, keeps the restored reader for the next round and removes verified archive pages. The JSON output reports cumulative counts and per-round recovery time. Select a scratch filesystem with `TMPDIR`. Storage speed strongly affects the time to complete millions of commits.
+
+CI runs `SIM_ROUNDS=2 SIM_SECONDS=180 SIM_ACCOUNTS=500`. That covers 360,000 mutations, 36,000 summaries, 500 sealed pages, six IBC outcomes and two recovery cycles. The long run uses the same reducer, Protobuf encoding, LMDB transactions and checkpoint decoder. It omits consensus, sockets, JetStream and object storage. Use the separate wall-clock monitor below to measure an actual deployment.
+
 ## Network probes and fault injection
 
 The [two-reader run](https://github.com/iqlusioninc/cosmos-indexer/actions/runs/51184717335/job/158088080485) saw a newer backup balance 6,686 ms after the primary heartbeat stopped. The next update arrived via the backup stream. Separately, all 50,000 TCP streams remained connected for a 30 s hold following a 61.70 s ramp, with a server peak RSS of 1,083,428 KiB. Median first holding paint on 25 offline Chromium reloads was 36 ms and p95 was 44 ms.
