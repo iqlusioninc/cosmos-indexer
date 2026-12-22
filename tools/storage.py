@@ -5,8 +5,10 @@ must stay private. A separate credential publishes only public archive objects.
 """
 import argparse
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import fcntl
 import hashlib
+from itertools import islice
 import json
 import os
 from pathlib import Path
@@ -14,6 +16,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+from threading import Event
 import time
 from urllib.parse import urlsplit
 
@@ -57,20 +60,23 @@ class Directory:
     def put(self, key, src, cache, replace=False):
         dest = self.path / key
         dest.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(dir=dest.parent, delete=False) as temp:
-            with src.open("rb") as file:
-                shutil.copyfileobj(file, temp)
-            temp.flush()
-            os.fsync(temp.fileno())
+        temp = tempfile.NamedTemporaryFile(dir=dest.parent, delete=False)
         try:
-            if replace:
-                os.replace(temp.name, dest)
-            else:
-                os.link(temp.name, dest)
-        except FileExistsError:
-            with dest.open("rb") as a, src.open("rb") as b:
-                require(hashlib.file_digest(a, "sha256").digest() ==
-                        hashlib.file_digest(b, "sha256").digest(), "immutable object conflict")
+            with temp, src.open("rb") as file:
+                shutil.copyfileobj(file, temp)
+                temp.flush()
+                os.fsync(temp.fileno())
+            try:
+                if replace:
+                    os.replace(temp.name, dest)
+                else:
+                    os.link(temp.name, dest)
+            except FileExistsError:
+                require(not dest.is_symlink(), "immutable object symlink")
+                with dest.open("rb") as a, src.open("rb") as b:
+                    require(hashlib.file_digest(a, "sha256").digest() ==
+                            hashlib.file_digest(b, "sha256").digest(), "immutable object conflict")
+            sync_directory(dest.parent)
         finally:
             Path(temp.name).unlink(missing_ok=True)
 
@@ -269,61 +275,119 @@ def receipt_path(store, root):
     return root / ".published" / hashlib.sha256(store.destination.encode()).hexdigest()
 
 
-def upload_archive(store, root, spool=False, directories=None):
+def identity(file):
+    state = file.lstat()
+    return state.st_dev, state.st_ino, state.st_size, state.st_mtime_ns, state.st_ctime_ns
+
+
+def publish_object(store, journal, directory, file, validated=None):
+    key = f"{directory}/{file.name}"
+    stamp = identity(file)
+    if journal and directory != "history":
+        receipt = journal.path / key
+        require(not receipt.is_symlink(), "archive receipt symlink")
+        previous = identity(receipt) if receipt.exists() else None
+        # Cache only a previously checked pair, scoped to the destination.
+        if previous and validated is not None and validated.get(receipt) == (stamp, previous):
+            return 0
+        with file.open("rb") as data:
+            digest = hashlib.file_digest(data, "sha256").digest()
+        if previous:
+            require(receipt.read_bytes() == digest, "immutable archive changed after publication")
+            if validated is not None and len(validated) < 16384:
+                validated[receipt] = stamp, previous
+            return 0
+    store.put(key, file, CACHE)
+    if journal:
+        require(stamp == identity(file), "archive file replaced during upload")
+        if directory == "history":
+            file.unlink()
+        else:
+            with tempfile.TemporaryDirectory() as tmp:
+                marker = Path(tmp) / "digest"
+                marker.write_bytes(digest)
+                journal.put(key, marker, PRIVATE)
+                if validated is not None and len(validated) < 16384:
+                    validated[receipt] = stamp, identity(receipt)
+    return 1
+
+
+def archive_files(path, pattern):
+    with os.scandir(path) as entries:
+        for entry in entries:
+            if re.fullmatch(pattern, entry.name) and entry.is_file(follow_symlinks=False):
+                yield Path(entry.path)
+
+
+def upload_archive(store, root, spool=False, directories=None, *, workers=8, validated=None, stop=None):
     """Never scan the private DB or snapshot namespace.
 
     A spool receipt commits only after the object store has acknowledged the
     immutable bytes. Losing a receipt is safe. An interrupted upload retries.
     """
     require(root.is_dir() and not root.is_symlink(), "invalid archive root")
+    require(1 <= workers <= 16, "expected 1–16 history workers")
+    if spool and isinstance(store, Directory):
+        require(root.resolve() != store.path.resolve(), "spool and destination must be separate")
     journal = Directory(receipt_path(store, root)) if spool else None
+    if journal:
+        require(not journal.path.is_symlink() and not journal.path.parent.is_symlink(), "receipt journal symlink")
     count = 0
     for directory, pattern in ARCHIVE:
         path = root / directory
         if path.is_symlink() or not path.is_dir() or (directories is not None and directory not in directories):
             continue
-        for file in sorted(path.iterdir()):
-            if not re.fullmatch(pattern, file.name) or file.is_symlink() or not file.is_file():
-                continue
-            key = f"{directory}/{file.name}"
-            if journal and directory != "history":
-                with file.open("rb") as data:
-                    digest = hashlib.file_digest(data, "sha256").digest()
-                receipt = journal.path / key
-                if receipt.exists():
-                    require(receipt.read_bytes() == digest, "immutable archive changed after publication")
-                    continue
-            store.put(key, file, CACHE)
-            if journal:
-                if directory == "history":
-                    file.unlink()
-                else:
-                    with tempfile.TemporaryDirectory() as tmp:
-                        marker = Path(tmp) / "digest"
-                        marker.write_bytes(digest)
-                        journal.put(key, marker, PRIVATE)
-            count += 1
+        if journal:
+            require(not (journal.path / directory).is_symlink(), "receipt directory symlink")
+        files = archive_files(path, pattern)
+        if directory != "history" or workers == 1:
+            for file in files:
+                if stop and stop.is_set():
+                    break
+                count += publish_object(store, journal, directory, file, validated)
+        else:
+            # Limit pending futures even during a multi-million page backfill.
+            with ThreadPoolExecutor(max_workers=workers) as executor:
+                while not stop or not stop.is_set():
+                    batch = list(islice(files, workers * 2))
+                    if not batch:
+                        break
+                    count += sum(executor.map(lambda f: publish_object(store, journal, "history", f), batch))
     return count
 
 
-def follow_archive(store, root):
-    # Watch directory changes without relisting every historical dictionary
-    # or re-uploading idle objects. Rescan periodically on coarse filesystems.
-    previous = {}
-    refresh = 0
-    while True:
-        now = time.monotonic()
-        if now >= refresh:
-            previous.clear()
-            refresh = now + 60
-        times = {d: (root / d).lstat().st_mtime_ns for d, _ in ARCHIVE if (root / d).exists()}
-        changed = {d for d, stamp in times.items() if previous.get(d) != stamp}
-        if changed:
-            n = upload_archive(store, root, True, changed)
-            if n:
-                print(f"published {n} archive objects", flush=True)
-        previous = times
-        time.sleep(.1)
+def follow_archive(store, root, *, workers=8, stop=None):
+    # A new dictionary can hold up block publication. Give each namespace
+    # its own watcher so a backlog of history pages cannot starve that gate.
+    require(1 <= workers <= 16, "expected 1–16 history workers")
+    stop = stop or Event()
+
+    def watch(directory):
+        validated, previous, refresh = {}, None, 0
+        path = root / directory
+        try:
+            while not stop.is_set():
+                now = time.monotonic()
+                if now >= refresh:
+                    previous, refresh = None, now + 60
+                stamp = identity(path) if path.exists() else None
+                if stamp and stamp != previous:
+                    n = upload_archive(store, root, True, {directory}, workers=workers,
+                                       validated=validated, stop=stop)
+                    if n:
+                        print(f"published {n} {directory} objects", flush=True)
+                previous = stamp
+                stop.wait(.1)
+        finally:
+            stop.set()
+
+    with ThreadPoolExecutor(max_workers=len(ARCHIVE)) as executor:
+        tasks = [executor.submit(watch, directory) for directory, _ in ARCHIVE]
+        try:
+            for task in tasks:
+                task.result()
+        finally:
+            stop.set()
 
 
 def main():
@@ -338,14 +402,16 @@ def main():
     parser.add_argument("--root", type=Path)
     parser.add_argument("--spool", action="store_true", help="remove uploaded history from the local spool")
     parser.add_argument("--follow", action="store_true", help="continuously drain the archive spool")
+    parser.add_argument("--workers", type=int, default=os.getenv("ARCHIVE_WORKERS", "8"),
+                        help="concurrent history uploads, 1–16")
     args = parser.parse_args()
     require(not args.follow or args.action == "archive" and args.spool, "--follow requires archive --spool")
     store = Directory(args.directory) if args.directory else R2(os.environ["R2_BUCKET"])
     if args.action == "archive":
         require(args.root and args.root.is_dir(), "missing archive root")
         if args.follow:
-            return follow_archive(store, args.root)
-        print(upload_archive(store, args.root, args.spool))
+            return follow_archive(store, args.root, workers=args.workers)
+        print(upload_archive(store, args.root, args.spool, workers=args.workers))
         return
     require(args.key, "specify an Ed25519 PEM file with --key")
     values = (store, args.binary, args.db, args.stream, args.key)

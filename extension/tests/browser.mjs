@@ -130,6 +130,15 @@ try{
   await page.locator("#addresses").waitFor();
   await page.goto(pathToFileURL(join(process.cwd(),"../target/cosmos-indexer-costs.html")).href);
   assert.equal(await page.locator("#cost").innerText(),"$3,322.03");
+  assert.match(await page.locator("#unit").innerText(),/\$66\.44/);
+  await page.selectOption("#scenario","growth");
+  assert.equal(await page.locator("#cost").innerText(),"$3,425.83");
+  await page.selectOption("#scenario","large");
+  assert.equal(await page.locator("#cost").innerText(),"$8,120.59");
+  assert.match(await page.locator("#traffic").innerText(),/2610.0 GB/);
+  await page.fill("#monthlyUsers","0");
+  assert.equal(await page.locator("#unit").innerText(),"");
+  await page.selectOption("#scenario","launch");
   await page.check("#reuseNodes");
   assert.equal(await page.locator("#cost").innerText(),"$762.03");
   await page.selectOption("#scenario","dense");

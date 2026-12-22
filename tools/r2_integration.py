@@ -18,7 +18,7 @@ from threading import Thread
 from urllib.parse import parse_qs, urlsplit
 from unittest.mock import patch
 
-from storage import CACHE, MANIFEST, PRIVATE, R2, publish, require, restore, run
+from storage import CACHE, MANIFEST, PRIVATE, R2, publish, require, restore, run, upload_archive
 
 
 class Fixture(BaseHTTPRequestHandler):
@@ -112,6 +112,14 @@ def exercise(tmp, server):
     else:
         raise AssertionError("archive overwrite accepted")
     require(server.objects[name] == b"archive fixture", "archive replaced")
+    pages = tmp / "spool" / "history"
+    pages.mkdir(parents=True)
+    for i in range(20):
+        (pages / f"{i:064x}.pb.zst").write_bytes(str(i).encode())
+    count = upload_archive(public, pages.parent, spool=True, workers=4)
+    require(count == 20 and not list(pages.iterdir()), "history backlog did not drain")
+    require(all(server.objects[f"history/{i:064x}.pb.zst"] == str(i).encode() for i in range(count)),
+            "incorrect concurrent archive payload")
 
     file.write_bytes(b"1" * (8*1024**2) + b"2" * 131072)
     digest = hashlib.sha256(file.read_bytes()).hexdigest()

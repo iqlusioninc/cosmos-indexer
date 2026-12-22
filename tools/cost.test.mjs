@@ -75,3 +75,38 @@ test("partial node reuse, dedicated setup and fenced spare capacity",()=>{
     {setupMonths:-1},{sponsorships:1.5},{checkpointDays:1}])
     assert.throws(()=>model.estimate("launch","base",opts));
 });
+test("wallet traffic follows active users, time in the popup and delta syncs",()=>{
+  const quote=overrides=>model.estimate("launch","base",overrides);
+  const base=quote({});
+  assert.equal(base.sessionKB,8.7);
+  assert.equal(base.walletTrafficGB.toFixed(2),"13.05");
+  assert.equal(base.usdPerThousandUsers.toFixed(2),"66.44");
+  assert.equal(base.averageSyncs.toFixed(2),"1.74");
+  assert.equal(base.averageStreams.toFixed(2),"17.36");
+  assert.equal(quote({monthlyUsers:0}).usdPerThousandUsers,null);
+  assert.equal(quote({opensPerUser:60}).averageSyncs,base.averageSyncs*2);
+  assert.equal(quote({sessionSeconds:3,refreshes:0}).sessionKB,3.2);
+  assert.equal(quote({sessionsMillions:1}).walletTrafficGB.toFixed(1),"8.7");
+  assert.deepEqual(quote(model.inputs("launch","base")),base);
+  for(const invalid of [{monthlyUsers:.5},{sessionSeconds:-1},{opensPerUser:-.1},
+    {syncKB:-.1},{readerIncludedTB:-1},{monthlyUsers:10,sessionsMillions:1},
+    {sessionsMillions:Infinity},{streamBytes:Number.MAX_VALUE}])assert.throws(()=>quote(invalid));
+});
+
+test("growth, fleet and large budgets, transfer allowances and user unit costs",()=>{
+  for(const [name,users,readers,cost] of [
+    ["growth",250000,6,"3425.83"],["fleet",2000000,16,"4523.23"],["large",10000000,20,"8120.59"]
+  ]){
+    const r=model.estimate(name,"base");
+    assert.equal(r.readers,readers);
+    assert.equal(r.total.toFixed(2),cost);
+    assert.equal(r.averageSyncs,users*90/2592000);
+    assert.equal(r.readerOverageTB,0);
+    assert.equal(r.usdPerThousandUsers,r.total*1000/users);
+  }
+  const large=model.estimate("large","base",{readerIncludedTB:.1,readerOveragePerTB:10});
+  assert.equal(large.walletTrafficGB,2610);
+  assert.equal(large.readerOverageTB.toFixed(2),"0.61");
+  assert.equal(large.costs["Reader transfer overage"].toFixed(2),"6.10");
+  assert.equal(large.total.toFixed(2),"8126.69");
+});

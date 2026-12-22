@@ -16,7 +16,7 @@ h3{font-size:14px;margin:25px 0 0}
 p{max-width:760px;margin:8px 0 20px}
 small,footer,p{color:#516e67}
 button,select,input{border:1px solid #a8bfb4;border-radius:7px;background:white;padding:8px;color:inherit;font:inherit}
-input{width:108px;text-align:right;min-height:34px;font-variant-numeric:tabular-nums}
+input{width:114px;flex-shrink:0;text-align:right;min-height:34px;font-variant-numeric:tabular-nums}
 input[type=checkbox]{width:20px;accent-color:var(--accent)}
 button,select,input[type=checkbox]{cursor:pointer}
 button:hover{background:var(--line)}
@@ -36,12 +36,15 @@ summary{cursor:pointer;font-weight:580;font-size:15px;color:var(--accent)}
 strong,output{font-variant-numeric:tabular-nums}
 ul{padding:0;margin:22px 0 0;list-style:none}
 li{font-size:14px;margin:13px 0;background:linear-gradient(#c8e9da 0 0) bottom left/var(--width) 4px no-repeat;padding-bottom:9px}
-#volume{font-size:14px;padding-top:16px;border-top:1px solid var(--line);margin-bottom:0}
+#volume,#traffic{font-size:14px;padding-top:14px;border-top:1px solid var(--line);margin-bottom:0}
+#unit{display:block;color:white;font-weight:600;margin-top:8px}
+#lines li strong{white-space:nowrap}
 #warning{font-size:14px;color:#8c3703;margin-top:10px}
 #warning:empty{display:none}
 footer{margin-top:18px;flex-wrap:wrap;font-size:13px}
 a{color:var(--accent)}
-@media(max-width:720px){main{grid-template-columns:1fr}#quote{position:static;grid-row:1}section{padding:15px}body{padding:20px 12px}.options{gap:8px}}
+@media(max-height:880px){#quote{position:static}}
+@media(max-width:720px){main{grid-template-columns:1fr}#quote{position:static;grid-row:1}section{padding:15px}body{padding:20px 12px}.options{gap:8px}.options label{display:flex;flex-direction:column;gap:5px}.options select{margin-left:0;max-width:100%}}
 </style>
 </head>
 <body>
@@ -51,10 +54,12 @@ a{color:var(--accent)}
 <div class="options">
 <label>Deployment <select id="scenario">
 <option value="pilot">Four-chain pilot</option><option value="launch" selected>25-chain launch</option>
+<option value="growth">250K users · 6 regions</option>
 <option value="dense">5M wallets with history</option>
 <option value="existing">Existing node fleet</option><option value="all">All 30 candidates</option>
 <option value="redundant">25 chains with spares</option>
-<option value="fleet">Eight-region fleet</option>
+<option value="fleet">2M users · 8 regions</option>
+<option value="large">10M users · 10 regions</option>
 </select></label>
 <label>Prices <select id="profile"><option value="lean">Lean</option><option value="base" selected>Base</option><option value="high">High</option></select></label>
 <button type="button" id="reset">Reset inputs</button>
@@ -65,9 +70,10 @@ a{color:var(--accent)}
 <small>Includes Hub, Osmosis, dYdX and two Injective nodes. Count existing capacity below to estimate incremental costs.</small>
 </section>
 <section id="quote">
-<div class="total" aria-live="polite"><small>Per month</small><strong id="cost">—</strong><small id="annual"></small><div><small id="setup"></small></div></div>
+<div class="total" aria-live="polite"><small>Per month</small><strong id="cost">—</strong><small id="annual"></small><div><small id="setup"></small></div><small id="unit"></small></div>
 <div id="warning" role="alert"></div>
 <ul id="lines"></ul>
+<p id="traffic"></p>
 <p id="volume"></p>
 </section>
 </main>
@@ -80,7 +86,8 @@ a{color:var(--accent)}
 "use strict";
 const groups = [
   ["",["chains","Active chains",4,30],["reuseNodes","Reuse the entire node fleet"],
-    ["regions","Regions",1,10],["perRegion","Readers per region",1,2]],
+    ["regions","Regions",1,10],["perRegion","Readers per region",1,2],
+    ["monthlyUsers","Monthly active users"],["opensPerUser","Monthly opens per user"]],
   ["Node reuse and redundancy",["copies","Nodes per non-Injective chain",1,2],
     ["writers","Origin hosts including idle spare",1,2],
     ["reuseStandard","Existing standard nodes",0,54],["reuseBusy","Existing Osmosis and dYdX nodes",0,4],
@@ -91,7 +98,10 @@ const groups = [
     ["extraTransit","Extra traffic charges"],["setupMonths","One-time setup in months of dedicated hosting"]],
   ["External RPC and ingress",["alchemyMillions","EVM compute units, millions"],["solana","Solana RPC, USD"],
     ["plan","Cloudflare plan, USD"],["dnsMillions","DNS queries, millions"],
-    ["sessionsMillions","Wallet sessions, millions"],["framesKBps","Frame feed, decimal kB/s"]],
+    ["framesKBps","Frame feed, decimal kB/s"]],
+  ["Wallet traffic",["sessionSeconds","Average seconds open"],["refreshes","Refreshes after initial sync"],
+    ["syncKB","Average kB per sync including overhead"],["streamBytes","Bytes per streamed message"],
+    ["readerIncludedTB","Included monthly TB per reader"],["readerOveragePerTB","USD per extra reader TB"]],
   ["History and checkpoints",["summaries","Account summaries per second"],["summaryBytes","Compressed bytes per entry"],
     ["months","Accumulated history, months",1,120],["checkpointGB","Compressed GB per checkpoint"],
     ["checkpointMinutes","Checkpoint interval in minutes",5,60],
@@ -114,10 +124,13 @@ function render(){
     if(m.overageTB>0)warnings.push("Writer uploads exceed the allowance by "+m.overageTB.toFixed(2)+
       " TB."+(config.overagePerTB===0?" Check the overage rate.":""));
     if(m.downloadSeconds>=15)warnings.push("The checkpoint download alone misses the 15-second recovery goal.");
+    if(m.readers===20)warnings.push("This uses all 20 standard load balancer endpoints.");
+    if(m.readerOverageTB>0)warnings.push("Reader traffic exceeds the allowance by "+m.readerOverageTB.toFixed(2)+" TB.");
     byId("warning").textContent=warnings.join(" ");
     byId("cost").textContent=usd(m.total);
     byId("annual").textContent=usd(m.annualized)+" annualized at this run rate";
     byId("setup").textContent=m.setup?usd(m.setup)+" one-time setup":"";
+    byId("unit").textContent=m.usdPerThousandUsers===null?"":usd(m.usdPerThousandUsers)+" per 1,000 monthly active users";
     for(const [line,cost] of Object.entries(m.costs).sort((a,b)=>b[1]-a[1])){
       const item=document.createElement("li");
       const value=document.createElement("strong");
@@ -126,6 +139,9 @@ function render(){
       item.style.setProperty("--width",100*cost/m.total+"%");
       rows.append(item);
     }
+    byId("traffic").textContent=(config.monthlyUsers*config.opensPerUser/1e6).toFixed(2)+"M sessions/month · "+
+      m.averageStreams.toFixed(0)+" streams and "+m.averageSyncs.toFixed(1)+" syncs/s on average · "+
+      m.walletTrafficGB.toFixed(1)+" GB/month sent to wallets. These are fleet averages. Allow for regional peaks.";
     byId("volume").textContent=m.chainNodes+" additional chain hosts · "+m.readers+" readers · "+
       m.monthlyFramesGB.toFixed(0)+" GB/month frame fan-out · "+(m.historyGB+m.retainedGB).toFixed(0)+
       " GB stored · "+(m.opsA/1e6).toFixed(2)+"M Class A operations/month. "+
@@ -133,6 +149,7 @@ function render(){
       m.downloadSeconds.toFixed(1)+" seconds. One interval adds about "+m.tailMB.toFixed(0)+" MB of replay.";
   }catch(e){
     byId("cost").textContent="—";
+    byId("unit").textContent=byId("traffic").textContent="";
     byId("annual").textContent=byId("volume").textContent=byId("setup").textContent="";
     byId("warning").textContent=e.message;
   }

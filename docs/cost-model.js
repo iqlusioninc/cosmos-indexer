@@ -7,7 +7,9 @@ const CosmosCosts = (() => {
     setupMonths: 0,
     standard: 85, busy: 147, injective: 198, broker: 70, writer: 147,
     observer: 8.50, operations: 60, plan: 25, dnsMillions: 2,
-    sessionsMillions: 1.5, alchemyMillions: 150, solana: 49,
+    monthlyUsers: 50000, opensPerUser: 30, alchemyMillions: 150, solana: 49,
+    sessionSeconds: 30, refreshes: 2, syncKB: 2, streamBytes: 100,
+    readerIncludedTB: 20, readerOveragePerTB: 0,
     summaries: 100, summaryBytes: 50, months: 12,
     checkpointGB: 1.5, checkpointDays: 2, checkpointMinutes: 15, classBMillions: 1,
     writerIncludedTB: 20, overagePerTB: 0, linkGbps: 1,
@@ -25,12 +27,15 @@ const CosmosCosts = (() => {
   const scenarios = {
     pilot: {chains:4},
     launch: {chains:25},
+    growth: {chains:25,regions:6,monthlyUsers:250000,dnsMillions:4,classBMillions:3,operations:100},
     dense: {chains:25,checkpointGB:8.6},
     existing: {chains:25, reuseNodes:true},
     redundant: {chains:25, perRegion:2, copies:2, writers:2},
     all: {chains:30},
-    fleet: {chains:30, regions:8, perRegion:2, plan:250, sessionsMillions:60,
+    fleet: {chains:30, regions:8, perRegion:2, plan:250, monthlyUsers:2000000,
       dnsMillions:30, classBMillions:20, operations:180},
+    large: {chains:30, regions:10, perRegion:2, plan:250, monthlyUsers:10000000,
+      writers:2, checkpointGB:17.2, dnsMillions:150, classBMillions:100, operations:360},
   };
   const integer = (v, min, max) => Number.isInteger(v) && v>=min && v<=max;
   function inputs(scenario="launch", profile="base", overrides={}) {
@@ -39,8 +44,23 @@ const CosmosCosts = (() => {
     // More memory per reader and at the writer for the measured workload
     // with 5M active wallets and 122M unsealed transaction summaries.
     const dense={lean:{edge:70,writer:147},base:{edge:85,writer:198},high:{edge:147,writer:300}};
+    const large={lean:{edge:85,writer:198},base:{edge:147,writer:300},high:{edge:198,writer:450}};
     const options={...base,...cases[profile],...scenarios[scenario],
-      ...(scenario==="dense"?dense[profile]:{}),...overrides};
+      ...(scenario==="dense"?dense[profile]:scenario==="large"?large[profile]:{}),...overrides};
+    if(scenario==="growth"&&profile==="high"&&!Object.hasOwn(overrides,"operations"))
+      options.operations=cases.high.operations;
+    // Older override files supplied total sessions instead of a user count.
+    if(Object.hasOwn(overrides,"sessionsMillions")){
+      const sessions=overrides.sessionsMillions;
+      if(!Number.isFinite(sessions)||sessions<0)throw new Error("Invalid monthly sessions");
+      if(!Object.hasOwn(overrides,"monthlyUsers") && Number.isFinite(options.opensPerUser) && options.opensPerUser>0){
+        options.monthlyUsers=Math.ceil(sessions*1e6/options.opensPerUser);
+        if(options.monthlyUsers)options.opensPerUser=sessions*1e6/options.monthlyUsers;
+      }
+      if(Math.abs(sessions*1e6-options.monthlyUsers*options.opensPerUser)>.0001)
+        throw new Error("Use a whole user count and consistent monthly sessions");
+      delete options.sessionsMillions;
+    }
     for(const [key,value] of Object.entries(options)){
       if(!Object.hasOwn(base,key) ||
         (key==="reuseNodes"? typeof value!=="boolean" : !Number.isFinite(value) || value<0))
@@ -54,11 +74,12 @@ const CosmosCosts = (() => {
     if(![5,10,15,20,30,60].includes(options.checkpointMinutes))
       throw new Error("Choose 5, 10, 15, 20, 30 or 60 minutes between checkpoints");
     if(options.linkGbps<=0)throw new Error("Enter a positive download speed");
+    if(!Number.isSafeInteger(options.monthlyUsers))throw new Error("Enter a whole user count");
     if(!options.reuseNodes && (!integer(options.reuseStandard,0,(options.chains-3)*options.copies) ||
        !integer(options.reuseBusy,0,2*options.copies)||!integer(options.reuseInjective,0,2)))
       throw new Error("Existing nodes must be whole counts within the selected deployment");
     if(!Number.isSafeInteger(options.sponsorships))throw new Error("Enter a whole transaction count");
-    return options;
+    return {...options,sessionsMillions:options.monthlyUsers*options.opensPerUser/1e6};
   }
   function estimate(scenario, profile, overrides) {
     const p=inputs(scenario,profile,overrides);
@@ -89,6 +110,15 @@ const CosmosCosts = (() => {
       Math.ceil(Math.max(0,p.dnsMillions-.5)*2)*.5;
     const workerRequests=p.sessionsMillions*2;
     const worker=5+Math.max(0,workerRequests-10)*.30+Math.max(0,workerRequests*3-30)*.02;
+    const sessions=p.sessionsMillions*1e6;
+    const averageStreams=sessions*p.sessionSeconds/seconds;
+    const averageSyncs=sessions*(1+p.refreshes)/seconds;
+    // Decimal kB and GB. One initial sync, one stream handshake (1 kB),
+    // then a budget for 2-second comments, notifications and delta syncs.
+    const sessionKB=(1+p.refreshes)*p.syncKB+1+
+      (Math.ceil(p.sessionSeconds/2)+p.refreshes)*p.streamBytes/1000;
+    const walletTrafficGB=p.sessionsMillions*sessionKB;
+    const readerOverageTB=Math.max(0,walletTrafficGB/1000-readers*p.readerIncludedTB);
     const evm=Math.min(300,p.alchemyMillions)*.50+Math.max(0,p.alchemyMillions-300)*.45;
     const costs={
       "Chain nodes":nodes,
@@ -98,15 +128,19 @@ const CosmosCosts = (() => {
       "Cloudflare plan, LB and issuer":p.plan+loadBalancer+worker,
       "R2 history and checkpoints":r2,
       "Writer upload overage":overageTB*p.overagePerTB,
+      "Reader transfer overage":readerOverageTB*p.readerOveragePerTB,
       "Monitoring, backups and extra transit":p.operations+p.extraTransit,
       "Sponsored gas":p.sponsorships*p.gasUSD,
     };
     const total=Object.values(costs).reduce((a,b)=>a+b,0);
     const setup=(nodes+origin)*p.setupMonths;
     const monthlyFramesGB=readers*p.framesKBps*seconds/1e6;
-    if(!Number.isFinite(total*12+setup+monthlyFramesGB+downloadSeconds+tailMB+writerUploadTB))
+    if(!Number.isFinite(total*12+setup+monthlyFramesGB+downloadSeconds+tailMB+writerUploadTB+
+      averageStreams+averageSyncs+walletTrafficGB+sessionKB+opsA))
       throw new Error("Input too large");
     return {costs,total,setup,annualized:total*12,monthlyFramesGB,
+      averageStreams,averageSyncs,walletTrafficGB,readerOverageTB,sessionKB,
+      usdPerThousandUsers:p.monthlyUsers?total*1000/p.monthlyUsers:null,
       checkpointTB,writerUploadTB,overageTB,downloadSeconds,tailMB,
       historyGB,retainedGB,opsA,readers,chainNodes:standard+busy+injective,
       newNodes:{standard,busy,injective}};

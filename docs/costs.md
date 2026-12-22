@@ -8,15 +8,32 @@ These are monthly USD planning estimates using public rates checked on December 
 | --- | ---: | ---: | ---: |
 | Four chains, four regions | $1,074 | $1,537 | $3,767 |
 | 25 chains, four regions | $2,544 | $3,322 | $6,917 |
+| 25 chains, six regions, 250K monthly users | $2,669 | $3,426 | $7,061 |
 | 25 chains, 5M wallets with recent history | $2,834 | $3,652 | $7,316 |
 | Same launch using existing nodes | $510 | $762 | $2,621 |
 | 25 chains with redundant hosts in four regions | $4,482 | $5,753 | $11,143 |
 | All 30 candidates, four regions | $2,894 | $3,747 | $7,667 |
 | 30 chains, eight regions, two readers each | $3,675 | $4,523 | $8,509 |
+| 30 chains, ten regions, larger hosts and a spare writer | $5,920 | $8,121 | $12,665 |
 
 The fleet scenario includes a Business plan and higher request volumes. It still has a single writer. The profiles in [cost-model.js](cost-model.js) keep assumptions for chain traffic and wallet traffic separate. The pilot deliberately keeps the four-region public infrastructure and the same traffic budget as launch.
 
 The redundant scenario budgets **50 chain hosts, eight readers, three brokers and two origin hosts**. Only one writer runs at any time. The spare requires fencing, restoration and replay. These prices cover the hardware, with the same RPC and operations allowances as launch. A second active writer would require changes to sequencing and recovery. The base launch annualizes to **$39,864** and the redundant option to **$69,036**. The optional setup field is a one-time multiple of the monthly cost of new chain, broker and origin hosts.
+
+## How usage affects the bill
+
+The default is 30 opens per monthly active user. Each open lasts 30 seconds with an initial sync and two subsequent refreshes. The reader sends an estimated 2 decimal kB per sync including overhead, 1 kB for opening the stream and 100 bytes for each notification or two-second keepalive. This budgets 8.7 kB per open, conservatively counting a keepalive even when data could replace it. Traffic is averaged over 30 days.
+
+| Scenario | Monthly users | Readers | Average open streams | Average syncs/s | Reader GB/month | Monthly USD per 1,000 users |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `launch` | 50,000 | 4 | 17 | 1.74 | 13.05 | $66.44 |
+| `growth` | 250,000 | 6 | 87 | 8.68 | 65.25 | $13.70 |
+| `fleet` | 2,000,000 | 16 | 694 | 69.44 | 522 | $2.26 |
+| `large` | 10,000,000 | 20 | 3,472 | 347.22 | 2,610 | $0.81 |
+
+At the same wallet traffic, archive growth depends on chain activity and how many accounts a transaction touches. Indexing costs continue even when the wallet has no users. Server count, RPC load, DNS queries and R2 Class B requests are explicit inputs. Adjust those along with user counts. The calculator estimates reader overage under even load. For uneven regions, check billed transfer per machine and add uncovered amounts to extra transit. Long-lived side panels and exchange activity can materially increase usage. At 50,000 continuously idle streams, 100-byte messages every two seconds alone would send 6.48 TB per month.
+
+The `large` scenario is a sensitivity test. It uses 20 readers at $147 each, two origin hosts at $300 each and a 17.2 GB checkpoint, twice the dense workload by assumption. It allows for 150 million DNS queries and 100 million R2 Class B requests. It consumes the [20-endpoint non-Enterprise limit](https://developers.cloudflare.com/load-balancing/reference/limitations/) and uploads about 49.55 TB per month before off-site backups. A $5/TB writer overage rate beyond 20 TB would add about $148 per month. Benchmark actual disk growth and working sets, especially the 64 GiB LMDB map and private writer state, before treating it as a deployment size. Neither the 10M-user workload nor these host sizes have been load tested together.
 
 ## Adjust the estimate
 
@@ -26,6 +43,8 @@ Open [costs.html](costs.html) from the checkout. The browser calculator makes no
 node tools/cost.mjs
 node tools/cost.mjs launch base
 node tools/cost.mjs dense base
+node tools/cost.mjs growth base
+node tools/cost.mjs large base
 printf '%s\n' '{"reuseStandard":10,"reuseBusy":1,"reuseInjective":1,"setupMonths":0.5}' > rates.local.json
 node tools/cost.mjs launch base rates.local.json
 node tools/cost.mjs --html /tmp/cosmos-indexer-costs.html

@@ -96,6 +96,10 @@ node extension/tests/compare.mjs target/compare.local.json > target/results.json
 
 Runs alternate browser order and include a newly started browser with a persisted account and a warm popup reopen. They do not measure onboarding or clearing a wallet. The runner records versions, region, first populated DOM time and FCP separately. A timeout invalidates the batch. Use at least 100 paired rounds per region for exploratory p99 and more for tail decisions. Repeat in the US, EU and APAC, documenting hardware, network, cache state, authentication and wallet versions. No reference-wallet speedup has been measured here.
 
+## External transfer exercise
+
+The [loopback CCTP run](https://github.com/iqlusioninc/cosmos-indexer/actions/runs/51192039817/job/158113316301) checked the Base chain ID, decoded a finalized `DepositForBurn` log, restarted the listener and resumed from the next block. A synthetic Iris endpoint returned 404 and then a V2 message. A 101-unit burn with a one-unit fee matched a 100-unit Injective send and Osmosis credit. The reducer preserved the same journey ID through source acknowledgement. The test also exercised a MultiVM transfer log alongside a bank update. It used no funded account or real attestation. Reproduce it with `cargo test --locked --test origin finalized_source_to_cosmos -- --ignored` on a loopback-capable host.
+
 ## Network probes and fault injection
 
 The [two-reader run](https://github.com/iqlusioninc/cosmos-indexer/actions/runs/51184717335/job/158088080485) saw a newer backup balance 6,686 ms after the primary heartbeat stopped. The next update arrived via the backup stream. Separately, all 50,000 TCP streams remained connected for a 30 s hold following a 61.70 s ramp, with a server peak RSS of 1,083,428 KiB. Median first holding paint on 25 offline Chromium reloads was 36 ms and p95 was 44 ms.
