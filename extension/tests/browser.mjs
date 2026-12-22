@@ -8,6 +8,7 @@ import {createHash,generateKeyPairSync} from "node:crypto";
 import {spawn} from "node:child_process";
 import {setTimeout as pause} from "node:timers/promises";
 import assert from "node:assert/strict";
+import {checkRelay} from "./relay-browser.mjs";
 
 const root=mkdtempSync(join(tmpdir(),"indexer-browser-"));
 const dist=join(root,"dist");
@@ -53,6 +54,7 @@ try{
   await page.waitForFunction(old=>document.querySelector("#updated").innerText!==old,time,{timeout:10000});
   await page.click("[data-page=transfers]");
   await page.getByText("Save packet references").waitFor();
+  await checkRelay(page,api);
   await page.click("[data-page=history]");
   await page.getByText("Load 50 earlier transactions").click();
   await page.waitForFunction(()=>document.querySelectorAll("#list .row").length>=53);

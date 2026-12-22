@@ -3,7 +3,7 @@ import {Client,type Config} from "./client.ts";
 import {hasher,rawAddress} from "./key.ts";
 import {check,hex,unsigned} from "./wire.ts";
 import {bonded,empty,formatUnits,lifecycle,rateId,reward,type Portfolio} from "./portfolio.ts";
-import {fromBase64,reviewSigned,Pending,type RelayPlan} from "./relay.ts";
+import {fromBase64,reviewSigned,packetReference,Pending,RejectedTransaction,transactionHash,type RelayPlan} from "./relay.ts";
 import {authorize,connect,forget} from "./session.ts";
 import type {HistoryBucket,TxSummary} from "./schema.ts";
 
@@ -18,7 +18,10 @@ declare const __COSMOS_CONFIG:Config;
 const config=__COSMOS_CONFIG;
 let client:Client;
 let editing=false;
-let reviewed:{chain:number;tx:Uint8Array;effects:Map<string,bigint>}|undefined;
+type Review={chain:number;tx:Uint8Array;effects:Map<string,bigint>;gas:bigint;hash:string;ready:boolean};
+let reviewed:Review|undefined;
+let submission:{chain:number;hash:string}|undefined;
+let revision=0;
 const pages=new Map<string,HistoryBucket>();
 
 function notice(message:string){
@@ -96,17 +99,20 @@ function transfers(p:Portfolio){
       const type=(j.cctp_id.length || j.stage==="BURNED_ON_SOURCE")?(id?"CCTP → IBC":"CCTP"):"IBC";
       row(type,short(j.source_tx || hex(j.uid)),j.stage.replaceAll("_"," ").toLowerCase(),
           id || short(j.destination_tx));
-      const match=/^ibc\/(\d+)\/transfer\/(channel-\d+)\/(\d+)$/.exec(id);
-      if(match && !j.ibc_acknowledged && j.ibc_send_height && /^[0-9a-f]{64}$/i.test(j.ibc_send_tx)){
+      const data=packetReference(j);
+      if(data){
+        const source=network(data.source_id);
+        const reason=data.ack?"An acknowledgement was written. The source chain "+source+" still needs it. Check with the local ack command.":
+          "Sent from "+source+". Check for a receive on the destination or a timeout on the source with the local relay tool.";
+        const hint=line("div",reason);
+        hint.className="hint";
+        list.append(hint);
         const button=line("button","Save packet references") as HTMLButtonElement;
         button.className="ghost";
         button.onclick=()=>{
-          const data={source_id:Number(match[1]),channel:match[2],sequence:match[3],
-            packet:{height:String(j.ibc_send_height),hash:j.ibc_send_tx},
-            ack:j.ibc_ack_height && j.ibc_ack_tx?{height:String(j.ibc_ack_height),hash:j.ibc_ack_tx}:null};
           const a=document.createElement("a");
           const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:"application/json"}));
-          a.href=url;a.download="ibc-"+match[2]+"-"+match[3]+".json";a.click();
+          a.href=url;a.download="ibc-"+data.channel+"-"+data.sequence+".json";a.click();
           setTimeout(()=>URL.revokeObjectURL(url),10000);
         };
         list.append(button);
@@ -152,6 +158,7 @@ function previous(id:Uint8Array,number:bigint,container:HTMLElement){
 function render(p:Portfolio,fresh:boolean){
   wallet=p;
   pending.reconcile(p);
+  if(submission)showInclusion(p);
   $("overview").hidden=false;
   $("settings").hidden=false;
   const chains=new Set([...p.balances.values(),...p.margin.values(),...p.staking.values()].map(x=>x.chain));
@@ -189,7 +196,9 @@ function render(p:Portfolio,fresh:boolean){
 function stop(){
   active.abort();
   active=new AbortController();
+  revision++;
   reviewed=undefined;
+  $("simulation").hidden=true;
   $("send").hidden=true;
 }
 function start(){
@@ -216,52 +225,150 @@ function manage(open:boolean){
   if(!open && wallet){render(wallet,false);start();}
 }
 function clearRelay(){
+  revision++;
   reviewed=undefined;
+  submission=undefined;
   $("send").hidden=true;
+  $("simulation").hidden=true;
+  $("estimate").textContent="";
   $("details").textContent="";
   $("receipt").textContent="";
+  $("receipt").dataset.settled="no";
 }
+function relayError(error:unknown){
+  if(error instanceof Error && error.name==="AbortError")return;
+  $("receipt").textContent=error instanceof Error && !(error instanceof SyntaxError) && !(error instanceof TypeError)?
+    error.message:"Cannot read this plan or transaction. Check both input files.";
+}
+function loadLocal(kind:"plan"|"signed"){
+  const input=$<HTMLInputElement>(kind+"-file");
+  $("load-"+kind).onclick=()=>input.click();
+  input.onchange=()=>{
+    const file=input.files?.[0];
+    input.value="";
+    if(!file)return;
+    clearRelay();
+    const rev=revision;
+    const text=$<HTMLTextAreaElement>(kind);
+    text.value="";
+    void (async()=>{
+      check(file.size>0 && file.size<=text.maxLength,"File size is outside the allowed range");
+      const value=(await file.text()).trim();
+      if(rev!==revision)return;
+      if(kind==="signed")fromBase64(value);
+      else check(JSON.parse(value)?.message?.packet,"Expected an IBC relay plan");
+      text.value=value;
+    })().catch(e=>{if(rev===revision)relayError(e);});
+  };
+}
+
 async function review(){
   clearRelay();
+  const rev=revision;
   const plan:RelayPlan=JSON.parse($<HTMLTextAreaElement>("plan").value);
   const tx=fromBase64($<HTMLTextAreaElement>("signed").value.trim());
   const chain=config.chains[plan.chain_id];
-  check(chain && plan.network===chain.network && plan.message.signer.startsWith(chain.hrp+"1"),"Signer or chain mismatch");
+  const signer=plan.message.signer;
+  check(chain && plan.network===chain.network && signer.slice(0,signer.lastIndexOf("1"))===chain.hrp,"Signer or chain mismatch");
   const fee=reviewSigned(plan,tx);
   const packet=plan.message.packet;
   const transfer=JSON.parse(new TextDecoder("utf8",{fatal:true}).decode(fromBase64(packet.data)));
-  check(typeof transfer.amount==="string" && /^\d+$/.test(transfer.amount) &&
-    (!transfer.memo || (typeof transfer.memo==="string" && /^[ -~]{1,2048}$/.test(transfer.memo))) &&
+  check(typeof transfer.amount==="string" && /^[1-9]\d{0,77}$/.test(transfer.amount) &&
+    (transfer.memo===undefined || (typeof transfer.memo==="string" && /^[ -~]{0,2048}$/.test(transfer.memo))) &&
     [transfer.sender,transfer.receiver,transfer.denom].every(v=>typeof v==="string" && /^[!-~]{1,256}$/.test(v)),"Unreadable transfer");
-  const previous=$<HTMLTextAreaElement>("signed").value;
-  const original=$<HTMLTextAreaElement>("plan").value;
-  const signal=active.signal;
   const effects=new Map<string,bigint>();
-  const derive=await hasher();
-  const sender=hex(derive(chain.coin,rawAddress(plan.message.signer)));
+  const [derive,hash]=await Promise.all([hasher(),transactionHash(tx)]);
+  if(rev!==revision)return;
+  const sender=hex(derive(chain.coin,rawAddress(signer)));
   check(wallet && !wallet.profile.privateMode,"Relay unavailable for this profile");
+  check(!pending.records.has(hash),"This transaction is already pending");
   for(const [id,holding] of wallet.balances){
     if(holding.owner===sender && holding.chain===plan.chain_id &&
        wallet.metadata.get(holding.value.denom_id)?.raw_denom===fee.denom)effects.set(id,-BigInt(fee.amount));
   }
-  const simulation=await client.submit(plan.chain_id,tx,true,signal);
-  signal.throwIfAborted();
-  if(previous!==$<HTMLTextAreaElement>("signed").value || original!==$<HTMLTextAreaElement>("plan").value)return;
-  check(simulation.code===0 && simulation.gas_used>0n,"Transaction simulation failed");
-  check(simulation.gas_used<=fee.gas,"Gas limit below simulated usage");
   $("details").textContent=[
     plan.network+" · "+plan.message["@type"].split(".").at(-1),
     packet.source_channel+" → "+packet.destination_channel+" · packet #"+packet.sequence,
     transfer.amount+" "+transfer.denom+" (base units)",
-    "Sender "+transfer.sender,"Receiver "+transfer.receiver,"Relayer "+plan.message.signer,
+    "Sender "+transfer.sender,"Receiver "+transfer.receiver,"Relayer "+signer,
     "Proof height "+plan.message.proof_height.revision_number+"-"+plan.message.proof_height.revision_height,
     "Timeout height "+packet.timeout_height.revision_number+"-"+packet.timeout_height.revision_height,
     "Timeout timestamp (ns) "+packet.timeout_timestamp,
     ...(transfer.memo?["Packet memo "+JSON.stringify(transfer.memo)]:[]),
-    "Fee "+fee.amount+" "+fee.denom,"Gas "+simulation.gas_used+" / "+fee.gas+" · sequence "+fee.sequence,
+    "Fee "+fee.amount+" "+fee.denom+(plan.fee?"":" · plan has no fee quote"),
+    "Gas limit "+fee.gas+" · account sequence "+fee.sequence,
+    "Transaction hash "+hash,
+    "The message matches the plan. Check the chain and signature in your signer.",
   ].join("\n");
-  reviewed={chain:plan.chain_id,tx,effects};
-  $("send").hidden=false;
+  reviewed={chain:plan.chain_id,tx,effects,gas:fee.gas,hash,ready:false};
+  $("simulation").hidden=false;
+  $<HTMLButtonElement>("simulate").disabled=false;
+  $("details").scrollIntoView({block:"nearest"});
+}
+
+async function simulate(){
+  const item=reviewed;
+  const button=$<HTMLButtonElement>("simulate");
+  if(!item || item.ready || button.disabled)return;
+  button.disabled=true;
+  $("receipt").textContent="";
+  $("estimate").textContent="Simulating with a blank signature…";
+  try{
+    const result=await client.submit(item.chain,item.tx,true,active.signal);
+    if(item!==reviewed)return;
+    check(result.code===0 && result.gas_used>0n,"Transaction simulation failed");
+    check(result.gas_used<=item.gas,"Gas limit below simulated usage");
+    item.ready=true;
+    $("estimate").textContent="Estimated gas "+result.gas_used+" / "+item.gas+
+      ". Broadcasting shares your signed transaction with the service.";
+    $("simulation").hidden=true;
+    $("send").hidden=false;
+    $("send").scrollIntoView({block:"nearest"});
+  }catch(error){
+    if(item===reviewed){
+      $("estimate").textContent="";
+      button.disabled=false;
+      relayError(error);
+    }
+  }
+}
+
+function showInclusion(p:Portfolio){
+  const sent=submission;
+  if(!sent)return;
+  for(const head of p.history)for(const tx of head.entries){
+    if(tx.chain_id!==sent.chain || hex(tx.tx_hash)!==sent.hash)continue;
+    submission=undefined;
+    $("receipt").textContent=(tx.code?"Transaction failed with code "+tx.code:"Transaction included")+
+      " at height "+tx.height+" on "+network(tx.chain_id)+". Check the packet status in Transfers. "+sent.hash;
+    $("receipt").dataset.settled=tx.code?"no":"yes";
+    return;
+  }
+}
+
+async function broadcast(){
+  const item=reviewed;
+  if(!item?.ready)return;
+  reviewed=undefined;
+  $("send").hidden=true;
+  $<HTMLTextAreaElement>("signed").value="";
+  const sent={chain:item.chain,hash:item.hash};
+  submission=sent;
+  $("receipt").textContent="Submitting signed packet… "+sent.hash;
+  try{
+    await pending.broadcast(client,item.chain,item.tx,item.effects,active.signal);
+    if(sent!==submission)return;
+    $("receipt").textContent="CheckTx accepted · inclusion pending · "+sent.hash;
+    if(wallet)showInclusion(wallet);
+  }catch(error){
+    if(sent!==submission)return;
+    if(error instanceof RejectedTransaction){
+      submission=undefined;
+      relayError(error);
+    }else{
+      $("receipt").textContent="Submission unconfirmed. Check this transaction hash before retrying. "+sent.hash;
+    }
+  }
 }
 
 async function main(){
@@ -320,21 +427,19 @@ async function main(){
       $("verified").textContent="Verified at state height "+(BigInt(header.height)-1n)+" · "+amount+" "+denom+" (base units)";
     })().catch(report);
   };
-  $("review").onsubmit=event=>{event.preventDefault();void review().catch(report);};
+  loadLocal("plan");loadLocal("signed");
+  $("review").onsubmit=event=>{event.preventDefault();void review().catch(relayError);};
   $("review").oninput=clearRelay;
-  $("send").onclick=()=>{
-    if(!reviewed)return;
-    const {chain,tx,effects}=reviewed;
-    reviewed=undefined;$("send").hidden=true;
-    $<HTMLTextAreaElement>("signed").value="";
-    $("receipt").textContent="Submitting signed packet…";
-    void pending.broadcast(client,chain,tx,effects,active.signal)
-      .then(hash=>{$("receipt").textContent="CheckTx accepted · inclusion pending · "+hash;})
-      .catch(()=>{$("receipt").textContent="Submission unconfirmed. Check the transaction hash before retrying.";});
-  };
+  $("simulate").onclick=()=>void simulate();
+  $("send").onclick=()=>void broadcast();
   document.addEventListener("visibilitychange",()=>document.hidden?stop():start());
   window.addEventListener("pagehide",stop);
   wallet=saved?.profile.network===config.api?saved:undefined;
+  if(location.hash==="#relay" && wallet && !wallet.profile.privateMode){
+    page="relay";
+    $("connect").textContent="Relay access";
+    $("open-tab").hidden=true;
+  }
   manage(!wallet);
   performance.mark("portfolio-rendered");
 }

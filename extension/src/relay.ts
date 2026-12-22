@@ -4,6 +4,7 @@ import {Reader,variable,check,hex} from "./wire.ts";
 import {rawAddress} from "./key.ts";
 import type {Client} from "./client.ts";
 import type {Portfolio} from "./portfolio.ts";
+import type {CrossChainJourney} from "./schema.ts";
 
 const text=new TextEncoder();
 const utf8=new TextDecoder("utf8",{fatal:true});
@@ -18,6 +19,22 @@ export interface RelayPlan {
     "@type":string; packet:Packet; proof_height:Height; signer:string;
     proof_commitment?:string; proof_acked?:string; proof_unreceived?:string;
     acknowledgement?:string; next_sequence_recv?:string;
+  };
+}
+
+// A wallet export contains only locators. Local tools select trusted nodes
+// and verify whether a particular action is currently possible.
+export function packetReference(j:CrossChainJourney) {
+  if(j.ibc_acknowledged || !j.ibc_send_height || !/^[0-9a-f]{64}$/i.test(j.ibc_send_tx))return;
+  const id=/^ibc\/([1-9]\d{0,4})\/transfer\/(channel-(?:0|[1-9]\d{0,19}))\/([1-9]\d{0,19})$/
+    .exec(new TextDecoder().decode(j.ibc_id));
+  if(!id || Number(id[1])>65535 || BigInt(id[3])>=1n<<64n)return;
+  const ack=j.ibc_ack_height && /^[0-9a-f]{64}$/i.test(j.ibc_ack_tx)?
+    {height:String(j.ibc_ack_height),hash:j.ibc_ack_tx}:null;
+  if(ack?!["COMPLETED","AWAITING_REFUND"].includes(j.stage):j.stage!=="IBC_IN_FLIGHT")return;
+  return {
+    source_id:Number(id[1]),channel:id[2],sequence:id[3],
+    packet:{height:String(j.ibc_send_height),hash:j.ibc_send_tx},ack
   };
 }
 
@@ -142,25 +159,33 @@ export async function signRelay(plan:RelayPlan,authInfo:Uint8Array,accountNumber
 
 // Optimistic overlays never mutate the confirmed IndexedDB snapshot. An
 // unsuccessful CheckTx, observed hash, or expiry removes the overlay.
+export async function transactionHash(tx:Uint8Array) {
+  return hex(new Uint8Array(await crypto.subtle.digest("SHA-256",Uint8Array.from(tx))));
+}
+export class RejectedTransaction extends Error {}
 export class Pending {
-  records=new Map<string,{effects:Map<string,bigint>;until:number}>();
+  records=new Map<string,{chain:number;effects:Map<string,bigint>;until:number}>();
   async broadcast(client:Client,chain:number,tx:Uint8Array,effects:Map<string,bigint>,signal:AbortSignal){
-    const hash=hex(new Uint8Array(await crypto.subtle.digest("SHA-256",Uint8Array.from(tx))));
+    const hash=await transactionHash(tx);
+    signal.throwIfAborted();
     check(!this.records.has(hash),"Already pending");
-    this.records.set(hash,{effects:new Map(effects),until:Date.now()+90000});
+    this.records.set(hash,{chain,effects:new Map(effects),until:Date.now()+90000});
     try{
       const result=await client.submit(chain,tx,false,signal);
-      check(result.code===0,"CheckTx rejected this transaction (code "+result.code+")");
+      if(result.code!==0)throw new RejectedTransaction("CheckTx rejected this transaction (code "+result.code+")");
       return hash;
     }catch(e){this.records.delete(hash);throw e;}
   }
   reconcile(p:Portfolio,now=Date.now()){
-    for(const head of p.history)for(const tx of head.entries)this.records.delete(hex(tx.tx_hash));
+    for(const head of p.history)for(const tx of head.entries){
+      const hash=hex(tx.tx_hash);
+      if(this.records.get(hash)?.chain===tx.chain_id)this.records.delete(hash);
+    }
     for(const [hash,r] of this.records)if(now>=r.until)this.records.delete(hash);
   }
   estimate(id:string,confirmed:bigint){
     let value=confirmed;
-    for(const r of this.records.values())value+=r.effects.get(id)??0n;
+    for(const r of this.records.values())if(r.until>Date.now())value+=r.effects.get(id)??0n;
     return value;
   }
 }

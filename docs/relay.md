@@ -40,7 +40,7 @@ Use your own synchronized nodes or explicitly trusted gateways. The signing chai
 
 ## 2. Recover the packet
 
-Open **Transfers → Save packet references**. Keep the resulting file private. Set `JOURNEY` to its local path. The default generated route assumes local source RPC and REST ports 26657 and 1317 and destination ports 36657 and 11317. Override them with `--endpoints my-endpoints.local.json`, keyed by the full network names, each with `rpc` and `rest` fields. Use HTTPS or loopback.
+Open **Transfers → Save packet references**. The action appears for sends in flight and destination acknowledgements that have not reached the source. Timed-out, refunded and already acknowledged packets have no export action. A cached status can be stale. Always confirm current eligibility with the planner. Keep the resulting file private. Set `JOURNEY` to its local path. The default generated route assumes local source RPC and REST ports 26657 and 1317 and destination ports 36657 and 11317. Override them with `--endpoints my-endpoints.local.json`, keyed by the full network names, each with `rpc` and `rest` fields. Use HTTPS or loopback.
 
 ### From a wallet export in one command
 
@@ -118,7 +118,9 @@ Use a compatible DIRECT signer. For a chain CLI exposing the [SDK signing flags]
 
 Wallet integrators can use [signRelay](../extension/src/relay.ts) with a user-controlled signer callback. The included popup imports a plan and signed TxRaw. It reconstructs the precise single-message body, rejects extra messages and unsupported auth fields, and displays the actual fee. TxRaw does not itself carry the signer's chain ID or account number. The popup cannot independently authenticate the signature or the proof's root from those bytes.
 
-In the popup select Relay, request relay access, load the plan and base64 transaction, and choose Review and simulate. The planner records the expected fee and gas limit when supplied. The popup checks these against the signed transaction. It sends a copy with a zero-filled signature of the same length for gas estimation. This shares the message, packet data, proof, public key and fee. The [standard SDK simulation path](https://github.com/cosmos/cosmos-sdk/blob/v0.50.13/x/auth/ante/sigverify.go) skips signature verification. An estimate cannot establish that a signature is valid. Some custom chains may reject placeholders. If so, verify locally with the chain CLI.
+1. In the popup select **Relay**. Choose **Open in a tab** to keep the page around while using other tools. Request relay access before simulation if the deployment uses access tokens.
+2. Load `plan.json` and `signed.b64` or paste their contents. Choose **Review locally**. Check the signing chain, channel pair, packet, transfer, memo, proof and timeout heights, relayer, fee, gas limit and transaction hash. The planner records the expected fee and gas limit when supplied. The popup checks those against the signed transaction. No transaction bytes leave the extension at this step.
+3. Choose **Simulate without signature**. It sends a copy with a zero-filled signature of the same length for gas estimation. This shares the message, packet data, proof, public key and fee. The [standard SDK simulation path](https://github.com/cosmos/cosmos-sdk/blob/v0.50.13/x/auth/ante/sigverify.go) skips signature verification. An estimate cannot establish that a signature is valid. Some custom chains may reject placeholders. If so, verify locally with the chain CLI. Editing either input invalidates the simulation.
 
 **Broadcast signed transaction** sends the original signed bytes to the configured indexer. A party holding them may submit the transaction. Use a trusted service and check all details before choosing Broadcast. The demo and default read-only service cannot submit transactions.
 

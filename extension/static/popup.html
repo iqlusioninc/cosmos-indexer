@@ -59,16 +59,29 @@
       <p id="verified" role="status"></p>
     </details>
     <section id="relay" hidden>
-      <h2>Relay an IBC packet</h2>
-      <p class="note">Import a local plan and signed transaction. Simulation shares the packet, proof and fee with the service. Your signature stays here until you choose Broadcast.</p>
+      <div class="inline"><h2>Relay an IBC packet</h2><a href="popup.html#relay" id="open-tab" target="_blank" rel="noreferrer">Open in a tab</a></div>
+      <p class="note">Use the local relay tool to verify a packet and prepare a plan. Sign with your wallet. Never import keys, a seed phrase or a keyring file.</p>
       <form id="review">
-        <label for="plan">Relay plan JSON</label>
-        <textarea id="plan" required rows="2" spellcheck="false" autocomplete="off"></textarea>
-        <label for="signed">Signed TxRaw in base64</label>
-        <textarea id="signed" required rows="2" spellcheck="false" autocomplete="off"></textarea>
-        <button class="primary">Review and simulate</button>
+        <div class="inline">
+          <label for="plan">Relay plan JSON</label>
+          <button type="button" class="ghost" id="load-plan">Load plan.json</button>
+          <input id="plan-file" type="file" accept=".json,application/json" hidden>
+        </div>
+        <textarea id="plan" required rows="2" maxlength="524288" spellcheck="false" autocomplete="off"></textarea>
+        <div class="inline">
+          <label for="signed">Signed TxRaw in base64</label>
+          <button type="button" class="ghost" id="load-signed">Load signed.b64</button>
+          <input id="signed-file" type="file" accept=".b64,.txt,text/plain" hidden>
+        </div>
+        <textarea id="signed" required rows="2" maxlength="350000" spellcheck="false" autocomplete="off"></textarea>
+        <button class="primary">Review locally</button>
       </form>
-      <div id="details"></div>
+      <div id="details" aria-live="polite"></div>
+      <section id="simulation" hidden>
+        <p class="note">Check the message, route, timeout and fee above. Simulation shares the packet, proof, public key and fee with the service. It replaces your signature with zeroes.</p>
+        <button id="simulate" type="button" class="primary">Simulate without signature</button>
+      </section>
+      <div id="estimate" role="status"></div>
       <button id="send" class="primary" hidden>Broadcast signed transaction</button>
       <div id="receipt" role="status"></div>
     </section>

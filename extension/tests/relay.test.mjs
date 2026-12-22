@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {ibcBody,signRelay,reviewSigned,Pending} from "../dist/relay.js";
+import {ibcBody,signRelay,reviewSigned,Pending,packetReference} from "../dist/relay.js";
 import {hex,variable,decode,encode} from "../dist/wire.js";
 import {Client} from "../dist/client.js";
 
@@ -95,9 +95,26 @@ test("optimistic overlay is cleared on CheckTx errors, inclusion and expiry",asy
   const hash=await broadcast(0);
   assert.equal(pending.estimate("atom",15n),12n);
   await assert.rejects(broadcast(0),/pending/);
-  pending.reconcile({history:[{entries:[{tx_hash:Buffer.from(hash,"hex")}]}]});
+  pending.reconcile({history:[{entries:[{chain_id:2,tx_hash:Buffer.from(hash,"hex")}]}]});
+  assert.equal(pending.estimate("atom",15n),12n);
+  pending.reconcile({history:[{entries:[{chain_id:1,tx_hash:Buffer.from(hash,"hex")}]}]});
   assert.equal(pending.estimate("atom",12n),12n);
   await broadcast(0);
   pending.reconcile({history:[]},Date.now()+92000);
   assert.equal(pending.records.size,0);
+});
+test("export requires unresolved packet references from the correct stage",()=>{
+  const j={ibc_id:new TextEncoder().encode("ibc/1/transfer/channel-141/42"),
+    ibc_send_height:22n,ibc_send_tx:"ef".repeat(32),stage:"IBC_IN_FLIGHT"};
+  const packet=packetReference(j);
+  assert.deepEqual(packet,{source_id:1,channel:"channel-141",sequence:"42",
+    packet:{height:"22",hash:j.ibc_send_tx},ack:null});
+  for(const stage of ["TIMED_OUT","REFUNDED","AWAITING_ACK","COMPLETED","ACKNOWLEDGED"]){
+    assert.equal(packetReference({...j,stage}),undefined);
+  }
+  for(const stage of ["COMPLETED","AWAITING_REFUND"]){
+    const ack={...j,stage,ibc_ack_height:500n,ibc_ack_tx:"bd".repeat(32)};
+    assert.deepEqual(packetReference(ack).ack,{height:"500",hash:ack.ibc_ack_tx});
+    assert.equal(packetReference({...ack,ibc_acknowledged:true}),undefined);
+  }
 });
