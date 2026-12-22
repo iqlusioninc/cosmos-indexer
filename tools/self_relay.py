@@ -31,7 +31,7 @@ def reference(record):
     return int(record["height"]), record["hash"]
 
 
-def plan_relay(mode, record, signer, fee, gas, out, endpoints=None, legacy=False):
+def plan_relay(mode, record, signer, fee, gas, out, endpoints=None, legacy=False, config=route.CONFIG):
     require(mode in ("recv", "ack", "timeout"), "unknown relay action")
     require(not out.exists() and not out.is_symlink() and out.parent.is_dir(), "use a fresh output directory")
     require(isinstance(record, dict) and set(record) == {"source_id","channel","sequence","packet","ack"} and
@@ -41,7 +41,7 @@ def plan_relay(mode, record, signer, fee, gas, out, endpoints=None, legacy=False
     channel = record["channel"]
     send = reference(record["packet"])
     acknowledgement = reference(record["ack"]) if mode == "ack" else None
-    selected = route.select(*route.read_config(), record["source_id"], channel, endpoints)
+    selected = route.select(*route.read_config(config), record["source_id"], channel, endpoints)
     src, dst = selected["source"], selected["destination"]
     signing = dst if mode == "recv" else src
     decode(signer, signing["hrp"])
@@ -80,6 +80,8 @@ def main():
     parser.add_argument("--gas-limit", type=int, required=True)
     parser.add_argument("--out", type=Path, required=True, help="new private directory under an existing parent")
     parser.add_argument("--endpoints", type=Path, help="trusted local JSON map of networks to rpc and rest")
+    parser.add_argument("--config", type=Path, default=route.CONFIG,
+                        help="trusted local directory with chains.json and routes.json")
     parser.add_argument("--legacy", action="store_true", help="base64 Comet event attributes on both chains")
     args = parser.parse_args()
     try:
@@ -87,7 +89,7 @@ def main():
         end = json.loads(args.endpoints.read_bytes()) if args.endpoints else None
         require(not args.endpoints or isinstance(end, dict), "invalid trusted endpoint map")
         review = plan_relay(args.action, json.loads(args.journey.read_bytes()), args.signer, args.fee,
-                            args.gas_limit, args.out, end, args.legacy)
+                            args.gas_limit, args.out, end, args.legacy, args.config)
     except urllib.error.HTTPError as exc:
         parser.error(f"gateway returned HTTP {exc.code}. Check the packet and client state.")
     except urllib.error.URLError:

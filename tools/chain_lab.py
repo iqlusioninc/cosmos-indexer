@@ -28,7 +28,6 @@ from storage import Directory, canonical, publish, require, run
 PLUGIN = str(Path("target/debug/cosmos-adr038").resolve())
 AUDIT = str(Path("target/debug/cosmos-audit").resolve())
 SOURCE = str(Path("target/debug/cosmos-source").resolve())
-RPC = "tcp://127.0.0.1:26657"
 PORT = 18080
 PROFILES = {
     # The IDs match the catalog. These chain IDs and assets are local only.
@@ -45,6 +44,7 @@ class Chain:
         self.root = root
         self.home = root / name
         self.name = name
+        self.rpc_port = 26657
         self.id, self.network, self.hrp, self.bond, self.decimals, self.fee = PROFILES[name]
         self.spool = root / "spool"
         self.spool.mkdir()
@@ -73,6 +73,10 @@ class Chain:
 
     def amount(self, coins):
         return str(coins*10**self.decimals)+self.bond
+
+    @property
+    def rpc(self):
+        return f"tcp://127.0.0.1:{self.rpc_port}"
 
     def cli(self, *args):
         proc = subprocess.run([self.binary, *args, "--home", self.home], env=self.env,
@@ -116,6 +120,7 @@ class Chain:
         for name in ("validator", "recipient"):
             self.cli("keys", "add", name, "--no-backup", *keys)
         addr = self.cli("keys", "show", "validator", "-a", *keys).decode()
+        self.sender = addr
         self.validator = self.cli("keys", "show", "validator", "-a", "--bech", "val", *keys).decode()
         self.owner = self.cli("keys", "show", "recipient", "-a", *keys).decode()
         decode(addr, self.hrp)
@@ -159,7 +164,7 @@ class Chain:
         self.stack.callback(stop, self.proc)
         def ready():
             require(self.proc.poll() is None, "node stopped during startup")
-            status, raw = call(26657, "/status")
+            status, raw = call(self.rpc_port, "/status")
             if status != 200:
                 return False
             result = json.loads(raw)["result"]
@@ -167,9 +172,9 @@ class Chain:
             return int(result["sync_info"]["latest_block_height"]) >= 4
         eventually(ready, 45)
 
-    def export(self):
+    def seed_data(self):
         if self.name == "dydx":
-            status, raw = call(26657, "/abci_info")
+            status, raw = call(self.rpc_port, "/abci_info")
             require(status == 200, "could not read the application's commitment")
             app = json.loads(raw)["result"]["response"]
             digest = app["last_block_app_hash"]
@@ -177,7 +182,7 @@ class Chain:
                 digest = base64.b64decode(digest,validate=True).hex()
             require(len(bytes.fromhex(digest)) == 32, "invalid application hash")
         if self.capture == "comet":
-            status, raw = call(26657, "/status")
+            status, raw = call(self.rpc_port, "/status")
             require(status == 200, "could not get committed tip")
             info = json.loads(raw)["result"]["sync_info"]
             tip = dict(network=self.network, chain_id=self.id, height=int(info["latest_block_height"]),
@@ -205,17 +210,22 @@ class Chain:
             fmt = "sdk"
         data = io.BytesIO()
         seed.convert(self.profile, tip, export, fmt, data)
-        subprocess.run([ORIGIN, "seed", self.registry, self.root/"writer", self.root/"archive"],
-                       input=data.getvalue(), check=True)
         for file in blocks:
             file.unlink()
-        print(fmt, "export seeded at height", tip["height"], flush=True)
-        return tip["height"]
+        print(self.network, fmt, "export at height", tip["height"], flush=True)
+        return tip["height"], data.getvalue()
+
+    def export(self):
+        height, data = self.seed_data()
+        subprocess.run([ORIGIN, "seed", self.registry, self.root/"writer", self.root/"archive"],
+                       input=data, check=True)
+        return height
 
     def submit(self, signer, *args, gas=500000):
-        info = json.loads(self.cli("tx", *args, "--chain-id", self.network, "--node", RPC,
+        fee = (self.fee*gas+499999)//500000
+        info = json.loads(self.cli("tx", *args, "--chain-id", self.network, "--node", self.rpc,
                                    "--from", signer, "--keyring-backend", "test", "--gas", str(gas),
-                                   "--fees", str(self.fee)+self.bond, "--broadcast-mode", "sync", "-o", "json", "-y"))
+                                   "--fees", str(fee)+self.bond, "--broadcast-mode", "sync", "-o", "json", "-y"))
         require(int(info["code"]) == 0, "transaction rejected by local node " + str(info.get("raw_log")))
         return info["txhash"].lower()
 

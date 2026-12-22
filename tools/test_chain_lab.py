@@ -6,6 +6,14 @@ import chain_lab
 
 
 class Harness(unittest.TestCase):
+    def test_gas_price_survives_multisend(self):
+        chain = chain_lab.Chain.__new__(chain_lab.Chain)
+        chain.fee,chain.bond,chain.network,chain.rpc_port = 500000,"stake","test",26657
+        with patch.object(chain, "cli", return_value=b'{"code":0,"txhash":"AA"}') as call:
+            self.assertEqual(chain.submit("validator","bank","multi-send",gas=9000000), "aa")
+            args=call.call_args.args
+            self.assertEqual(args[args.index("--fees")+1],"9000000stake")
+
     def test_fanout_uses_distinct_recipients_and_confirms_each_batch(self):
         owners = set()
         receipts = {}

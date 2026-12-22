@@ -148,8 +148,9 @@ jobs:
         with:
           node-version: "26"
           package-manager-cache: false
-      - name: Run a released Gaia node through export, plugin, three brokers, wallet and recovery
-        timeout-minutes: 12
+      - name: Prepare the pinned node and SDK plugin
+        id: node_tools
+        timeout-minutes: 5
         run: |
           export GAIAD="$RUNNER_TEMP/gaiad"
           curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location \
@@ -158,10 +159,30 @@ jobs:
           echo "ba91427613508982fd1360b83f35192f68c9656669a5c1693ee5a540bba8a461  $GAIAD" | sha256sum -c -
           chmod 700 "$GAIAD"
           (cd services/adr038 && go build -trimpath -mod=readonly -o ../../target/debug/cosmos-adr038 .)
-          /usr/bin/python3 -u tools/chain_lab.py gaia "$GAIAD" ${PARITY_ARGS}
+      - name: Deliver and time out packets across two Gaia networks with independent witnesses
+        if: github.event_name == 'pull_request' || contains(github.event.head_commit.message, '[ibc]')
+        timeout-minutes: 9
+        run: |
+          curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location \
+            --max-time 90 --retry 2 https://github.com/informalsystems/hermes/releases/download/v1.13.3/hermes-v1.13.3-x86_64-unknown-linux-gnu.tar.gz \
+            -o "$RUNNER_TEMP/hermes.tar.gz"
+          echo "3582136824ac1984c8884b310c63940a1489f091fa45faca38ed80e5dfe7d51b  $RUNNER_TEMP/hermes.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/hermes.tar.gz" -C "$RUNNER_TEMP" hermes
+          mkdir -p target/relay
+          for cmd in verify update; do
+            (cd services/proofs && go build -mod=readonly -trimpath -o "../../target/relay/cosmos-$cmd" "./cmd/$cmd")
+          done
+          export PATH="$PWD/target/relay:$PATH"
+          /usr/bin/python3 -u tools/ibc_lab.py "$RUNNER_TEMP/gaiad" "$RUNNER_TEMP/hermes"
+      - name: Run a released Gaia node through export, plugin, three brokers, wallet and recovery
+        if: "!cancelled() && steps.node_tools.outcome == 'success'"
+        timeout-minutes: 12
+        run: /usr/bin/python3 -u tools/chain_lab.py gaia "$RUNNER_TEMP/gaiad" ${PARITY_ARGS}
       - name: Check the released Injective daemon over height-pinned Comet queries
         timeout-minutes: 12
-        if: github.event_name == 'pull_request' || contains(github.event.head_commit.message, '[chains]') || contains(github.event.head_commit.message, '[inj]')
+        if: >-
+          !cancelled() && steps.node_tools.outcome == 'success' &&
+          (github.event_name == 'pull_request' || contains(github.event.head_commit.message, '[chains]') || contains(github.event.head_commit.message, '[inj]'))
         run: |
           curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location \
             --max-time 90 --retry 2 https://github.com/InjectiveFoundation/injective-core/releases/download/v1.21.1-1796733962/linux-amd64.zip \
