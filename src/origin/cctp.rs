@@ -51,6 +51,25 @@ pub fn evm_address(w: &[u8]) -> Result<&[u8]> {
     ensure!(w.len() == 32 && w[..12] == [0; 12], "invalid EVM address");
     Ok(&w[12..])
 }
+
+// Unlike ABI address fields, mintRecipient is an arbitrary bytes32. Preserve
+// every bit when matching attestations. Keep canonical spool records readable.
+pub(crate) fn recipient_word(raw: &[u8]) -> Result<Vec<u8>> {
+    ensure!(raw.len() == 32, "invalid mint recipient");
+    Ok(if raw[..12] == [0; 12] {
+        &raw[12..]
+    } else {
+        raw
+    }
+    .to_vec())
+}
+
+// TokenMessengerV2 calls AddressUtils.toAddress when minting on EVM.
+// https://github.com/circlefin/evm-cctp-contracts/blob/master/src/messages/v2/AddressUtils.sol
+fn mint_owner(word: &[u8]) -> Result<&[u8]> {
+    ensure!(matches!(word.len(), 20 | 32), "invalid recipient length");
+    Ok(&word[word.len() - 20..])
+}
 fn dynamic(bytes: &[u8], offset_word: usize) -> Result<&[u8]> {
     let offset = small(word(bytes, offset_word)?)? as usize;
     ensure!(offset == (offset_word + 1) * 32);
@@ -78,7 +97,7 @@ impl Burn {
             burn: self.id.clone(),
             participants: vec![
                 state::address(coin, &self.depositor)?,
-                state::address(60, &self.recipient)?,
+                state::address(60, mint_owner(&self.recipient)?)?,
             ],
         })
     }
@@ -119,7 +138,7 @@ pub fn burn(domain: u32, log: &Log, token: &str) -> Result<Option<Burn>> {
     Ok(Some(Burn {
         id,
         token: unhex(&log.topics[1])?,
-        recipient: evm_address(word(&data, 1)?)?.to_vec(),
+        recipient: recipient_word(word(&data, 1)?)?,
         depositor: evm_address(&unhex(&log.topics[2])?)?.to_vec(),
         amount: amount(word(&data, 0)?)?.to_string(),
         max_fee: amount(word(&data, 5)?)?.to_string(),
@@ -150,7 +169,7 @@ pub fn message_burn(id: BurnId, message: &[u8]) -> Result<Burn> {
     Ok(Burn {
         id,
         token: message[152..184].to_vec(),
-        recipient: evm_address(&message[184..216])?.to_vec(),
+        recipient: recipient_word(&message[184..216])?,
         depositor,
         amount: amount(&message[216..248])?.to_string(),
         max_fee: amount(&message[280..312])?.to_string(),
@@ -200,7 +219,7 @@ pub fn mint(log: &Log) -> Result<Option<Mint>> {
     Ok(Some(Mint {
         domain,
         nonce: log.topics[2].clone(),
-        owner: evm_address(&body[36..68])?.to_vec(),
+        owner: mint_owner(&body[36..68])?.to_vec(),
         net,
     }))
 }

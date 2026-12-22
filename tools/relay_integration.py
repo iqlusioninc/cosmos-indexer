@@ -172,7 +172,7 @@ def main():
             for mode in ("recv", "ack", "timeout"):
                 for tamper in (False, True):
                     http.gateway = Gateway(proofs, mode, tamper)
-                    run(work, f"http://127.0.0.1:{http.server.server_port}", http.gateway)
+                    run(work, f"http://127.0.0.1:{http.server_port}", http.gateway)
                 print(f"{mode} prepared and wrong root rejected by packaged native verifier")
         finally:
             http.shutdown()

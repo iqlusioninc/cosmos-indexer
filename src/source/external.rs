@@ -171,7 +171,7 @@ fn sol_burn(tx: &str, index: u32, event: &[u8]) -> Result<Option<Burn>> {
         token: body[..32].to_vec(),
         amount: u64::from_le_bytes(body[32..40].try_into()?).to_string(),
         depositor: body[40..72].to_vec(),
-        recipient: cctp::evm_address(&body[72..104])?.to_vec(),
+        recipient: cctp::recipient_word(&body[72..104])?,
         caller: body[140..172].to_vec(),
         max_fee: u64::from_le_bytes(body[172..180].try_into()?).to_string(),
         finality: u32::from_le_bytes(body[180..184].try_into()?),
@@ -417,6 +417,19 @@ mod tests {
         };
         assert!(cctp::burn(6, &log, &hex0(&[4; 20]))?.is_none());
         let burn = cctp::burn(6, &log, &hex0(&[3; 20]))?.unwrap();
+        let mut unusual = data;
+        unusual[32] = 1;
+        let full = cctp::burn(
+            6,
+            &Log {
+                data: hex0(&unusual),
+                ..log
+            },
+            &hex0(&[3; 20]),
+        )?
+        .unwrap();
+        assert_eq!(full.recipient.len(), 32);
+        assert_eq!(full.signal()?, burn.signal()?);
         let mut msg = vec![0; 376];
         msg[3] = 1;
         msg[7] = 6;
@@ -431,6 +444,11 @@ mod tests {
         msg[247] = 100;
         msg[248..280].copy_from_slice(&sender);
         msg[311] = 1;
+        assert!(full.attested(&msg)?.is_none());
+        msg[184] = 1;
+        assert!(burn.attested(&msg)?.is_none());
+        assert!(full.attested(&msg)?.is_some());
+        msg[184] = 0;
         Ok((burn, msg))
     }
     #[test]
@@ -467,6 +485,10 @@ mod tests {
         assert_eq!(b.amount, "123");
         assert_eq!(b.recipient, [2; 20]);
         assert_eq!(b.depositor, [1; 32]);
+        raw[88] = 1;
+        let full = sol_burn(&tx, 1, &raw)?.unwrap();
+        assert_eq!(full.recipient.len(), 32);
+        assert_eq!(full.signal()?, b.signal()?);
         raw[120] = 28;
         assert!(sol_burn(&tx, 1, &raw)?.is_none());
         Ok(())
