@@ -128,20 +128,43 @@ jobs:
         with:
           go-version: stable
           cache: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "26"
+          package-manager-cache: false
       - name: Exercise ABCI plugin and proof engines
         run: |
+          export RELAY_PROOF_FIXTURES="$RUNNER_TEMP/proofs.json"
           for module in adr038 proofs; do
             (
               cd services/$module
               go mod tidy
               git diff --exit-code -- go.mod go.sum
               go mod verify
-              go test -mod=readonly ./...
+              go test -mod=readonly -count=1 ./...
               go build -mod=readonly ./...
             )
           done
-          cd services/proofs
-          GOARCH=wasm GOOS=js go build -o "$RUNNER_TEMP/proof.wasm" ./cmd/wasm
+          mkdir -p target/relay
+          (
+            cd services/proofs
+            for cmd in verify header update; do
+              CGO_ENABLED=0 go build -trimpath -mod=readonly -o "../../target/relay/cosmos-$cmd" "./cmd/$cmd"
+            done
+            GOARCH=wasm GOOS=js go build -trimpath -mod=readonly -o "$RUNNER_TEMP/proof.wasm" ./cmd/wasm
+          )
+          node extension/tests/proof-wasm.mjs "$(go env GOROOT)/lib/wasm/wasm_exec.js" \
+            "$RUNNER_TEMP/proof.wasm" "$RELAY_PROOF_FIXTURES"
+          python3 tools/package_relay.py
+          python3 tools/relay_integration.py
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: self-relay-linux-amd64
+          path: |
+            target/cosmos-indexer-self-relay-linux-amd64.tar.gz
+            target/cosmos-indexer-self-relay-linux-amd64.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 14
 
   infrastructure:
     runs-on: ubuntu-24.04

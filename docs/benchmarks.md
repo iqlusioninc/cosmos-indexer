@@ -37,6 +37,8 @@ The [December 22 hosted core job](https://github.com/iqlusioninc/cosmos-indexer/
 
 In the same job one cached Chromium navigation populated the DOM in 25 ms and recorded first contentful paint at 40 ms. This missed the 10 ms goal. A [second run](https://github.com/iqlusioninc/cosmos-indexer/actions/runs/51174762702/job/158053577631) recorded 25 cached opens, with median DOM time of 20.4 ms and median FCP of 20 ms. At p95 these were 23 and 36 ms respectively. Chromium did not report an Element Timing entry for the holding. FCP can reflect page chrome. Neither metric proves that a populated holding was painted at that time.
 
+A [third run](https://github.com/iqlusioninc/cosmos-indexer/actions/runs/51176534096/job/158059684105) instrumented the first nonempty asset row with Element Timing. All 25 offline Chromium reloads reported a paint. Navigation to IndexedDB open started at a median of 15 ms. Median cache read completion was 19.4 ms, populated DOM 20.7 ms, FCP 32 ms and first holding paint **40 ms**. P95 holding paint was 44 ms. This misses the target even on cache hits. These are headless page reloads on a shared host, separate from a user clicking the toolbar action. The 30.60 second connection ramp in the same job again retained all 50,000 streams for 30 seconds.
+
 Run `target/release/cosmos-edge demo` with a sufficiently high file descriptor limit in an isolated environment. Build the extension first. Run the load client on loopback with its own matching descriptor limit.
 
 ```sh

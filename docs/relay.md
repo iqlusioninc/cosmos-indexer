@@ -4,7 +4,21 @@ You can recover a stalled transfer from the two chains without granting the inde
 
 This path supports unordered, open `transfer` channels with one zero-delay connection hop and active Tendermint clients. It excludes ordered channels, timeout-on-close, IBC v2, fee sponsorship, multisig and client recovery. Try it first on a local pair of test chains. Live transfers and proof interoperability require independent validation.
 
-## 1. Build the proof tools
+## 1. Obtain the proof tools
+
+Use Python 3.11 or later. On Linux AMD64, a successful [Verify run](https://github.com/iqlusioninc/cosmos-indexer/actions/workflows/check.yml) publishes a short-lived `self-relay-linux-amd64` artifact. Choose a commit you trust. The checksum bundled with the archive detects download corruption. It cannot authenticate the publisher. After extracting the artifact ZIP, run
+
+```sh
+sha256sum -c cosmos-indexer-self-relay-linux-amd64.tar.gz.sha256
+tar -xzf cosmos-indexer-self-relay-linux-amd64.tar.gz
+cd cosmos-indexer-self-relay
+export PATH="$PWD/target/relay:$PATH"
+umask 077
+work=$(mktemp -d)
+./cosmos-self-relay --help
+```
+
+Alternatively, build from a reviewed checkout.
 
 ```sh
 mkdir -p target/relay
@@ -38,7 +52,7 @@ python3 tools/self_relay.py "$ACTION" --journey "$JOURNEY" \
 work="$work/ready"
 ```
 
-Continue with [local review and signing](#4-sign-locally-and-review) only after the command succeeds. It creates a new private directory with `plan.json` and `unsigned.json` together after verifying the proof. Wallet exports supply only references. Network endpoints must come from the local configuration. The command never signs or submits a transaction.
+In the packaged version, `./cosmos-self-relay` also works in place of `python3 tools/self_relay.py`. Continue with [local review and signing](#4-sign-locally-and-review) only after the command succeeds. It creates a new private directory with `plan.json` and `unsigned.json` together after verifying the proof. Wallet exports supply only references. Network endpoints must come from the local configuration. The command never signs or submits a transaction.
 
 ### Inspect each step separately
 
