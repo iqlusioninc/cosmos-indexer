@@ -163,6 +163,7 @@ func prepare(t *testing.T, path *ibctesting.Path, send *abci.ExecTxResult, actio
 	require.NoError(t, err, "Cosmos SDK JSON decoding")
 	msgs := tx.GetMsgs()
 	require.Len(t, msgs, 1)
+	checkSubmission(t, signing, result, tx)
 	// ibctesting signs with the test app's in-memory account and its own
 	// fee policy. We exercise the exact message, including the proof bytes.
 	receipt, err := signing.SendMsgs(msgs...)

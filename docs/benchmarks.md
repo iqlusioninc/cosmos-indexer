@@ -64,6 +64,12 @@ Runs alternate browser order and include a newly started browser with a persiste
 * Run `python3 tools/broker_smoke.py` with the two debug builds, Jinja2, OpenSSL and `nats-server` on PATH. This uses a disposable three-member TLS cluster, simulates a stalled feed, stops the writer and the frame stream leader, then recovers a replica from an earlier signed checkpoint. [One hosted run](https://github.com/iqlusioninc/cosmos-indexer/actions/runs/51174762702/job/158053576909) returned to readiness at the next sequence in 115 ms after leader removal. This measures a local election. A public load balancer has separate detection and drain delays.
 * Run `python3 tools/soak.py --chains 1,2,3` on a replica under controlled synthetic load. Specify **every** enabled chain for launch. The default duration is seven days. It checks availability, height progression, lag, heartbeat and agreement between counter deltas and sequence changes. Retain the daily audit results too. An interrupted or stale sample fails the run.
 
+## Cosmos SDK and IBC integration
+
+The [December 22 SimApp run](https://github.com/iqlusioninc/cosmos-indexer/actions/runs/51181506256/job/158076932595) used ibc-go v8.8.0 with two local SDK apps. The self-relay planner recovered packet data from a send event, verified IAVL and multistore proofs and produced messages accepted by the SDK decoder. The apps committed a receive and acknowledgement for sequence 1, and a timeout for sequence 2. The test checked voucher credit, commitment removal and the sender's refund. Two ADR-038 plugins delivered 11 committed blocks. A separate LMDB reader matched both balances and packet outcomes.
+
+In the same job, 110 SDK bank multisends created 11,000 recipients. The auditor compared 10,000 distinct active addresses against the SDK's own gRPC bank service at height 111. All matched. A second replica with one deliberately modified amount reported 9,999 matches and one difference. Neither pass reported query errors. The two passes plus local setup took 8.23 seconds. The sample is synthetic, and the bank run covers a single SDK version. Reproduce both checks with [the simulation instructions](relay.md#test-against-two-local-chains).
+
 ## Release criteria
 
 | Phase | Evidence still required for launch |

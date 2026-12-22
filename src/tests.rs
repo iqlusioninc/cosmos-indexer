@@ -190,6 +190,30 @@ fn lookup_benchmark() -> Result<()> {
         .unwrap_or("10000".into())
         .parse::<u128>()?;
     ensure!(count > 0);
+    let profile = std::env::var("BENCH_PROFILE").unwrap_or_else(|_| "uniform".into());
+    ensure!(matches!(profile.as_str(), "uniform" | "varied" | "wallet"));
+    let history = profile == "wallet";
+    let realistic = profile != "uniform";
+    // Hash and then sort before loading so insertion order stays comparable
+    // across profiles. Account lookups still visit non-adjacent pages.
+    let mut keys = Vec::<[u8; 16]>::new();
+    if realistic {
+        for id in 0..count {
+            let digest = blake3::hash(&id.to_be_bytes());
+            keys.push(digest.as_bytes()[..16].try_into()?);
+        }
+        keys.sort_unstable();
+        ensure!(keys.windows(2).all(|pair| pair[0] != pair[1]));
+    }
+    let account_key = |id: u128| {
+        if realistic {
+            keys[id as usize]
+        } else {
+            id.to_be_bytes()
+        }
+    };
+    let mut num_summaries = 0_u64;
+    eprintln!("loading profile {profile}");
     let dir = tempfile::tempdir()?;
     let db = Db::open(dir.path())?;
     let mut seq = 0;
@@ -199,17 +223,48 @@ fn lookup_benchmark() -> Result<()> {
         if start % 250000 == 0 {
             eprintln!("loaded {start}/{count} after {:?}", build.elapsed());
         }
-        for chain in 1..=25 {
+        for chain in 1u32..=25 {
             seq += 1;
+            let height = (start / batch) as u64 + 1;
             let changes = (start..count.min(start + batch))
-                .map(|id| ChainDelta {
-                    addr_key: id.to_be_bytes().to_vec(),
-                    chain_id: chain,
-                    balances: vec![Balance {
-                        denom_id: chain,
-                        amount: 1u128.to_be_bytes().to_vec(),
-                    }],
-                    ..Default::default()
+                .map(|id| {
+                    let key = account_key(id);
+                    let mut input = [0u8; 20];
+                    input[..16].copy_from_slice(&key);
+                    input[16..].copy_from_slice(&chain.to_be_bytes());
+                    let amount = if realistic {
+                        let hash = blake3::hash(&input);
+                        1 + u64::from_be_bytes(hash.as_bytes()[..8].try_into().unwrap()) as u128
+                    } else {
+                        1
+                    };
+                    let mut transactions = vec![];
+                    if history && chain == 1 {
+                        let n = (u16::from_be_bytes([key[14], key[15]]) % 50) as u32;
+                        num_summaries += u64::from(n);
+                        for i in 0..n {
+                            input[16..].copy_from_slice(&(i + 100).to_be_bytes());
+                            transactions.push(TxSummary {
+                                chain_id: chain,
+                                height,
+                                index: ((id - start) as u32) * 50 + i,
+                                tx_hash: blake3::hash(&input).as_bytes().to_vec(),
+                                time_ms: 1_800_000_000_000 + height * 6000,
+                                kind: "transfer".into(),
+                                code: 0,
+                            });
+                        }
+                    }
+                    ChainDelta {
+                        addr_key: key.to_vec(),
+                        chain_id: chain,
+                        balances: vec![Balance {
+                            denom_id: chain,
+                            amount: amount.to_be_bytes().to_vec(),
+                        }],
+                        transactions,
+                        ..Default::default()
+                    }
                 })
                 .collect();
             state::apply(
@@ -217,7 +272,7 @@ fn lookup_benchmark() -> Result<()> {
                 BlockFrame {
                     global_seq: seq,
                     chain_id: chain,
-                    height: (start / batch) as u64 + 1,
+                    height,
                     changes,
                     ..Default::default()
                 },
@@ -225,22 +280,26 @@ fn lookup_benchmark() -> Result<()> {
         }
     }
     println!(
-        "built in {:?}, data.mdb={} bytes",
+        "built in {:?}, data.mdb={} bytes, history={num_summaries} summaries",
         build.elapsed(),
         std::fs::metadata(dir.path().join("data.mdb"))?.len()
     );
     let mut samples = Vec::new();
     let mut fast = Vec::new();
+    let mut sizes = Vec::new();
     for i in 0..10000u128 {
-        let key = (i * 104729 % count).to_be_bytes().to_vec();
+        let key = account_key(i * 104729 % count).to_vec();
         let q = SyncRequest {
             addr_keys: vec![key],
+            include_history: history,
+            include_journeys: history,
             ..Default::default()
         };
         let start = Instant::now();
         let r = state::sync(&db, &q)?;
         samples.push(start.elapsed());
         assert_eq!(r.chains.len(), 25);
+        sizes.push(r.encoded_len());
         let q = SyncRequest {
             known_global_seq: r.global_seq,
             ..q
@@ -250,6 +309,11 @@ fn lookup_benchmark() -> Result<()> {
         fast.push(start.elapsed());
     }
     fast.sort();
+    sizes.sort();
+    println!(
+        "full protobuf bytes p50 {} p99 {}",
+        sizes[4999], sizes[9899]
+    );
     println!("unchanged p50 {:?}, p99 {:?}", fast[4999], fast[9899]);
     if std::env::var_os("BENCH_CHECKPOINT").is_some() {
         let tmp = tempfile::tempdir()?;

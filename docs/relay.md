@@ -144,7 +144,9 @@ cargo build --locked --bin cosmos-edge --bin cosmos-origin --bin cosmos-audit
 bash tools/ibc_sim.sh
 ```
 
-The first build downloads ibc-go v8.8.0 and its test dependencies through Go's module system. The [simulation](../services/relay-sim/relay_test.go) creates two ephemeral Cosmos SDK apps and a transfer channel. It uses real events, IAVL proofs, consensus roots and the keeper state of those apps behind local HTTP test adapters. It checks SDK transaction decoding, destination voucher credit, acknowledgement cleanup and timeout refund. Only the in-memory test accounts sign messages. The test framework supplies its own fee and signing context.
+The first build downloads ibc-go v8.8.0 and its test dependencies through Go's module system. Install Node 26 for the wallet check. The [simulation](../services/relay-sim/relay_test.go) creates two ephemeral Cosmos SDK apps and a transfer channel. It uses real events, IAVL proofs, consensus roots and the keeper state of those apps behind local HTTP test adapters. It checks SDK transaction decoding, destination voucher credit, acknowledgement cleanup and timeout refund. Only the in-memory test accounts sign messages.
+
+For each plan the [wallet test](../extension/tests/relay-edge.mjs) receives a DIRECT transaction signed by the test account. It checks the body and fee before requesting gas estimation and submission. A [local gRPC sentry](../services/relay-sim/submit_test.go) checks the exact signature placeholder and passes the signed bytes to SDK CheckTx. The test framework then commits the same message with its own fee and signing context. CheckTx never means inclusion.
 
 The [streaming test](../services/relay-sim/index_test.go) attaches the ADR-038 plugin to the SDK stores and compares the Rust reader with both chains. SimApp lacks a consensus block hash, so the test adapter fills that missing field with a digest of its finalize request. A separate bank run samples 10,000 distinct owners and performs height-pinned gRPC comparisons twice. The second pass changes one balance on a disposable replica to make sure the audit fails.
 
