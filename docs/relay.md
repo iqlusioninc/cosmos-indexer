@@ -137,7 +137,16 @@ The helper checks the trusted next validator hash and the later signed header wi
 
 ## Test against two local chains
 
-After building `target/relay/cosmos-verify` from a checkout, run `bash tools/ibc_sim.sh`. The first build downloads ibc-go v8.8.0 and its test dependencies through Go's module system. The [simulation](../services/relay-sim/relay_test.go) creates two ephemeral Cosmos SDK apps and a transfer channel. It uses real events, IAVL proofs, consensus roots and the keeper state of those apps behind local HTTP test adapters. It checks SDK transaction decoding, destination voucher credit, acknowledgement cleanup and timeout refund. Only the in-memory test accounts sign messages. The test framework supplies its own fee and signing context.
+After building `target/relay/cosmos-verify` from a Linux checkout, install the LMDB runtime and run
+
+```sh
+cargo build --locked --bin cosmos-edge --bin cosmos-origin --bin cosmos-audit
+bash tools/ibc_sim.sh
+```
+
+The first build downloads ibc-go v8.8.0 and its test dependencies through Go's module system. The [simulation](../services/relay-sim/relay_test.go) creates two ephemeral Cosmos SDK apps and a transfer channel. It uses real events, IAVL proofs, consensus roots and the keeper state of those apps behind local HTTP test adapters. It checks SDK transaction decoding, destination voucher credit, acknowledgement cleanup and timeout refund. Only the in-memory test accounts sign messages. The test framework supplies its own fee and signing context.
+
+The [streaming test](../services/relay-sim/index_test.go) attaches the ADR-038 plugin to the SDK stores and compares the Rust reader with both chains. SimApp lacks a consensus block hash, so the test adapter fills that missing field with a digest of its finalize request. A separate bank run samples 10,000 distinct owners and performs height-pinned gRPC comparisons twice. The second pass changes one balance on a disposable replica to make sure the audit fails.
 
 The [packaged CLI test](../tools/relay_integration.py) separately covers the wallet reference file, packet retrieval, configured route IDs, native verifier and failures on inconsistent roots. Neither test spends real gas. Test each fork and route on its own testnet before offering self-relay.
 

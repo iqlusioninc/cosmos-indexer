@@ -10,7 +10,7 @@ use anyhow::{Context, Result, ensure};
 use prost::Message;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io::Write,
     path::{Path, PathBuf},
 };
@@ -41,6 +41,14 @@ pub fn load(dir: &Path, chain: &Chain, day: u64) -> Result<Vec<String>> {
         "wrong audit day or chain"
     );
     ensure!(data.owners.len() <= MAX_SAMPLE);
+    let mut unique = BTreeSet::new();
+    for owner in &data.owners {
+        let raw = chain.raw(owner)?;
+        ensure!(
+            !chain.ignored(&raw) && unique.insert(raw),
+            "excluded or duplicate account in audit sample"
+        );
+    }
     Ok(data.owners)
 }
 impl Sample {
@@ -87,6 +95,7 @@ impl Sample {
         tmp.write_all(&serde_json::to_vec(&saved)?)?;
         tmp.as_file().sync_all()?;
         tmp.persist(path(dir, chain.id, self.day))?;
+        std::fs::File::open(dir)?.sync_all()?;
         self.dirty = false;
         Ok(())
     }
@@ -106,6 +115,12 @@ impl Sampler {
             limit,
             chains: Default::default(),
         })
+    }
+    pub fn flush(&mut self, registry: &crate::origin::registry::Registry) -> Result<()> {
+        for (id, sample) in &mut self.chains {
+            sample.save(&self.dir, registry.chain(*id)?)?;
+        }
+        Ok(())
     }
     pub fn observe(&mut self, chain: &Chain, b: &Block) -> Result<()> {
         ensure!(chain.id == b.chain_id && chain.network == b.network);
@@ -253,6 +268,42 @@ mod tests {
         block.time_ms += DAY_MS;
         sampler.observe(chain, &block)?;
         assert_ne!(load(tmp.path(), chain, 5)?, saved);
+        Ok(())
+    }
+    #[test]
+    fn partial_day_can_be_flushed_and_duplicate_samples_are_rejected() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let registry = Registry::load(Path::new("examples/registry.json"))?;
+        let chain = registry.chain(1)?;
+        let mut s = Sampler::new(tmp.path().into(), 10)?;
+        for i in [1, 2] {
+            s.observe(
+                chain,
+                &Block {
+                    chain_id: chain.id,
+                    network: chain.network.clone(),
+                    height: i,
+                    time_ms: DAY_MS * 4,
+                    changes: vec![Kv {
+                        store: "bank".into(),
+                        key: format!("0214{}61", hex::encode([i as u8; 20])),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+            )?;
+        }
+        assert_eq!(load(tmp.path(), chain, 4)?.len(), 1);
+        s.flush(&registry)?;
+        let saved = load(tmp.path(), chain, 4)?;
+        assert_eq!(saved.len(), 2);
+        let forged = Saved {
+            day: 4,
+            chain: 1,
+            owners: vec![saved[0].clone(), saved[0].clone()],
+        };
+        std::fs::write(path(tmp.path(), 1, 4), serde_json::to_vec(&forged)?)?;
+        assert!(load(tmp.path(), chain, 4).is_err());
         Ok(())
     }
     #[test]

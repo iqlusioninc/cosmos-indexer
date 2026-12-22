@@ -32,6 +32,7 @@ pub struct Kv {
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct Attr {
     pub key: String,
+    #[serde(default)]
     pub value: String,
 }
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]

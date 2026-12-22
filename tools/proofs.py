@@ -20,6 +20,12 @@ def un64(value):
     return base64.b64decode(value, validate=True)
 
 
+def succeeded(response):
+    # CometBFT's JSON encoding can omit the protobuf default (code 0).
+    code = response.get("code", 0)
+    return type(code) is int and code == 0
+
+
 def varint(n):
     out = bytearray()
     while n >= 128:
@@ -61,7 +67,7 @@ def fetch(rpc, header, store, key, absent=False, verify=check_proof):
                   height=str(height - 1), prove=True)
     result = request(rpc, dict(jsonrpc="2.0", id=1, method="abci_query", params=params))
     data = result["result"]["response"]
-    require(data["code"] == 0 and int(data["height"]) == height - 1, "wrong query height")
+    require(succeeded(data) and int(data["height"]) == height - 1, "failed query or wrong query height")
     require(un64(data["key"]) == key, "wrong query key")
     value = un64(data.get("value") or "")
     require(absent == (not value), "unexpected membership")

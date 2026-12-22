@@ -176,6 +176,9 @@ func TestRelaySimApps(t *testing.T) {
 	a, b := coord.GetChain(ibctesting.GetChainID(1)), coord.GetChain(ibctesting.GetChainID(2))
 	path := ibctesting.NewTransferPath(a, b)
 	coord.Setup(path)
+	spool := t.TempDir()
+	listen(t, spool, a, 1)
+	listen(t, spool, b, 2)
 	amount := sdk.NewInt64Coin(sdk.DefaultBondDenom, 1700)
 	from, to := a.SenderAccount.GetAddress(), b.SenderAccount.GetAddress()
 	balance := func() sdk.Coin {
@@ -214,4 +217,5 @@ func TestRelaySimApps(t *testing.T) {
 	require.Empty(t, commitment(2))
 	require.Equal(t, before, balance())
 	t.Log("verified voucher credit, acknowledgement and timeout refund")
+	verifyIndexer(t, spool, path, from, to, balance(), voucher)
 }

@@ -81,6 +81,13 @@ class Packets(TestCase):
         with mock.patch("proofs.request", return_value={"result": {"response": response}}):
             fetch("url", h, "bank", b"key", verify=verify)
             verify.assert_called_once_with(bytes.fromhex("bb"*32), "bank", b"key", b"42", False, b"\x0a\x01A\x0a\x01B")
+            response.pop("code")
+            fetch("url", h, "bank", b"key", verify=verify)
+            for code in (1, False, None, "0"):
+                with self.assertRaisesRegex(ValueError, "failed query"):
+                    fetch_with_code = dict(response, code=code)
+                    with mock.patch("proofs.request", return_value={"result":{"response":fetch_with_code}}):
+                        fetch("url", h, "bank", b"key", verify=verify)
             with self.assertRaises(ValueError):
                 fetch("url", h, "bank", b"other", verify=verify)
             with self.assertRaises(ValueError):
@@ -122,6 +129,12 @@ class Packets(TestCase):
             return {"result": block if body["method"]=="block" else outputs}
         with mock.patch("events.request", side_effect=rpc):
             self.assertEqual(extract(config,7,tx,"send_packet"),self.p)
+            outputs["txs_results"][0].pop("code")
+            self.assertEqual(extract(config,7,tx,"send_packet"),self.p)
+            outputs["txs_results"][0]["code"] = 3
+            with self.assertRaisesRegex(ValueError, "transaction failed"):
+                extract(config,7,tx,"send_packet")
+            outputs["txs_results"][0]["code"] = 0
             with self.assertRaisesRegex(ValueError,"matching transaction"):
                 extract(config,7,"aa"*32,"send_packet")
             outputs["txs_results"][0]["events"].append(event)

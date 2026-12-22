@@ -158,7 +158,11 @@ jobs:
           python3 tools/package_relay.py
           python3 tools/relay_integration.py
       - name: Exercise the planner against two ibc-go SimApps
-        run: bash tools/ibc_sim.sh
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y liblmdb0
+          cargo +stable build --locked --bin cosmos-edge --bin cosmos-origin --bin cosmos-audit
+          bash tools/ibc_sim.sh
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: self-relay-linux-amd64

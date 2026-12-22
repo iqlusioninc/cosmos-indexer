@@ -4,13 +4,13 @@ import hashlib
 import json
 import re
 
-from proofs import request, b64, un64
+from proofs import request, b64, un64, succeeded
 from storage import require
 
 
 def attributes(event):
     pairs = event["attributes"]
-    result = {entry["key"]: entry["value"] for entry in pairs if entry["key"].startswith("packet_")}
+    result = {entry["key"]: entry.get("value", "") for entry in pairs if entry["key"].startswith("packet_")}
     require(len(result) == sum(1 for entry in pairs if entry["key"].startswith("packet_")),
             "duplicate packet attributes")
     return result
@@ -54,14 +54,14 @@ def extract(config, height, tx_hash, kind, source_channel=None, sequence=None, l
     matches = [i for i, tx in enumerate(txs) if hashlib.sha256(un64(tx)).hexdigest() == tx_hash.lower()]
     require(len(matches) == 1, "expected exactly one matching transaction")
     result = statuses[matches[0]]
-    require(result["code"] == 0, "transaction failed")
+    require(succeeded(result), "transaction failed")
     events = []
     for event in result.get("events", []):
         if event["type"] != kind:
             continue
         if legacy:
             event = dict(event, attributes=[
-                dict(key=un64(a["key"]).decode(), value=un64(a["value"]).decode())
+                dict(key=un64(a["key"]).decode(), value=un64(a.get("value", "")).decode())
                 for a in event["attributes"]
             ])
         attrs = attributes(event)

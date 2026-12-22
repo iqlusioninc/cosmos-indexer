@@ -1,8 +1,9 @@
 //! Offline recorded-input replay. Live JetStream publication uses the same Origin.
 use anyhow::{Context, Result, ensure};
 use cosmos_edge::{
+    audit::{MAX_SAMPLE, Sampler},
     db::{Db, Table},
-    origin::{Origin, registry::Registry},
+    origin::{Input, Origin, registry::Registry},
     wire::DenomDictionary,
 };
 use prost::Message;
@@ -69,11 +70,11 @@ fn main() -> Result<()> {
     let [config, db, archive] = args.as_slice() else {
         anyhow::bail!("cosmos-origin REGISTRY.json DB ARCHIVE < observations.jsonl > frames.jsonl")
     };
-    let origin = Origin::open(
-        Path::new(db),
-        Registry::load(Path::new(config))?,
-        archive.into(),
-    )?;
+    let registry = Registry::load(Path::new(config))?;
+    let origin = Origin::open(Path::new(db), registry.clone(), archive.into())?;
+    let mut sampler = std::env::var_os("AUDIT_ACTIVE_DIR")
+        .map(|dir| Sampler::new(dir.into(), MAX_SAMPLE))
+        .transpose()?;
     let mut out = std::io::stdout().lock();
     let mut send = |frame: cosmos_edge::wire::BlockFrame| -> Result<()> {
         serde_json::to_writer(&mut out, &frame)?;
@@ -90,12 +91,18 @@ fn main() -> Result<()> {
             .checked_add(1)
             .context("sequence overflow")?;
         let input = serde_json::from_str(&line?)?;
+        if let (Some(s), Input::Block(block)) = (&mut sampler, &input) {
+            s.observe(registry.chain(block.chain_id)?, block)?;
+        }
         if let Some(frame) = origin
             .prepare(seq, input)
             .with_context(|| format!("observation {seq}"))?
         {
             send(frame)?;
         }
+    }
+    if let Some(mut s) = sampler {
+        s.flush(&registry)?;
     }
     Ok(())
 }

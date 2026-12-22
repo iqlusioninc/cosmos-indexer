@@ -14,7 +14,7 @@ COMMANDS = ("verify", "header", "update")
 FILES = [
     "LICENSE", "SECURITY.md", "docs/relay.md", "docs/protocol.md", "examples/route.json",
     "extension/src/relay.ts", "services/relay-sim/relay_test.go", "tools/relay_integration.py",
-    "tools/package_relay.py", "tools/ibc_sim.sh",
+    "tools/package_relay.py", "tools/ibc_sim.sh", "services/relay-sim/index_test.go", "tools/sim_parity.py",
     "config/chains.json", "config/routes.json", "config/provenance.json",
     *[f"tools/{name}.py" for name in (
         "address", "events", "packet", "proofs", "relay", "route", "self_relay",

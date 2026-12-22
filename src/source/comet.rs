@@ -63,11 +63,12 @@ pub fn decode(
     ensure!(txs.len() == receipts.len(), "block/results size mismatch");
     for (encoded, receipt) in txs.iter().zip(receipts) {
         let tx = STANDARD.decode(encoded.as_str().context("missing transaction")?)?;
-        let code = u32::try_from(
-            receipt["code"]
-                .as_u64()
-                .context("missing transaction status")?,
-        )?;
+        // CometBFT omits default-valued fields on some JSON-RPC paths.
+        let fields = receipt.as_object().context("invalid transaction result")?;
+        let code = match fields.get("code") {
+            None => 0,
+            Some(v) => u32::try_from(v.as_u64().context("invalid transaction status")?)?,
+        };
         out.executions.push(Execution {
             hash: hex::encode(Sha256::digest(tx)),
             code,
@@ -144,6 +145,20 @@ mod tests {
         let b = decode(&c, 7, &block, &results, true)?;
         assert_eq!(b.executions[0].events[0].attr("sender"), Some("abc"));
         assert!(decode(&c, 8, &block, &results, true).is_err());
+        let mut compact = results;
+        let tx = &mut compact["txs_results"][0];
+        tx.as_object_mut().unwrap().remove("code");
+        tx["events"][0]["attributes"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("value");
+        let b = decode(&c, 7, &block, &compact, true)?;
+        assert_eq!(b.executions[0].code, 0);
+        assert_eq!(b.executions[0].events[0].attr("sender"), Some(""));
+        for bad in [json!(null), json!(false), json!("0"), json!(-1)] {
+            compact["txs_results"][0]["code"] = bad;
+            assert!(decode(&c, 7, &block, &compact, true).is_err());
+        }
         Ok(())
     }
 }
