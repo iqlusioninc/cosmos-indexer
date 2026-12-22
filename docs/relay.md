@@ -135,6 +135,12 @@ python3 tools/update_client.py "$work/route.json" destination "$CLIENT_ID" "$PRO
 
 The helper checks the trusted next validator hash and the later signed header with the witness. Review, sign and submit this separate [client update](https://github.com/cosmos/ibc-go/blob/main/modules/light-clients/07-tendermint/update.go) with the chain CLI. The popup deliberately accepts only packet operations. After inclusion, rebuild the packet proof, refresh account sequence and sign again. Expired or frozen clients need chain-specific recovery procedures.
 
+## Test against two local chains
+
+After building `target/relay/cosmos-verify` from a checkout, run `bash tools/ibc_sim.sh`. The first build downloads ibc-go v8.8.0 and its test dependencies through Go's module system. The [simulation](../services/relay-sim/relay_test.go) creates two ephemeral Cosmos SDK apps and a transfer channel. It uses real events, IAVL proofs, consensus roots and the keeper state of those apps behind local HTTP test adapters. It checks SDK transaction decoding, destination voucher credit, acknowledgement cleanup and timeout refund. Only the in-memory test accounts sign messages. The test framework supplies its own fee and signing context.
+
+The [packaged CLI test](../tools/relay_integration.py) separately covers the wallet reference file, packet retrieval, configured route IDs, native verifier and failures on inconsistent roots. Neither test spends real gas. Test each fork and route on its own testnet before offering self-relay.
+
 ## Optional historical bank proof
 
 Start from a trusted block hash, height and appropriate trust period obtained independently of the indexer. Use a primary and an independent witness. Set `PROOF_ADDRESS_HEX` locally to the raw account bytes in hex. A proof contains account information. Use only test addresses for public fixtures.

@@ -12,7 +12,9 @@ OUT = ROOT / "target" / "cosmos-indexer-self-relay-linux-amd64.tar.gz"
 PREFIX = "cosmos-indexer-self-relay"
 COMMANDS = ("verify", "header", "update")
 FILES = [
-    "LICENSE", "SECURITY.md", "docs/relay.md", "examples/route.json",
+    "LICENSE", "SECURITY.md", "docs/relay.md", "docs/protocol.md", "examples/route.json",
+    "extension/src/relay.ts", "services/relay-sim/relay_test.go", "tools/relay_integration.py",
+    "tools/package_relay.py", "tools/ibc_sim.sh",
     "config/chains.json", "config/routes.json", "config/provenance.json",
     *[f"tools/{name}.py" for name in (
         "address", "events", "packet", "proofs", "relay", "route", "self_relay",

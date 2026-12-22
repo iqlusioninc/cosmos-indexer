@@ -157,6 +157,8 @@ jobs:
             "$RUNNER_TEMP/proof.wasm" "$RELAY_PROOF_FIXTURES"
           python3 tools/package_relay.py
           python3 tools/relay_integration.py
+      - name: Exercise the planner against two ibc-go SimApps
+        run: bash tools/ibc_sim.sh
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: self-relay-linux-amd64
