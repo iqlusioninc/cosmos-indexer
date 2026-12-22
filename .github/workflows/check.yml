@@ -53,10 +53,16 @@ jobs:
           rustup component add clippy rustfmt
       - run: bash tools/check.sh
       - run: python3 tools/smoke.py
+        id: smoke
       - name: Hold 50,000 loopback TCP streams
         timeout-minutes: 4
         run: |
-          ulimit -n 131072
+          # The client and server each own one fd per stream in separate processes.
+          echo "Descriptor ceiling $(ulimit -Hn)"
+          if [[ $(ulimit -Hn) != unlimited ]] && (( $(ulimit -Hn) < 65536 )); then
+            sudo prlimit --pid "$$" --nofile=65536:65536
+          fi
+          ulimit -Sn 65536
           nproc
           grep MemTotal /proc/meminfo
           export EDGE_PORT=18081
@@ -68,6 +74,7 @@ jobs:
           grep -E 'VmHWM|Threads' /proc/$server/status
           curl -fsS "http://127.0.0.1:$EDGE_PORT/healthz"
       - name: Verify the typed SDK and exercise a real MV3 browser
+        if: ${{ !cancelled() && steps.smoke.outcome == 'success' }}
         working-directory: extension
         run: |
           npm install --ignore-scripts --no-save --no-package-lock typescript@5.9.3 playwright@1.66.1
@@ -102,7 +109,16 @@ jobs:
           rustup default stable
           go install github.com/nats-io/nats-server/v2@v2.15.4
       - run: cargo build --locked
-      - run: cargo build --manifest-path services/jetstream/Cargo.toml
+      - name: Resolve and build the stream adapter
+        working-directory: services/jetstream
+        run: |
+          if [[ ! -f Cargo.lock ]]; then
+            cargo generate-lockfile
+            echo '::group::Generated services/jetstream/Cargo.lock'
+            cat Cargo.lock
+            echo '::endgroup::'
+          fi
+          cargo build --locked
       - name: Exercise TLS replication and replica recovery
         run: /usr/bin/python3 tools/broker_smoke.py
 
@@ -120,7 +136,22 @@ jobs:
       - name: Exercise ABCI plugin and proof engines
         run: |
           for module in adr038 proofs; do
-            (cd services/$module && go mod tidy && go mod verify && go test ./... && go build ./...)
+            (
+              cd services/$module
+              go mod tidy
+              if git ls-files --error-unmatch go.sum >/dev/null 2>&1; then
+                git diff --exit-code -- go.mod go.sum
+              else
+                for manifest in go.mod go.sum; do
+                  echo "::group::Generated services/$module/$manifest"
+                  cat "$manifest"
+                  echo '::endgroup::'
+                done
+              fi
+              go mod verify
+              go test -mod=readonly ./...
+              go build -mod=readonly ./...
+            )
           done
           cd services/proofs
           GOARCH=wasm GOOS=js go build -o "$RUNNER_TEMP/proof.wasm" ./cmd/wasm

@@ -7,7 +7,7 @@ import subprocess
 import sys
 import time
 
-from storage import R2, require, restore
+from storage import LOCAL_IDENTITY, R2, require, restore, sync_directory, verify_identity
 
 
 def recover(store, binary, db, stream, public_key, first, last):
@@ -22,6 +22,9 @@ def recover(store, binary, db, stream, public_key, first, last):
                                    env=dict(os.environ, EDGE_DB=str(db)), timeout=30)
             if check.returncode == 0:
                 seq = json.loads(check.stdout)["seq"]
+                if seq:
+                    payload = verify_identity(db / LOCAL_IDENTITY, stream, public_key)
+                    require(seq >= payload["snapshot_seq"], "replica rolled back below its signed checkpoint")
             elif any(kind in check.stderr for kind in ("MDB_INVALID:", "MDB_CORRUPTED:", "MDB_PAGE_NOTFOUND:")):
                 print("Unreadable LMDB. Preserving it until verified replacement.", file=sys.stderr)
             else:
@@ -45,6 +48,7 @@ def recover(store, binary, db, stream, public_key, first, last):
         if old.exists():
             old.rename(db)
         raise
+    sync_directory(db.parent)
     return restored
 
 

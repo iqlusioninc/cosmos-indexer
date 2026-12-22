@@ -9,7 +9,42 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
 const SOL_USDC: &str = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+const SOL_GENESIS: &str = "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d";
 const IRIS: &str = "https://iris-api.circle.com/v2/messages";
+
+/// Connections to a metered provider can omit WS entirely. Notifications
+/// accelerate polling but never replace a finalized scan or advance a cursor.
+struct Wake {
+    events: Option<tokio::sync::mpsc::Receiver<()>>,
+    period: Duration,
+}
+impl Wake {
+    fn new(ws: &str, subscription: Value, seconds: u64) -> Result<Self> {
+        Ok(Self {
+            events: if ws.is_empty() {
+                None
+            } else {
+                Some(hints(ws.into(), subscription)?)
+            },
+            period: Duration::from_secs(seconds),
+        })
+    }
+    async fn wait(&mut self) {
+        if let Some(rx) = &mut self.events {
+            let start = tokio::time::Instant::now();
+            match tokio::time::timeout(self.period, rx.recv()).await {
+                Ok(Some(())) => tokio::time::sleep_until(start + Duration::from_secs(1)).await,
+                Ok(None) => {
+                    self.events = None;
+                    tokio::time::sleep(self.period).await;
+                }
+                Err(_) => {}
+            }
+        } else {
+            tokio::time::sleep(self.period).await;
+        }
+    }
+}
 
 fn hex_u64(value: &Value) -> Result<u64> {
     Ok(u64::from_str_radix(
@@ -71,12 +106,13 @@ pub async fn evm(domain: u32, spool: &Spool, start: u64, url: &str, ws: &str) ->
         "wrong EVM chain"
     );
     let topic = cctp::topic(cctp::BURN_EVENT);
-    let mut wake = hints(
-        ws.into(),
+    let mut wake = Wake::new(
+        ws,
         json!({"id":1,"jsonrpc":"2.0","method":"eth_subscribe",
         "params":["logs",{"address":cctp::MESSENGER,"topics":[topic]}]}),
+        4,
     )?;
-    let mut from = spool.cursor(start)?;
+    let mut from = spool.cursor(&format!("evm:{network}"), start)?;
     loop {
         let head = json_rpc(
             &http,
@@ -87,7 +123,7 @@ pub async fn evm(domain: u32, spool: &Spool, start: u64, url: &str, ws: &str) ->
         .await?;
         let tip = hex_u64(&head["number"])?;
         while from <= tip {
-            let to = (from + 99).min(tip);
+            let to = from.saturating_add(99).min(tip);
             let result = json_rpc(
                 &http,
                 url,
@@ -105,7 +141,7 @@ pub async fn evm(domain: u32, spool: &Spool, start: u64, url: &str, ws: &str) ->
             enqueue(spool, to, burns)?;
             from = to + 1;
         }
-        let _ = tokio::time::timeout(Duration::from_secs(4), wake.recv()).await;
+        wake.wait().await;
     }
 }
 
@@ -183,12 +219,25 @@ fn sol_transaction(tx: &str, receipt: &Value) -> Result<Vec<Burn>> {
 
 pub async fn solana(spool: &Spool, start: u64, url: &str, ws: &str) -> Result<()> {
     let http = rpc::http()?;
-    let mut wake = hints(
-        ws.into(),
+    ensure!(
+        json_rpc(&http, url, "getGenesisHash", json!([])).await? == SOL_GENESIS,
+        "wrong Solana cluster"
+    );
+    let mut wake = Wake::new(
+        ws,
         json!({"jsonrpc":"2.0","id":1,"method":"logsSubscribe",
         "params":[{"mentions":[SOL_MESSENGER]},{"commitment":"finalized"}]}),
+        3,
     )?;
-    let mut from = spool.cursor(start)?;
+    let mut from = spool.cursor(&format!("solana:{SOL_GENESIS}"), start)?;
+    let first = json_rpc(&http, url, "getFirstAvailableBlock", json!([]))
+        .await?
+        .as_u64()
+        .context("missing Solana retention floor")?;
+    ensure!(
+        first <= from,
+        "Solana provider pruned the requested start slot"
+    );
     loop {
         let tip = json_rpc(&http, url, "getSlot", json!([{"commitment":"finalized"}]))
             .await?
@@ -216,6 +265,10 @@ pub async fn solana(spool: &Spool, start: u64, url: &str, ws: &str) -> Result<()
                     }
                     let signature = row["signature"].as_str().context("missing signature")?;
                     let receipt=json_rpc(&http,url,"getTransaction",json!([signature,{"encoding":"json","commitment":"finalized","maxSupportedTransactionVersion":0}])).await?;
+                    ensure!(
+                        receipt["slot"].as_u64() == Some(slot),
+                        "unexpected Solana transaction slot"
+                    );
                     burns.extend(sol_transaction(signature, &receipt)?);
                 }
                 if batch.len() < 1000 {
@@ -231,7 +284,7 @@ pub async fn solana(spool: &Spool, start: u64, url: &str, ws: &str) -> Result<()
             enqueue(spool, tip, burns)?;
             from = tip + 1;
         }
-        let _ = tokio::time::timeout(Duration::from_secs(3), wake.recv()).await;
+        wake.wait().await;
     }
 }
 

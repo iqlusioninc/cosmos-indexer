@@ -92,7 +92,7 @@ pub async fn poll(
         websocket.into(),
         json!({"jsonrpc":"2.0","id":1,"method":"subscribe","params":{"query":"tm.event='NewBlock'"}}),
     )?;
-    let mut height = spool.cursor(start)?;
+    let mut height = spool.cursor(&format!("comet:{}:{}", chain.id, chain.network), start)?;
     loop {
         let status = json_rpc(&client, rpc_url, "status", json!({})).await?;
         ensure!(

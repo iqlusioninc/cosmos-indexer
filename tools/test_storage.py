@@ -24,6 +24,19 @@ class Checkpoints(unittest.TestCase):
             self.assertEqual(restore(store, binary, boot, "BLOCKS", public), payload)
             frame.write_text('{"global_seq":2,"chain_id":1,"height":5}\n')
             self.assertEqual(run(binary, boot, "replay", frame), "2")
+            with self.assertRaisesRegex(ValueError,"identity mismatch"):
+                recover(store,binary,boot,"ANOTHER-EPOCH",public,1,4)
+            marker=boot/".edge-checkpoint.json"
+            local=marker.read_bytes()
+            forged=json.loads(local)
+            forged["payload"]["stream"]="ANOTHER-EPOCH"
+            marker.write_text(json.dumps(forged))
+            with self.assertRaisesRegex(ValueError,"signature"):
+                recover(store,binary,boot,"ANOTHER-EPOCH",public,1,4)
+            marker.unlink()
+            with self.assertRaisesRegex(ValueError,"identity missing"):
+                recover(store,binary,boot,"BLOCKS",public,1,4)
+            marker.write_bytes(local)
             with self.assertRaises(ValueError):
                 restore(store, binary, root / "old", "BLOCKS", public, minimum=2)
             self.assertEqual(recover(store,binary,boot,"BLOCKS",public,3,4),2)

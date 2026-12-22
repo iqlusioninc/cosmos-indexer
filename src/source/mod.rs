@@ -24,9 +24,20 @@ impl Spool {
         std::fs::create_dir_all(root)?;
         Ok(Self { root: root.into() })
     }
-    pub fn cursor(&self, default: u64) -> Result<u64> {
+    pub fn cursor(&self, source: &str, default: u64) -> Result<u64> {
+        ensure!(!source.is_empty() && default > 0, "invalid source cursor");
+        let identity = self.root.join(".source");
+        ensure!(
+            identity.exists() || !self.root.join(".next").exists(),
+            "unidentified source cursor, verify the spool before resuming"
+        );
+        archive::immutable(&identity, source.as_bytes()).context("spool source mismatch")?;
         match std::fs::read_to_string(self.root.join(".next")) {
-            Ok(v) => Ok(v.parse()?),
+            Ok(v) => {
+                let next = v.parse()?;
+                ensure!(next > 0, "invalid source height");
+                Ok(next)
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(default),
             Err(e) => Err(e.into()),
         }
@@ -43,6 +54,20 @@ impl Spool {
         std::fs::File::open(&self.root)?.sync_all()?;
         Ok(())
     }
+}
+
+#[cfg(test)]
+#[test]
+fn cursor_cannot_move_between_networks() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let spool = Spool::open(dir.path())?;
+    assert_eq!(spool.cursor("evm:8453", 317)?, 317);
+    spool.persist(317, &[])?;
+    assert_eq!(spool.cursor("evm:8453", 101)?, 318);
+    assert!(spool.cursor("evm:1", 317).is_err());
+    std::fs::remove_file(dir.path().join(".source"))?;
+    assert!(spool.cursor("solana:mainnet", 1).is_err());
+    Ok(())
 }
 
 pub async fn json_rpc(

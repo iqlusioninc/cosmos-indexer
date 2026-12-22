@@ -23,9 +23,10 @@ async fn main() -> Result<()> {
         "set START_HEIGHT to a finalized height or Solana slot"
     );
     let url = var("SOURCE_RPC")?;
-    let ws = var("SOURCE_WS")?;
+    let ws = var("SOURCE_WS").unwrap_or_default();
     match mode.as_str() {
         "comet" => {
+            ensure!(!ws.is_empty(), "Comet requires SOURCE_WS");
             let registry = Registry::load(Path::new(&var("INDEXER_REGISTRY")?))?;
             let chain = registry.chain(var("INDEXER_CHAIN_ID")?.parse()?)?;
             let grpc = Node::new(&var("SOURCE_GRPC")?)?;

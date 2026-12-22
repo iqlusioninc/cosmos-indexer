@@ -36,7 +36,7 @@ Choose CPUs in your allowed set. Reserve at least 40 GiB of temporary storage. F
 Run `target/release/cosmos-edge demo` with a sufficiently high file descriptor limit in an isolated environment. Build the extension first. Run the load client on loopback with its own matching descriptor limit.
 
 ```sh
-ulimit -n 131072
+ulimit -Sn 65536
 CONNECTIONS=50000 HOLD_SECONDS=120 node tools/sse-load.mjs
 ```
 

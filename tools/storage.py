@@ -19,6 +19,7 @@ from urllib.parse import urlsplit
 CACHE = "public, max-age=31536000, immutable"
 PRIVATE = "private, no-store"
 MANIFEST = "v2/latest.json"
+LOCAL_IDENTITY = ".edge-checkpoint.json"
 MAX_MANIFEST = 8192
 
 
@@ -140,16 +141,32 @@ def publish(store, binary, db, stream, key):
         return payload
 
 
+def verify_identity(manifest, stream, key):
+    require(manifest.is_file() and not manifest.is_symlink() and manifest.stat().st_size <= MAX_MANIFEST,
+            "replica identity missing or invalid")
+    signed = json.loads(manifest.read_bytes())
+    payload = signed["payload"]
+    signature(payload, key, signed["signature"])
+    require(stream and payload["stream"] == stream and payload["schema"] == 2, "snapshot identity mismatch")
+    require(type(payload["snapshot_seq"]) is int and payload["snapshot_seq"] > 0, "bad snapshot sequence")
+    return payload
+
+
+def sync_directory(path):
+    fd = os.open(path, os.O_DIRECTORY | os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def restore(store, binary, db, stream, key, minimum=1, max_age=10800, maximum=None):
     require(not db.exists(), "restore requires a new directory")
     db.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=db.parent) as tmp:
         manifest = Path(tmp) / "manifest"
         store.get(MANIFEST, manifest, MAX_MANIFEST)
-        signed = json.loads(manifest.read_bytes())
-        payload = signed["payload"]
-        signature(payload, key, signed["signature"])
-        require(payload["stream"] == stream and payload["schema"] == 2, "snapshot identity mismatch")
+        payload = verify_identity(manifest, stream, key)
         seq, digest, size = payload["snapshot_seq"], payload["sha256"], payload["size"]
         require(maximum is None or seq <= maximum, "checkpoint ahead of stream")
         require(1 <= minimum <= seq and -30 <= time.time() - payload["created"] <= max_age,
@@ -159,7 +176,17 @@ def restore(store, binary, db, stream, key, minimum=1, max_age=10800, maximum=No
         file = Path(tmp) / "snapshot.zst"
         store.get(f"v2/checkpoints/{digest}.lmdb.zst", file, size)
         require(file.stat().st_size == size, "incomplete download")
-        run(binary, db, "restore", file, digest, str(seq))
+        # Install the original signed identity with the database. A restarted
+        # supervisor can validate its epoch even when R2 is unavailable.
+        staged = Path(tmp) / "unpacked"
+        run(binary, staged, "restore", file, digest, str(seq))
+        with (staged / LOCAL_IDENTITY).open("xb") as marker:
+            marker.write(manifest.read_bytes())
+            marker.flush()
+            os.fsync(marker.fileno())
+        sync_directory(staged)
+        staged.rename(db)
+        sync_directory(db.parent)
         return payload
 
 
