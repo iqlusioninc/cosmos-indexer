@@ -157,7 +157,7 @@ jobs:
           echo "ba91427613508982fd1360b83f35192f68c9656669a5c1693ee5a540bba8a461  $GAIAD" | sha256sum -c -
           chmod 700 "$GAIAD"
           (cd services/adr038 && go build -trimpath -mod=readonly -o ../../target/debug/cosmos-adr038 .)
-          /usr/bin/python3 -u tools/chain_lab.py
+          /usr/bin/python3 -u tools/chain_lab.py gaia "$GAIAD"
 
   go:
     runs-on: ubuntu-24.04
@@ -248,6 +248,30 @@ jobs:
         run: |
           python3 tools/build_daemon.py "$CHAIN" target/upstream target/node
           target/node version
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "26"
+          package-manager-cache: false
+      - name: Build the same origin, replica and plugin used by the Gaia lab
+        env:
+          CHAIN: ${{ matrix.profile }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y liblmdb0 python3-jinja2 jq bc
+          if [[ "$CHAIN" == dydx ]]; then
+            go install github.com/tomwright/dasel/v2/cmd/dasel@v2.8.1
+          fi
+          go install github.com/nats-io/nats-server/v2@v2.15.4
+          (cd services/adr038 && go build -trimpath -mod=readonly -o ../../target/debug/cosmos-adr038 .)
+          cargo +stable build --locked
+          cargo +stable build --locked --manifest-path services/jetstream/Cargo.toml
+      - name: Check live SDK bank and staking commits through the wallet
+        timeout-minutes: 12
+        env:
+          CHAIN: ${{ matrix.profile }}
+        run: |
+          export DYDX_ROOT="$PWD/target/upstream/protocol"
+          /usr/bin/python3 -u tools/chain_lab.py "$CHAIN" target/node
 
   infrastructure:
     runs-on: ubuntu-24.04

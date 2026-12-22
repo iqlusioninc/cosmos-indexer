@@ -3,6 +3,7 @@
 Uses only newly generated test accounts, fixed loopback ports and a temporary
 home. Never point this lab at a configured node or an existing keyring.
 """
+import argparse
 from contextlib import ExitStack
 import io
 import json
@@ -11,7 +12,6 @@ from pathlib import Path
 import signal
 import subprocess
 import tempfile
-import time
 
 from address import decode
 from broker_smoke import EDGE, ORIGIN, STREAM, call, eventually, start_cluster, stop
@@ -23,26 +23,44 @@ from storage import Directory, canonical, publish, require, run
 
 PLUGIN = str(Path("target/debug/cosmos-adr038").resolve())
 AUDIT = str(Path("target/debug/cosmos-audit").resolve())
-NETWORK = "localhub-1"
 RPC = "tcp://127.0.0.1:26657"
 PORT = 18080
+PROFILES = {
+    # The IDs match the catalog. These chain IDs and assets are local only.
+    "gaia": (1, "localhub-1", "cosmos", "stake", 6, 500000),
+    "osmosis": (2, "localosmosis", "osmo", "uosmo", 6, 500000),
+    "dydx": (3, "localdydxprotocol", "dydx", "adv4tnt", 18, 10**17),
+}
 
 
-class Gaia:
+class Chain:
     """Disposable chain. The CLI never sees an operator's home directory."""
-    def __init__(self, root, stack):
+    def __init__(self, root, stack, name, binary):
         self.root = root
-        self.home = root / "gaia"
+        self.home = root / name
+        self.name = name
+        self.id, self.network, self.hrp, self.bond, self.decimals, self.fee = PROFILES[name]
         self.spool = root / "spool"
         self.spool.mkdir()
         self.stack = stack
-        self.binary = Path(os.environ["GAIAD"]).resolve(strict=True)
+        self.binary = binary.resolve(strict=True)
         self.env = dict(PATH=os.environ["PATH"], HOME=str(root), COSMOS_SDK_ABCI=PLUGIN,
-                        INDEXER_SPOOL=str(self.spool), INDEXER_CHAIN_ID="1",
-                        INDEXER_NETWORK=NETWORK, NO_PROXY="127.0.0.1,localhost")
+                        INDEXER_SPOOL=str(self.spool), INDEXER_CHAIN_ID=str(self.id),
+                        INDEXER_NETWORK=self.network, NO_PROXY="127.0.0.1,localhost")
         self.log = root / "node.log"
-        self.profile = dict(id=1, network=NETWORK, bond="stake", coin_type=118, hrp="cosmos",
+        self.profile = dict(id=self.id, network=self.network, bond=self.bond, coin_type=118, hrp=self.hrp,
                             enabled=True, adapter="adr038")
+        self.start_flags = []
+        if name == "dydx":
+            self.profile.update(adapter="dydx", assets={"0":"dydx:asset/0"})
+            self.start_flags = ["--price-daemon-enabled=false", "--bridge-daemon-enabled=false",
+                                "--liquidation-daemon-enabled=false", "--max-daemon-unhealthy-seconds",
+                                "4294967295"]
+        if name == "osmosis":
+            self.start_flags = ["--reject-config-defaults"]
+
+    def amount(self, coins):
+        return str(coins*10**self.decimals)+self.bond
 
     def cli(self, *args):
         proc = subprocess.run([self.binary, *args, "--home", self.home], env=self.env,
@@ -54,39 +72,69 @@ class Gaia:
             raise RuntimeError(f"daemon command {args[0]} exited {proc.returncode}")
         return proc.stdout.strip()
 
+    def genesis(self, config):
+        if self.name == "dydx":
+            # Use the same exchange, rewards and oracle setup as this exact
+            # upstream release's single-validator IBC test network.
+            upstream = Path(os.environ["DYDX_ROOT"]).resolve(strict=True)
+            subprocess.run(["bash", "-ec", '''
+                source ./genesis.sh
+                edit_genesis "$1" "$2" "" "" "" "$3/daemons/pricefeed/client/constants/testdata" \
+                    "$3/testing/delaymsg_config" "" ""
+            ''', "lab", config, self.owner, upstream], env=self.env, check=True,
+                           cwd=upstream/"testing", stdout=subprocess.DEVNULL, timeout=360)
+        path = config / "genesis.json"
+        genesis = json.loads(path.read_bytes())
+        app = genesis["app_state"]
+        if self.name == "osmosis":
+            app["staking"]["params"]["bond_denom"] = self.bond
+            app["mint"]["params"]["mint_denom"] = self.bond
+            app["txfees"]["basedenom"] = self.bond
+            path.write_bytes(canonical(genesis))
+        require(app["staking"]["params"]["bond_denom"] == self.bond, "incorrect test bond denom")
+
     def init(self):
-        self.cli("init", "lab", "--chain-id", NETWORK)
+        self.cli("init", "lab", "--chain-id", self.network)
         keys = ["--keyring-backend", "test"]
         for name in ("validator", "recipient"):
             self.cli("keys", "add", name, "--no-backup", *keys)
         addr = self.cli("keys", "show", "validator", "-a", *keys).decode()
         self.validator = self.cli("keys", "show", "validator", "-a", "--bech", "val", *keys).decode()
         self.owner = self.cli("keys", "show", "recipient", "-a", *keys).decode()
-        decode(addr, "cosmos")
-        decode(self.owner, "cosmos")
-        self.cli("genesis", "add-genesis-account", addr, "100000000000stake")
-        self.cli("genesis", "gentx", "validator", "100000000stake", "--chain-id", NETWORK, *keys)
-        self.cli("genesis", "collect-gentxs")
-        package = self.root / "staged"
+        decode(addr, self.hrp)
+        decode(self.owner, self.hrp)
         config = self.home / "config"
+        self.genesis(config)
+        prefix = ["genesis"] if self.name == "gaia" else []
+        self.cli(*prefix, "add-genesis-account", addr, self.amount(1000000))
+        self.cli(*prefix, "gentx", "validator", self.amount(500000), "--chain-id", self.network, *keys)
+        self.cli(*prefix, "collect-gentxs")
+        package = self.root / "staged"
         node.stage(self.profile, config, package, 1000)
+        app_settings = {("", "minimum-gas-prices"): "0"+self.bond}
+        if self.name == "dydx":
+            app_settings[("oracle", "enabled")] = False
         for filename, edits in [
-            ("app.toml", {("", "minimum-gas-prices"): "0stake"}),
+            ("app.toml", app_settings),
             ("config.toml", {("consensus", "timeout_commit"): "800ms",
                              ("p2p", "seeds"): "", ("p2p", "persistent_peers"): "",
                              ("p2p", "pex"): False}),
         ]:
             (config / filename).write_text(node.patch((package / filename).read_text(), edits))
-        entry = dict(chain_id=1, denom_id=1, raw_denom="stake", decimals=6,
-                     symbol="STAKE", lifecycle="ACTIVE")
+        entry = dict(chain_id=self.id, denom_id=1, raw_denom=self.bond, decimals=self.decimals,
+                     symbol=self.bond.upper(), lifecycle="ACTIVE")
+        entries = [entry]
+        if self.name == "dydx":
+            entries.append(dict(chain_id=3, denom_id=2, raw_denom="dydx:asset/0",
+                                decimals=6, symbol="QUOTE", lifecycle="ACTIVE"))
         self.registry = self.root / "registry.json"
         self.registry.write_bytes(canonical(dict(chains=[self.profile],
-                                                 dictionary=dict(version=1, entries=[entry]))))
+                                                 dictionary=dict(version=1, entries=entries))))
         subprocess.run([ORIGIN, "check-registry", self.registry], check=True)
 
     def start(self):
         log = self.stack.enter_context(self.log.open("ab"))
-        self.proc = subprocess.Popen([self.binary, "start", "--home", self.home], env=self.env,
+        self.proc = subprocess.Popen([self.binary, "start", "--home", self.home, *self.start_flags], env=self.env,
                                      cwd=self.root, stdout=log, stderr=log, start_new_session=True)
         self.stack.callback(stop, self.proc)
         def ready():
@@ -95,7 +143,7 @@ class Gaia:
             if status != 200:
                 return False
             result = json.loads(raw)["result"]
-            require(result["node_info"]["network"] == NETWORK, "unexpected network")
+            require(result["node_info"]["network"] == self.network, "unexpected network")
             return int(result["sync_info"]["latest_block_height"]) >= 4
         eventually(ready, 45)
 
@@ -119,9 +167,9 @@ class Gaia:
         return tip["height"]
 
     def submit(self, signer, *args):
-        info = json.loads(self.cli("tx", *args, "--chain-id", NETWORK, "--node", RPC,
+        info = json.loads(self.cli("tx", *args, "--chain-id", self.network, "--node", RPC,
                                    "--from", signer, "--keyring-backend", "test", "--gas", "500000",
-                                   "--fees", "500000stake", "--broadcast-mode", "sync", "-o", "json", "-y"))
+                                   "--fees", str(self.fee)+self.bond, "--broadcast-mode", "sync", "-o", "json", "-y"))
         require(int(info["code"]) == 0, "transaction rejected by local node " + str(info.get("raw_log")))
         return info["txhash"].lower()
 
@@ -148,9 +196,10 @@ def exercise(root, stack, chain):
         require(all(p.poll() is None for p in (aggregate, forward, reader, chain.proc)), "pipeline stopped")
         return call(PORT)[0] == 200 and json.loads(run(EDGE, edge, "inspect"))["seq"] > 1
     eventually(ready)
-    key = run(EDGE, edge, "key", "118", decode(chain.owner, "cosmos").hex())
-    watcher = subprocess.Popen(["node", "extension/tests/chain.mjs", str(root), key])
-    stack.callback(watcher.kill)
+    key = run(EDGE, edge, "key", "118", decode(chain.owner, chain.hrp).hex())
+    watcher = subprocess.Popen(["node", "extension/tests/chain.mjs", str(root), key, str(chain.fee)],
+                               start_new_session=True)
+    stack.callback(stop, watcher)
     def watching():
         require(watcher.poll() is None, "wallet SDK failed")
         return (root/"watching").exists()
@@ -168,12 +217,12 @@ def exercise(root, stack, chain):
                         return entry["height"]
             return False
         return eventually(find)
-    transfer = chain.submit("validator", "bank", "send", "validator", chain.owner, "42000000stake")
+    transfer = chain.submit("validator", "bank", "send", "validator", chain.owner, chain.amount(42))
     sent = committed(transfer)
     eventually(lambda: (root/"credited").exists() and watching())
-    delegated = committed(chain.submit("recipient", "staking", "delegate", chain.validator, "7000000stake"))
+    delegated = committed(chain.submit("recipient", "staking", "delegate", chain.validator, chain.amount(7)))
     eventually(lambda: (root/"delegated").exists() and watching())
-    unbond = chain.submit("recipient", "staking", "unbond", chain.validator, "2000000stake")
+    unbond = chain.submit("recipient", "staking", "unbond", chain.validator, chain.amount(2))
     unbonded = committed(unbond)
     require(watcher.wait(timeout=25) == 0, "wallet watcher failed")
     require(height < sent < delegated < unbonded, "out of order commits")
@@ -185,13 +234,22 @@ def exercise(root, stack, chain):
     require(committed(transfer) == sent, "transfer recovery failed")
     require(committed(unbond) == unbonded, "incomplete replay")
     nodes = root / "nodes.json"
-    nodes.write_bytes(canonical({"1":"http://127.0.0.1:9090"}))
+    nodes.write_bytes(canonical({str(chain.id):"http://127.0.0.1:9090"}))
+    # Wait for the sampler's next durable batch and require the recipient.
+    def sampled():
+        for file in (root/"audit").glob(f"chain-{chain.id}-*.json"):
+            record = json.loads(file.read_bytes())
+            if chain.owner in record["owners"]:
+                return record["day"]
+        require(aggregate.poll() is None, "origin stopped before sampling")
+        return False
+    day = eventually(sampled, 120)
     subprocess.run([AUDIT], env=dict(env("replica"), AUDIT_ACTIVE_DIR=str(root/"audit"),
-                   AUDIT_DAY=str(int(time.time()//86400)), AUDIT_MINIMUM="2", AUDIT_NODES=str(nodes)),
+                   AUDIT_DAY=str(day), AUDIT_MINIMUM="2", AUDIT_NODES=str(nodes)),
                    timeout=30, check=True)
     status, metrics = call(PORT, "/metrics")
     require(status == 200, "missing metrics")
-    print("Gaia export, ADR-038, TLS replication, wallet changes, restore and bank parity passed",
+    print(chain.name, "export, ADR-038, TLS replication, wallet changes, restore and bank parity passed",
           dict(seed=height, transfer=sent, delegate=delegated, unbond=unbonded), flush=True)
     for line in metrics.decode().splitlines():
         if line.startswith("cosmos_edge_source_to_commit_"):
@@ -199,9 +257,13 @@ def exercise(root, stack, chain):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("chain", choices=PROFILES)
+    parser.add_argument("binary", type=Path)
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
         root = Path(tmp)
-        chain = Gaia(root, stack)
+        chain = Chain(root, stack, args.chain, args.binary)
         try:
             exercise(root, stack, chain)
         except Exception:

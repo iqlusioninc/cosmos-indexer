@@ -76,6 +76,38 @@ class Seed(unittest.TestCase):
         frame=json.loads(subprocess.check_output(["target/debug/cosmos-origin",config,db,archive],input=first,text=True))
         self.assertEqual(frame["global_seq"],2)
 
+    def test_dydx_export_to_replica_includes_negative_margin(self):
+        chain = self.config["chains"][0]
+        chain.update(adapter="dydx", assets={"0":"uusdc"})
+        self.config["chains"][4]["enabled"] = False
+        sdk = self.path/"sdk.json"
+        sdk.write_bytes(json.dumps(self.export).encode())
+        with self.assertRaisesRegex(ValueError, "missing subaccounts"):
+            convert(chain, self.tip, sdk, "sdk", io.BytesIO())
+        sub = dict(id=dict(owner=self.owner, number=7),
+                   asset_positions=[dict(asset_id=0, quantums="-18446744073709551617")])
+        self.export["app_state"]["subaccounts"] = {"subaccounts":[sub]}
+        sdk.write_text(json.dumps(self.export))
+        payload = io.BytesIO()
+        convert(chain, self.tip, sdk, "sdk", payload)
+        config = self.path/"registry.json"
+        config.write_text(json.dumps(self.config))
+        db = self.path/"db"
+        subprocess.run(["target/debug/cosmos-origin", "seed", config, db, self.path/"archive"],
+                       input=payload.getvalue(), check=True)
+        edge = "target/debug/cosmos-edge"
+        key = list(bytes.fromhex(run(edge, db, "key", "118", "11"*20)))
+        response = json.loads(subprocess.check_output([edge, "query"], input=json.dumps(dict(addr_keys=[key])),
+                              text=True, env=dict(os.environ, EDGE_DB=str(db))))
+        position, = response["chains"][0]["subaccounts"]
+        self.assertTrue(position["negative"])
+        self.assertEqual(int.from_bytes(position["nonce"]), 7)
+        self.assertEqual(int.from_bytes(position["total"]), 2**64 + 1)
+        sub["asset_positions"][0]["asset_id"] = 13
+        sdk.write_text(json.dumps(self.export))
+        with self.assertRaisesRegex(ValueError, "unknown dYdX"):
+            convert(chain, self.tip, sdk, "sdk", io.BytesIO())
+
     def test_export_height_and_decimal_precision(self):
         sdk=self.path/"sdk.json"
         sdk.write_text(json.dumps(self.export))

@@ -50,6 +50,29 @@ def prefixed(raw):
     return bytes([len(raw)]) + raw
 
 
+def dydx_record(item, chain):
+    # The subaccount ID is its protobuf state key. The fork writes quantums
+    # as signed math/big.Int gob bytes, while its JSON exporter uses strings.
+    ident = item["id"]
+    decode(ident["owner"], chain["hrp"])
+    index = ident.get("number", 0)
+    require(type(index) is int and 0 <= index < 2**32, "invalid subaccount number")
+    key = blob(1, ident["owner"]) + (number(2, index) if index else b"")
+    value = bytearray(blob(1, key))
+    for position in item.get("asset_positions") or []:
+        asset = position.get("asset_id", 0)
+        require(type(asset) is int and 0 <= asset < 2**32 and str(asset) in chain["assets"],
+                "unknown dYdX asset")
+        q = position["quantums"]
+        require(isinstance(q, str) and re.fullmatch(r"0|-?[1-9][0-9]{0,38}", q),
+                "expected signed integer quantums")
+        magnitude = abs(int(q))
+        require(magnitude < 2**128, "dYdX collateral overflow")
+        encoded = bytes([3 if q.startswith("-") else 2]) + magnitude.to_bytes((magnitude.bit_length()+7)//8)
+        value.extend(blob(2, (number(1, asset) if asset else b"") + blob(2, encoded)))
+    return "subaccounts", b"SA:" + key, bytes(value)
+
+
 def sdk_records(kind, item, chain):
     def addr(key, val=False):
         return prefixed(decode(item[key], chain["hrp"] + ("valoper" if val else "")))
@@ -58,7 +81,9 @@ def sdk_records(kind, item, chain):
         return b"".join(blob(1, blob(1, c["denom"]) + blob(2, decimal(c["amount"])))
                         for c in values)
 
-    if kind == "balances":
+    if kind == "subaccounts":
+        yield dydx_record(item, chain)
+    elif kind == "balances":
         owner = addr("address")
         for c in item["coins"]:
             yield "bank", b"\x02" + owner + c["denom"].encode("ascii"), c["amount"].encode("ascii")
@@ -107,13 +132,19 @@ def sdk_records(kind, item, chain):
 
 
 def sdk_rows(path, chain, tip):
-    require(chain["adapter"] in ("adr038", "comet"), "use raw KV for custom modules")
+    require(chain["adapter"] in ("adr038", "comet", "dydx"), "use raw KV for custom modules")
     paths = {f"app_state.{m}.{part}.item":part for m, parts in MODULES.items()
              if m=="bank" or chain["adapter"] != "comet" for part in parts}
+    needs_subaccounts = chain["adapter"] == "dydx"
+    subaccounts_seen = False
+    if needs_subaccounts:
+        paths["app_state.subaccounts.subaccounts.item"] = "subaccounts"
     if path.stat().st_size < (16 << 20):
         fields=json.loads(path.read_bytes())
         for prefix,kind in paths.items():
             rows=fields["app_state"].get(prefix.split(".")[1],{}).get(kind)
+            if kind == "subaccounts":
+                subaccounts_seen = isinstance(rows, list)
             for item in rows or []:
                 yield from sdk_records(kind,item,chain)
     else:
@@ -122,6 +153,8 @@ def sdk_rows(path, chain, tip):
         with path.open("rb") as file:
             it=ijson.parse(file)
             for prefix,event,value in it:
+                if prefix == "app_state.subaccounts.subaccounts" and event == "start_array":
+                    subaccounts_seen = True
                 if prefix in ("chain_id","initial_height"):
                     fields[prefix]=value
                 if prefix in paths and event=="start_map":
@@ -132,6 +165,7 @@ def sdk_rows(path, chain, tip):
                         if sub==prefix and kind=="end_map":
                             break
                     yield from sdk_records(paths[prefix],builder.value,chain)
+    require(not needs_subaccounts or subaccounts_seen, "missing subaccounts export")
     require(fields["chain_id"]==chain["network"] and int(fields["initial_height"])==tip["height"]+1,
             "expected a matching non-zero-height SDK export at H with initial_height H+1")
 
@@ -192,7 +226,7 @@ def convert(chain,tip,input_path,fmt,output,chunk=2000,contracts=None):
         if chain["adapter"] != "comet":
             require(active["staking"]>0 and active["distribution"]>0,"missing staking or distribution records")
         for adapter,module in [("dydx","subaccounts"),("injective","exchange")]:
-            if chain["adapter"]==adapter:
+            if chain["adapter"]==adapter and fmt=="kv":
                 require(active[module]>0,"missing custom module records")
         db.commit()
         if chain["adapter"] == "comet":
