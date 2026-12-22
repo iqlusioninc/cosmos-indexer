@@ -57,6 +57,13 @@ class Setup(unittest.TestCase):
             self.assertEqual((root/"app.toml").read_text(),APP)
             with self.assertRaises(FileExistsError):
                 stage(registry["chains"][3],root,out,100)
+            alt = root/"fallback"
+            stage(registry["chains"][3],root,alt,100,capture="comet")
+            app = tomllib.loads((alt/"app.toml").read_text())
+            self.assertEqual(app["streaming"]["abci"]["plugin"], "")
+            self.assertNotIn("COSMOS_SDK_ABCI", (alt/"node.env").read_text())
+            with self.assertRaisesRegex(ValueError, "capture method"):
+                stage(dict(registry["chains"][3],adapter="dydx"),root,root/"bad",100,capture="comet")
 
     def test_refuse_remote_signer(self):
         with tempfile.TemporaryDirectory() as tmp:

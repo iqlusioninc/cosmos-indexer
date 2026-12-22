@@ -64,6 +64,16 @@ struct Reward {
     #[prost(uint64, tag = "2")]
     period: u64,
 }
+
+/// Which distribution history key is needed to interpret a queried
+/// ValidatorCurrentRewards or DelegatorStartingInfo at the same height?
+pub(crate) fn required_period(kind: u8, value: &[u8]) -> Result<Option<u64>> {
+    match kind {
+        4 => Ok(Some(Starting::decode(value)?.period)),
+        6 => Ok(Reward::decode(value)?.period.checked_sub(1)),
+        _ => Ok(None),
+    }
+}
 #[derive(Clone, PartialEq, Message)]
 struct Timestamp {
     #[prost(int64, tag = "1")]

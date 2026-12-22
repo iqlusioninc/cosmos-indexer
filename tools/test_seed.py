@@ -76,6 +76,37 @@ class Seed(unittest.TestCase):
         frame=json.loads(subprocess.check_output(["target/debug/cosmos-origin",config,db,archive],input=first,text=True))
         self.assertEqual(frame["global_seq"],2)
 
+    def test_injective_export_requires_separate_exchange_and_bank_records(self):
+        chain = self.config["chains"][0]
+        chain.update(adapter="injective", deposit_prefix="01", coin_type=60)
+        self.config["chains"][4]["enabled"] = False
+        sdk = self.path/"sdk.json"
+        sdk.write_text(json.dumps(self.export))
+        with self.assertRaisesRegex(ValueError, "missing deposits"):
+            convert(chain, self.tip, sdk, "sdk", io.BytesIO())
+        deposit = dict(subaccount_id="0x"+"11"*20+"00"*11+"07", denom="uatom",
+                       deposits=dict(available_balance="0.1", total_balance="2.123456789012345678"))
+        self.export["app_state"]["exchange"] = dict(balances=[deposit])
+        sdk.write_text(json.dumps(self.export))
+        out = io.BytesIO()
+        convert(chain, self.tip, sdk, "sdk", out)
+        config = self.path/"registry.json"
+        config.write_text(json.dumps(self.config))
+        db = self.path/"db"
+        subprocess.run(["target/debug/cosmos-origin", "seed", config, db, self.path/"archive"],
+                       input=out.getvalue(), check=True)
+        edge = "target/debug/cosmos-edge"
+        key = list(bytes.fromhex(run(edge, db, "key", "60", "11"*20)))
+        response = json.loads(subprocess.check_output([edge, "query"], input=json.dumps(dict(addr_keys=[key])),
+                              text=True, env=dict(os.environ, EDGE_DB=str(db))))
+        row, = response["chains"]
+        position, = row["subaccounts"]
+        self.assertEqual(int.from_bytes(position["nonce"]), 7)
+        self.assertEqual(int.from_bytes(position["available"]), 10**17)
+        self.assertEqual(int.from_bytes(position["total"]), 2123456789012345678)
+        self.assertEqual(position["scale"], 18)
+        self.assertEqual(int.from_bytes(row["balances"][0]["amount"]), 200)
+
     def test_dydx_export_to_replica_includes_negative_margin(self):
         chain = self.config["chains"][0]
         chain.update(adapter="dydx", assets={"0":"uusdc"})

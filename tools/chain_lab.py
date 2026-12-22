@@ -12,10 +12,12 @@ from pathlib import Path
 import signal
 import subprocess
 import tempfile
+import time
 
 from address import decode
 from broker_smoke import EDGE, ORIGIN, STREAM, call, eventually, start_cluster, stop
 import node
+from packet import timestamp_ns
 from replica import recover
 import seed
 from storage import Directory, canonical, publish, require, run
@@ -23,6 +25,7 @@ from storage import Directory, canonical, publish, require, run
 
 PLUGIN = str(Path("target/debug/cosmos-adr038").resolve())
 AUDIT = str(Path("target/debug/cosmos-audit").resolve())
+SOURCE = str(Path("target/debug/cosmos-source").resolve())
 RPC = "tcp://127.0.0.1:26657"
 PORT = 18080
 PROFILES = {
@@ -30,6 +33,7 @@ PROFILES = {
     "gaia": (1, "localhub-1", "cosmos", "stake", 6, 500000),
     "osmosis": (2, "localosmosis", "osmo", "uosmo", 6, 500000),
     "dydx": (3, "localdydxprotocol", "dydx", "adv4tnt", 18, 10**17),
+    "injective": (4, "injective-777", "inj", "inj", 18, 10**17),
 }
 
 
@@ -51,6 +55,7 @@ class Chain:
         self.profile = dict(id=self.id, network=self.network, bond=self.bond, coin_type=118, hrp=self.hrp,
                             enabled=True, adapter="adr038")
         self.start_flags = []
+        self.capture = "adr038"
         if name == "dydx":
             self.profile.update(adapter="dydx", assets={"0":"dydx:asset/0"})
             self.start_flags = ["--price-daemon-enabled=false", "--bridge-daemon-enabled=false",
@@ -58,6 +63,11 @@ class Chain:
                                 "4294967295"]
         if name == "osmosis":
             self.start_flags = ["--reject-config-defaults"]
+        if name == "injective":
+            self.profile.update(adapter="injective", deposit_prefix="01", coin_type=60)
+            self.capture = "comet"
+            del self.env["COSMOS_SDK_ABCI"]
+            self.env["LD_LIBRARY_PATH"] = str(self.binary.parent)
 
     def amount(self, coins):
         return str(coins*10**self.decimals)+self.bond
@@ -68,7 +78,8 @@ class Chain:
         if proc.returncode:
             # Do not print key generation output.
             if args[0] != "keys":
-                print(proc.stderr.decode(errors="replace")[-1300:], flush=True)
+                error = proc.stderr.decode(errors="replace")
+                print(error if len(error) <= 2000 else error[:1100]+" ... "+error[-800:], flush=True)
             raise RuntimeError(f"daemon command {args[0]} exited {proc.returncode}")
         return proc.stdout.strip()
 
@@ -86,10 +97,14 @@ class Chain:
         path = config / "genesis.json"
         genesis = json.loads(path.read_bytes())
         app = genesis["app_state"]
-        if self.name == "osmosis":
+        if self.name in ("osmosis", "injective"):
             app["staking"]["params"]["bond_denom"] = self.bond
             app["mint"]["params"]["mint_denom"] = self.bond
-            app["txfees"]["basedenom"] = self.bond
+            if self.name == "osmosis":
+                app["txfees"]["basedenom"] = self.bond
+            else:
+                for field in ("min_deposit", "expedited_min_deposit"):
+                    app["gov"]["params"][field][0]["denom"] = self.bond
             path.write_bytes(canonical(genesis))
         require(app["staking"]["params"]["bond_denom"] == self.bond, "incorrect test bond denom")
 
@@ -105,13 +120,16 @@ class Chain:
         decode(self.owner, self.hrp)
         config = self.home / "config"
         self.genesis(config)
-        prefix = ["genesis"] if self.name == "gaia" else []
-        self.cli(*prefix, "add-genesis-account", addr, self.amount(1000000))
+        prefix = ["genesis"] if self.name in ("gaia", "injective") else []
+        extra = ["--chain-id", self.network] if self.name == "injective" else []
+        self.cli(*prefix, "add-genesis-account", addr, self.amount(1000000), *extra)
         self.cli(*prefix, "gentx", "validator", self.amount(500000), "--chain-id", self.network, *keys)
         self.cli(*prefix, "collect-gentxs")
         package = self.root / "staged"
-        node.stage(self.profile, config, package, 1000)
+        node.stage(self.profile, config, package, 1000, self.capture)
         app_settings = {("", "minimum-gas-prices"): "0"+self.bond}
+        if self.name == "injective":
+            app_settings[("", "minimum-gas-prices")] = "1inj"
         if self.name == "dydx":
             app_settings[("oracle", "enabled")] = False
         for filename, edits in [
@@ -148,15 +166,28 @@ class Chain:
         eventually(ready, 45)
 
     def export(self):
+        if self.capture == "comet":
+            status, raw = call(26657, "/status")
+            require(status == 200, "could not get committed tip")
+            info = json.loads(raw)["result"]["sync_info"]
+            tip = dict(network=self.network, chain_id=self.id, height=int(info["latest_block_height"]),
+                       hash=info["latest_block_hash"].lower(),
+                       time_ms=timestamp_ns(info["latest_block_time"])//10**6)
         self.proc.send_signal(signal.SIGTERM)
         self.proc.wait(timeout=20)
         blocks = sorted(self.spool.glob("*.json"))
-        require(len(blocks) >= 4, "missing ADR-038 callbacks")
-        records = [json.loads(f.read_bytes()) for f in blocks]
-        require([x["height"] for x in records] == list(range(1, len(blocks)+1)), "gap in node callbacks")
-        tip = {k: records[-1][k] for k in ("network", "chain_id", "height", "time_ms", "hash")}
+        if self.capture == "adr038":
+            require(len(blocks) >= 4, "missing ADR-038 callbacks")
+            records = [json.loads(f.read_bytes()) for f in blocks]
+            require([x["height"] for x in records] == list(range(1, len(blocks)+1)), "gap in node callbacks")
+            tip = {k: records[-1][k] for k in ("network", "chain_id", "height", "time_ms", "hash")}
+        else:
+            require(not blocks, "unexpected second capture source")
         export = self.root / "state.json"
-        self.cli("export", "--height", str(tip["height"]), "--output-document", str(export))
+        # dYdX initializes rate limiters during app construction and needs the
+        # latest state already loaded. seed.convert checks the stopped height.
+        height_args = [] if self.name == "dydx" else ["--height", str(tip["height"])]
+        self.cli("export", *height_args, "--output-document", str(export))
         data = io.BytesIO()
         seed.convert(self.profile, tip, export, "sdk", data)
         subprocess.run([ORIGIN, "seed", self.registry, self.root/"writer", self.root/"archive"],
@@ -172,6 +203,19 @@ class Chain:
                                    "--fees", str(self.fee)+self.bond, "--broadcast-mode", "sync", "-o", "json", "-y"))
         require(int(info["code"]) == 0, "transaction rejected by local node " + str(info.get("raw_log")))
         return info["txhash"].lower()
+
+
+def histogram():
+    status, metrics = call(PORT, "/metrics")
+    require(status == 200, "missing metrics")
+    prefix = "cosmos_edge_source_to_commit_seconds_"
+    out = {}
+    for line in metrics.decode().splitlines():
+        if line.startswith(prefix):
+            name, value = line.removeprefix(prefix).split()
+            out[name] = float(value) if name == "sum" else int(value)
+    require("count" in out and 'bucket{le="0.2"}' in out, "missing source timing")
+    return out
 
 
 def exercise(root, stack, chain):
@@ -191,12 +235,19 @@ def exercise(root, stack, chain):
     aggregate = start([STREAM, "aggregate"], dict(env("aggregate"), AUDIT_ACTIVE_DIR=str(root/"audit")))
     forward = start([STREAM, "forward"], env("forward"))
     chain.start()
+    capture = []
+    if chain.capture == "comet":
+        source_env = dict(INDEXER_REGISTRY=str(chain.registry), INDEXER_CHAIN_ID=str(chain.id),
+                          INDEXER_SPOOL=str(chain.spool), START_HEIGHT=str(height+1),
+                          SOURCE_RPC="http://127.0.0.1:26657", SOURCE_WS="ws://127.0.0.1:26657/websocket",
+                          SOURCE_GRPC="http://127.0.0.1:9090")
+        capture.append(start([SOURCE, "comet"], source_env))
 
     def ready():
-        require(all(p.poll() is None for p in (aggregate, forward, reader, chain.proc)), "pipeline stopped")
+        require(all(p.poll() is None for p in (aggregate, forward, reader, chain.proc, *capture)), "pipeline stopped")
         return call(PORT)[0] == 200 and json.loads(run(EDGE, edge, "inspect"))["seq"] > 1
     eventually(ready)
-    key = run(EDGE, edge, "key", "118", decode(chain.owner, chain.hrp).hex())
+    key = run(EDGE, edge, "key", str(chain.profile["coin_type"]), decode(chain.owner, chain.hrp).hex())
     watcher = subprocess.Popen(["node", "extension/tests/chain.mjs", str(root), key, str(chain.fee)],
                                start_new_session=True)
     stack.callback(stop, watcher)
@@ -227,14 +278,7 @@ def exercise(root, stack, chain):
     require(watcher.wait(timeout=25) == 0, "wallet watcher failed")
     require(height < sent < delegated < unbonded, "out of order commits")
 
-    # Recover from the pre-transfer snapshot while the validator continues.
-    stop(reader)
-    edge.rename(root/"retired")
-    reader = restore_reader()
-    require(committed(transfer) == sent, "transfer recovery failed")
-    require(committed(unbond) == unbonded, "incomplete replay")
-    nodes = root / "nodes.json"
-    nodes.write_bytes(canonical({str(chain.id):"http://127.0.0.1:9090"}))
+    startup = histogram()
     # Wait for the sampler's next durable batch and require the recipient.
     def sampled():
         for file in (root/"audit").glob(f"chain-{chain.id}-*.json"):
@@ -244,16 +288,29 @@ def exercise(root, stack, chain):
         require(aggregate.poll() is None, "origin stopped before sampling")
         return False
     day = eventually(sampled, 120)
+    total = histogram()
+    live = {name: value-startup[name] for name, value in total.items()}
+    require(live["count"] > 0, "no steady-state commits sampled")
+    print(chain.name, "live source observation to commit", json.dumps(live), flush=True)
+
+    # Recover from the pre-transfer snapshot while the validator continues.
+    cut = json.loads(run(EDGE, edge, "inspect"))["seq"]
+    stop(reader)
+    edge.rename(root/"retired")
+    began = time.monotonic()
+    reader = restore_reader()
+    eventually(lambda: ready() and json.loads(run(EDGE, edge, "inspect"))["seq"] >= cut)
+    elapsed = time.monotonic()-began
+    require(committed(transfer) == sent, "transfer recovery failed")
+    require(committed(unbond) == unbonded, "incomplete replay")
+    nodes = root / "nodes.json"
+    nodes.write_bytes(canonical({str(chain.id):"http://127.0.0.1:9090"}))
     subprocess.run([AUDIT], env=dict(env("replica"), AUDIT_ACTIVE_DIR=str(root/"audit"),
                    AUDIT_DAY=str(day), AUDIT_MINIMUM="2", AUDIT_NODES=str(nodes)),
                    timeout=30, check=True)
-    status, metrics = call(PORT, "/metrics")
-    require(status == 200, "missing metrics")
-    print(chain.name, "export, ADR-038, TLS replication, wallet changes, restore and bank parity passed",
-          dict(seed=height, transfer=sent, delegate=delegated, unbond=unbonded), flush=True)
-    for line in metrics.decode().splitlines():
-        if line.startswith("cosmos_edge_source_to_commit_"):
-            print(line)
+    print(chain.name, chain.capture, "export, TLS replication, wallet changes, restore and bank parity passed",
+          dict(seed=height, transfer=sent, delegate=delegated, unbond=unbonded,
+               recovered_seq=cut, restore_s=round(elapsed,3)), flush=True)
 
 
 if __name__ == "__main__":

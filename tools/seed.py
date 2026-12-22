@@ -73,6 +73,20 @@ def dydx_record(item, chain):
     return "subaccounts", b"SA:" + key, bytes(value)
 
 
+def injective_record(item, chain):
+    account = item["subaccount_id"].removeprefix("0x")
+    require(re.fullmatch("[0-9a-fA-F]{64}", account), "invalid Injective subaccount ID")
+    denom = item["denom"].encode("ascii")
+    prefix = bytes.fromhex(chain["deposit_prefix"])
+    require(prefix and 1 <= len(denom) <= 256, "invalid exchange balance key")
+    key = prefix + bytes.fromhex(account) + denom
+    deposit = item["deposits"]
+    available = decimal(deposit["available_balance"])
+    total = decimal(deposit["total_balance"])
+    require(int(available) <= int(total) < 2**256, "invalid exchange balance")
+    return "exchange", key, blob(1, available) + blob(2, total)
+
+
 def sdk_records(kind, item, chain):
     def addr(key, val=False):
         return prefixed(decode(item[key], chain["hrp"] + ("valoper" if val else "")))
@@ -81,7 +95,9 @@ def sdk_records(kind, item, chain):
         return b"".join(blob(1, blob(1, c["denom"]) + blob(2, decimal(c["amount"])))
                         for c in values)
 
-    if kind == "subaccounts":
+    if kind == "deposits":
+        yield injective_record(item, chain)
+    elif kind == "subaccounts":
         yield dydx_record(item, chain)
     elif kind == "balances":
         owner = addr("address")
@@ -132,19 +148,22 @@ def sdk_records(kind, item, chain):
 
 
 def sdk_rows(path, chain, tip):
-    require(chain["adapter"] in ("adr038", "comet", "dydx"), "use raw KV for custom modules")
+    require(chain["adapter"] in ("adr038", "comet", "dydx", "injective"), "unknown module adapter")
     paths = {f"app_state.{m}.{part}.item":part for m, parts in MODULES.items()
              if m=="bank" or chain["adapter"] != "comet" for part in parts}
-    needs_subaccounts = chain["adapter"] == "dydx"
-    subaccounts_seen = False
-    if needs_subaccounts:
-        paths["app_state.subaccounts.subaccounts.item"] = "subaccounts"
+    custom = {"dydx": ("subaccounts.subaccounts", "subaccounts"),
+              "injective": ("exchange.balances", "deposits")}.get(chain["adapter"])
+    custom_path = "app_state." + custom[0] if custom else None
+    custom_seen = False
+    if custom:
+        paths[custom_path + ".item"] = custom[1]
     if path.stat().st_size < (16 << 20):
         fields=json.loads(path.read_bytes())
         for prefix,kind in paths.items():
-            rows=fields["app_state"].get(prefix.split(".")[1],{}).get(kind)
-            if kind == "subaccounts":
-                subaccounts_seen = isinstance(rows, list)
+            _, module, field, _ = prefix.split(".")
+            rows=fields["app_state"].get(module,{}).get(field)
+            if custom and kind == custom[1]:
+                custom_seen = isinstance(rows, list)
             for item in rows or []:
                 yield from sdk_records(kind,item,chain)
     else:
@@ -153,8 +172,8 @@ def sdk_rows(path, chain, tip):
         with path.open("rb") as file:
             it=ijson.parse(file)
             for prefix,event,value in it:
-                if prefix == "app_state.subaccounts.subaccounts" and event == "start_array":
-                    subaccounts_seen = True
+                if prefix == custom_path and event == "start_array":
+                    custom_seen = True
                 if prefix in ("chain_id","initial_height"):
                     fields[prefix]=value
                 if prefix in paths and event=="start_map":
@@ -165,7 +184,8 @@ def sdk_rows(path, chain, tip):
                         if sub==prefix and kind=="end_map":
                             break
                     yield from sdk_records(paths[prefix],builder.value,chain)
-    require(not needs_subaccounts or subaccounts_seen, "missing subaccounts export")
+    if custom:
+        require(custom_seen, "missing " + custom[1] + " export")
     require(fields["chain_id"]==chain["network"] and int(fields["initial_height"])==tip["height"]+1,
             "expected a matching non-zero-height SDK export at H with initial_height H+1")
 

@@ -2,6 +2,7 @@
 //! the authoritative finalized height and resumes after the last fsynced file.
 pub mod comet;
 pub mod external;
+mod native;
 use crate::{
     archive,
     origin::{Block, ContractBalance, Input, events, registry::Chain},
@@ -45,6 +46,27 @@ impl Spool {
     pub fn persist(&self, number: u64, items: &[Input]) -> Result<()> {
         for (i, input) in items.iter().enumerate() {
             let file = self.root.join(format!("{number:020}-{i:06}.json"));
+            // A crash may leave a fully fsynced record before the .next
+            // rename. Preserve the first observation time on an exact replay.
+            if let Input::Block(b) = input
+                && file.try_exists()?
+            {
+                match std::fs::read(&file) {
+                    Ok(bytes) => {
+                        let mut first: Input = serde_json::from_slice(&bytes)?;
+                        if let Input::Block(prior) = &mut first {
+                            prior.observed_ms = b.observed_ms;
+                        }
+                        ensure!(
+                            serde_json::to_vec(&first)? == serde_json::to_vec(input)?,
+                            "conflicting block in spool"
+                        );
+                        continue;
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                    Err(e) => return Err(e.into()),
+                }
+            }
             archive::immutable(&file, &serde_json::to_vec(input)?)?;
         }
         let mut tmp = tempfile::NamedTempFile::new_in(&self.root)?;
@@ -54,6 +76,30 @@ impl Spool {
         std::fs::File::open(&self.root)?.sync_all()?;
         Ok(())
     }
+}
+
+#[cfg(test)]
+#[test]
+fn replay_after_spool_crash_preserves_first_observation() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let spool = Spool::open(dir.path())?;
+    let item = |time, hash: &str| {
+        Input::Block(Block {
+            height: 15,
+            observed_ms: time,
+            hash: hash.into(),
+            ..Default::default()
+        })
+    };
+    spool.persist(15, &[item(1, "original")])?;
+    std::fs::remove_file(dir.path().join(".next"))?;
+    spool.persist(15, &[item(2, "original")])?;
+    assert!(spool.persist(15, &[item(3, "conflict")]).is_err());
+    assert_eq!(
+        std::fs::read(dir.path().join("00000000000000000015-000000.json"))?,
+        serde_json::to_vec(&item(1, "original"))?
+    );
+    Ok(())
 }
 
 #[cfg(test)]

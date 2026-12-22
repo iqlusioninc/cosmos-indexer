@@ -75,6 +75,8 @@
               - "{{ stage.path }}/out"
               - --keep-recent
               - "{{ keep_recent | default(10000) | string }}"
+              - --capture
+              - "{{ 'comet' if 'comet' in services else 'adr038' }}"
           changed_when: false
         - name: Install settings and keep rollback copies
           ansible.builtin.copy:

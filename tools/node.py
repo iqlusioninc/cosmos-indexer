@@ -36,7 +36,7 @@ def patch(text, updates):
     return result
 
 
-def stage(profile, config, output, retention):
+def stage(profile, config, output, retention, capture=None):
     require(profile.get("enabled") is True, "enable a reviewed chain profile first")
     require(1 <= profile["id"] <= 65535 and re.fullmatch(r"[A-Za-z0-9._-]+",profile["network"]),
             "invalid chain identity")
@@ -45,7 +45,12 @@ def stage(profile, config, output, retention):
     require(genesis["chain_id"] == profile["network"], "wrong genesis")
     app_text = (config/"app.toml").read_text()
     app = tomllib.loads(app_text)
-    streaming = profile["adapter"] != "comet"
+    if capture is None:
+        capture = "comet" if profile["adapter"] == "comet" else "adr038"
+    streaming = capture == "adr038"
+    require((streaming and profile["adapter"] in ("adr038", "injective", "dydx")) or
+            (capture == "comet" and profile["adapter"] in ("comet", "injective")),
+            "unsupported capture method for chain adapter")
     if profile["adapter"] == "injective":
         require(profile["coin_type"] == 60 and bytes.fromhex(profile["deposit_prefix"]),
                 "verify exchange deposit prefix")
@@ -57,6 +62,8 @@ def stage(profile, config, output, retention):
     for section, values in {
         "api": {"enable":True,"address":"tcp://127.0.0.1:1317"},
         "grpc-web":{"enable":False},
+        "chainstream":{"address":"127.0.0.1:9999", "enable":False},
+        "stream":{"address":"127.0.0.1:9999", "enable":False},
         "json-rpc":{"address":"127.0.0.1:8545","ws-address":"127.0.0.1:8546"},
     }.items():
         for key, value in values.items():
@@ -102,7 +109,8 @@ if __name__ == "__main__":
     parser.add_argument("config",type=Path,help="dedicated node config directory")
     parser.add_argument("output",type=Path,help="new staging directory")
     parser.add_argument("--keep-recent",type=int,default=10000)
+    parser.add_argument("--capture",choices=["adr038","comet"])
     args=parser.parse_args()
     matches=[c for c in json.load(args.registry)["chains"] if c["id"]==args.chain_id]
     require(len(matches)==1,"expected a unique chain ID")
-    stage(matches[0],args.config,args.output,args.keep_recent)
+    stage(matches[0],args.config,args.output,args.keep_recent,args.capture)

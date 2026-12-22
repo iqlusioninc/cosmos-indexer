@@ -87,7 +87,7 @@ pub async fn poll(
     grpc: &Node,
     legacy: bool,
 ) -> Result<()> {
-    ensure!(chain.uses_bank_queries() && start > 0);
+    ensure!((chain.uses_bank_queries() || chain.adapter == "injective") && start > 0);
     let client = rpc::http()?;
     let mut wake = hints(
         websocket.into(),
@@ -111,18 +111,23 @@ pub async fn poll(
                 json_rpc(&client, rpc_url, "block_results", params)
             )?;
             let mut b = decode(chain, height, &block, &result, legacy)?;
-            let mut owners: BTreeSet<_> = events::touched(chain, &b.events);
-            for tx in &b.executions {
-                owners.extend(events::touched(chain, &tx.events));
+            b.observed_ms = chrono::Utc::now().timestamp_millis().try_into()?;
+            if chain.adapter == "injective" {
+                native::populate(chain, &client, rpc_url, &mut b).await?;
+            } else {
+                let mut owners: BTreeSet<_> = events::touched(chain, &b.events);
+                for tx in &b.executions {
+                    owners.extend(events::touched(chain, &tx.events));
+                }
+                b.bank = futures_util::stream::iter(owners)
+                    .map(|address| async move {
+                        let coins = grpc.all_balances(address.clone(), height).await?;
+                        Ok::<_, anyhow::Error>((address, coins))
+                    })
+                    .buffer_unordered(32)
+                    .try_collect()
+                    .await?;
             }
-            b.bank = futures_util::stream::iter(owners)
-                .map(|address| async move {
-                    let coins = grpc.all_balances(address.clone(), height).await?;
-                    Ok::<_, anyhow::Error>((address, coins))
-                })
-                .buffer_unordered(32)
-                .try_collect()
-                .await?;
             spool.persist(height, &[Input::Block(b)])?;
             height += 1;
         }

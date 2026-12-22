@@ -1,0 +1,373 @@
+//! Event-directed reads for a node that does not load ADR-038 plugins.
+//! Only committed KV values enter the reducer. Never apply event amount deltas.
+use super::*;
+use crate::origin::{Event, Kv, staking};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use std::collections::BTreeSet;
+
+type Keys = BTreeSet<(&'static str, Vec<u8>)>;
+
+fn prefixed(address: &[u8]) -> Vec<u8> {
+    [&[address.len() as u8][..], address].concat()
+}
+
+fn bank(chain: &Chain, event: &Event, who: &str, keys: &mut Keys) -> Result<()> {
+    let owner = chain.raw(event.attr(who).context("missing bank owner")?)?;
+    if chain.ignored(&owner) {
+        return Ok(());
+    }
+    for coin in event
+        .attr("amount")
+        .context("missing bank amount")?
+        .split(',')
+    {
+        if coin.is_empty() {
+            continue;
+        }
+        let denom = coin.trim_start_matches(|c: char| c.is_ascii_digit());
+        ensure!(
+            coin.len() > denom.len()
+                && !denom.is_empty()
+                && denom.len() <= 256
+                && denom.bytes().all(|c| c.is_ascii_graphic()),
+            "invalid bank coin"
+        );
+        keys.insert((
+            "bank",
+            [&[2][..], &prefixed(&owner), denom.as_bytes()].concat(),
+        ));
+    }
+    Ok(())
+}
+
+fn deposits(chain: &Chain, event: &Event, keys: &mut Keys) -> Result<()> {
+    ensure!(chain.adapter == "injective" && chain.coin_type == 60);
+    let records: Value = serde_json::from_str(
+        event
+            .attr("deposit_updates")
+            .context("missing exchange updates")?,
+    )?;
+    let prefix = hex::decode(&chain.deposit_prefix)?;
+    ensure!(!prefix.is_empty());
+    for record in records.as_array().context("expected deposit updates")? {
+        let denom = record["denom"].as_str().context("missing deposit denom")?;
+        ensure!(
+            !denom.is_empty() && denom.len() <= 256 && denom.bytes().all(|c| c.is_ascii_graphic())
+        );
+        for change in record["deposits"].as_array().context("missing deposits")? {
+            let id = change["subaccount_id"]
+                .as_str()
+                .context("missing subaccount")?;
+            let raw = match id.strip_prefix("0x") {
+                Some(v) => hex::decode(v)?,
+                None => STANDARD.decode(id)?,
+            };
+            ensure!(raw.len() == 32, "invalid exchange account");
+            if !chain.ignored(&raw[..20]) {
+                keys.insert((
+                    "exchange",
+                    [prefix.as_slice(), &raw, denom.as_bytes()].concat(),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validator(chain: &Chain, address: &str) -> Result<Vec<u8>> {
+    let (hrp, raw) = bech32::decode(address)?;
+    ensure!(
+        hrp.as_str() == format!("{}valoper", chain.hrp)
+            && raw.len() == 20
+            && bech32::encode::<bech32::Bech32>(hrp, &raw)? == address,
+        "unexpected validator"
+    );
+    Ok(prefixed(&raw))
+}
+
+fn staking_keys(
+    chain: &Chain,
+    event: &Event,
+    actors: &BTreeSet<String>,
+    keys: &mut Keys,
+) -> Result<()> {
+    let paired = matches!(event.kind.as_str(), "redelegate" | "complete_redelegation");
+    let fields: &[&str] = if paired {
+        &["source_validator", "destination_validator"]
+    } else {
+        &["validator"]
+    };
+    let mut vals = Vec::new();
+    for name in fields {
+        let Some(address) = event.attr(name) else {
+            return Ok(());
+        };
+        let val = validator(chain, address)?;
+        keys.insert(("distribution", [&[6][..], &val].concat()));
+        if !matches!(event.kind.as_str(), "rewards" | "commission") {
+            keys.insert(("staking", [&[0x21][..], &val].concat()));
+        }
+        vals.push(val);
+    }
+    let owners = if let Some(owner) = event.attr("delegator") {
+        vec![chain.raw(owner)?]
+    } else if event.kind == "create_validator" {
+        vec![vals[0][1..].to_vec()]
+    } else if paired {
+        // Some SDK versions omit delegator from the redelegate event.
+        // A same-tx withdraw/message event identifies candidate owners.
+        actors
+            .iter()
+            .map(|a| chain.raw(a))
+            .collect::<Result<Vec<_>>>()?
+    } else {
+        vec![]
+    };
+    for raw in owners {
+        if chain.ignored(&raw) {
+            continue;
+        }
+        let owner = prefixed(&raw);
+        for val in &vals {
+            keys.insert(("staking", [&[0x31][..], &owner, val].concat()));
+            keys.insert(("distribution", [&[4][..], val, &owner].concat()));
+        }
+        if paired {
+            keys.insert((
+                "staking",
+                [&[0x34][..], &owner, &vals[0], &vals[1]].concat(),
+            ));
+        } else if matches!(
+            event.kind.as_str(),
+            "unbond" | "cancel_unbonding_delegation" | "complete_unbonding"
+        ) {
+            keys.insert(("staking", [&[0x32][..], &owner, &vals[0]].concat()));
+        }
+    }
+    Ok(())
+}
+
+fn select(chain: &Chain, events: &[Event], keys: &mut Keys) -> Result<()> {
+    let mut actors = None;
+    for e in events {
+        match e.kind.as_str() {
+            "coin_received" => bank(chain, e, "receiver", keys)?,
+            "coin_spent" => bank(chain, e, "spender", keys)?,
+            "injective.exchange.v1beta1.EventBatchDepositUpdate"
+            | "injective.exchange.v2.EventBatchDepositUpdate" => deposits(chain, e, keys)?,
+            "rewards"
+            | "commission"
+            | "create_validator"
+            | "edit_validator"
+            | "withdraw_rewards"
+            | "delegate"
+            | "unbond"
+            | "cancel_unbonding_delegation"
+            | "complete_unbonding"
+            | "redelegate"
+            | "complete_redelegation" => {
+                staking_keys(
+                    chain,
+                    e,
+                    actors.get_or_insert_with(|| events::touched(chain, events)),
+                    keys,
+                )?;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn decode(height: u64, store: &str, key: &[u8], result: &Value) -> Result<(Kv, Option<Vec<u8>>)> {
+    let row = &result["response"];
+    ensure!(
+        row.is_object()
+            && row.get("code").is_none_or(|v| v.as_u64() == Some(0))
+            && row["height"]
+                .as_str()
+                .context("missing ABCI height")?
+                .parse::<u64>()?
+                == height,
+        "ABCI query failed or changed height"
+    );
+    ensure!(
+        STANDARD.decode(row["key"].as_str().context("missing ABCI key")?)? == key,
+        "ABCI query returned a different key"
+    );
+    let bytes = match row.get("value") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(value)) => Some(STANDARD.decode(value)?),
+        _ => anyhow::bail!("invalid ABCI value"),
+    };
+    let mut history = None;
+    if store == "distribution"
+        && let Some(value) = &bytes
+        && let Some(period) = staking::required_period(key[0], value)?
+    {
+        ensure!(key.len() >= 22 && key[1] == 20);
+        history = Some([&[5][..], &key[1..22], &period.to_le_bytes()].concat());
+    }
+    Ok((
+        Kv {
+            store: store.into(),
+            key: hex::encode(key),
+            delete: bytes.is_none(),
+            value: bytes.as_deref().map(hex::encode).unwrap_or_default(),
+        },
+        history,
+    ))
+}
+
+async fn query(
+    client: &reqwest::Client,
+    url: &str,
+    height: u64,
+    store: &str,
+    key: Vec<u8>,
+) -> Result<(Kv, Option<Vec<u8>>)> {
+    let params = json!({
+        "path":format!("/store/{store}/key"), "data":hex::encode_upper(&key),
+        "height":height.to_string(), "prove":false
+    });
+    let result = json_rpc(client, url, "abci_query", params).await?;
+    decode(height, store, &key, &result)
+        .with_context(|| format!("{store} state at height {height}"))
+}
+
+pub(super) async fn populate(
+    chain: &Chain,
+    client: &reqwest::Client,
+    url: &str,
+    b: &mut Block,
+) -> Result<()> {
+    ensure!(b.changes.is_empty() && b.bank.is_empty());
+    let mut keys = Keys::new();
+    select(chain, &b.events, &mut keys)?;
+    for tx in &b.executions {
+        select(chain, &tx.events, &mut keys)?;
+    }
+    let height = b.height;
+    while !keys.is_empty() {
+        let mut queries = futures_util::stream::iter(keys)
+            .map(|(store, key)| query(client, url, height, store, key))
+            .buffered(32);
+        keys = Keys::new();
+        while let Some((change, period)) = queries.try_next().await? {
+            b.changes.push(change);
+            if let Some(history) = period {
+                keys.insert(("distribution", history));
+            }
+        }
+    }
+    Ok(())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::origin::Attr;
+
+    fn event(kind: &str, attrs: &[(&str, &str)]) -> Event {
+        Event {
+            kind: kind.into(),
+            attributes: attrs
+                .iter()
+                .map(|(k, v)| Attr {
+                    key: k.to_string(),
+                    value: v.to_string(),
+                })
+                .collect(),
+        }
+    }
+
+    fn chain() -> Chain {
+        Chain {
+            hrp: "inj".into(),
+            adapter: "injective".into(),
+            coin_type: 60,
+            deposit_prefix: "01".into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn bank_and_exchange_use_separate_committed_keys() -> Result<()> {
+        let chain = chain();
+        let sub = [17u8; 32];
+        let addr = chain.label(&sub[..20])?;
+        let updates = json!([{"denom":"inj","deposits":[{"subaccount_id":STANDARD.encode(sub)}]}]);
+        let mut keys = Keys::new();
+        select(
+            &chain,
+            &[
+                event(
+                    "coin_spent",
+                    &[("spender", &addr), ("amount", "21inj,3erc20:0xAC")],
+                ),
+                event(
+                    "coin_received",
+                    &[("receiver", &addr), ("amount", "123inj")],
+                ),
+                event("ethereum_tx", &[("receiver", &addr), ("amount", "123inj")]),
+                event(
+                    "injective.exchange.v2.EventBatchDepositUpdate",
+                    &[("deposit_updates", &updates.to_string())],
+                ),
+            ],
+            &mut keys,
+        )?;
+        assert_eq!(keys.len(), 3);
+        let key = [&[2, 20][..], &sub[..20], b"inj"].concat();
+        assert!(keys.contains(&("bank", key.clone())));
+        assert!(keys.contains(&("exchange", [&[1][..], &sub, b"inj"].concat())));
+        let reply = json!({"response":{"key":STANDARD.encode(&key),"height":"12","value":STANDARD.encode("988")}});
+        assert!(decode(11, "bank", &key, &reply).is_err());
+        assert!(decode(12, "bank", &[0], &reply).is_err());
+        let (kv, period) = decode(12, "bank", &key, &reply)?;
+        assert_eq!(kv.value, hex::encode("988"));
+        assert!(!kv.delete && period.is_none());
+        let mut reply = reply;
+        reply["response"]["value"] = Value::Null;
+        assert!(decode(12, "bank", &key, &reply)?.0.delete);
+        reply["response"]["code"] = json!(18);
+        assert!(decode(12, "bank", &key, &reply).is_err());
+        assert!(
+            select(
+                &chain,
+                &[event("injective.exchange.v2.EventBatchDepositUpdate", &[])],
+                &mut keys
+            )
+            .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn staking_includes_start_period_and_unbonding() -> Result<()> {
+        let chain = chain();
+        let owner = chain.label(&[12; 20])?;
+        let val = bech32::encode::<bech32::Bech32>(bech32::Hrp::parse("injvaloper")?, &[13; 20])?;
+        let mut keys = Keys::new();
+        select(
+            &chain,
+            &[event(
+                "unbond",
+                &[("validator", &val), ("delegator", &owner)],
+            )],
+            &mut keys,
+        )?;
+        assert_eq!(keys.len(), 5);
+        for (store, key) in keys {
+            if store == "distribution" {
+                let raw = if key[0] == 4 { [8, 11] } else { [16, 12] };
+                let resp = json!({"response":{"height":"44","key":STANDARD.encode(&key),"value":STANDARD.encode(raw)}});
+                let (_, period) = decode(44, store, &key, &resp)?;
+                assert_eq!(
+                    period.unwrap(),
+                    [&[5, 20][..], &[13; 20], &11u64.to_le_bytes()].concat()
+                );
+            }
+        }
+        Ok(())
+    }
+}
