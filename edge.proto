@@ -1,0 +1,58 @@
+syntax = "proto3";
+package cosmos.edge.v1;
+
+message SyncRequest {
+  repeated bytes addr_keys = 1;
+  uint64 known_global_seq = 2;
+  uint32 known_denom_dict_ver = 3;
+  bool include_journeys = 4;
+}
+message SyncResponse {
+  enum Status { UNCHANGED = 0; DELTA = 1; FULL_SNAPSHOT = 2; }
+  Status status = 1;
+  uint64 global_seq = 2;
+  repeated ChainDelta chains = 3;
+  repeated CrossChainJourney active_journeys = 4;
+  repeated ValRewardRate val_rates = 5;
+  repeated uint32 degraded_chains = 6;
+  uint32 denom_dict_ver = 7;
+}
+message ChainDelta {
+  bytes addr_key = 1;
+  uint32 chain_id = 2;
+  repeated Balance balances = 3;
+}
+message Balance {
+  uint32 denom_id = 1;
+  bytes amount = 2;
+}
+message ValRewardRate {
+  uint32 chain_id = 1;
+  bytes validator = 2;
+  bytes reward_ratio = 3;
+  uint32 commission_bps = 4;
+}
+message CrossChainJourney {
+  bytes uid = 1;
+  repeated bytes addr_keys = 2;
+  string stage = 3;
+  bytes cctp_id = 4;
+  bytes ibc_id = 5;
+  bool terminal = 6;
+}
+message DenomMeta {
+  uint32 denom_id = 1;
+  uint32 chain_id = 2;
+  string raw_denom = 3;
+  uint32 decimals = 4;
+  string lifecycle = 5;
+}
+message BlockFrame {
+  uint64 global_seq = 1;
+  uint32 chain_id = 2;
+  uint64 height = 3;
+  repeated ChainDelta changes = 4;
+  repeated CrossChainJourney journeys = 5;
+  uint32 denom_dict_ver = 6;
+}
+

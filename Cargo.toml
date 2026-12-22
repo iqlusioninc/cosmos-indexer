@@ -1,0 +1,22 @@
+[package]
+name="cosmos-edge"
+version="0.1.0"
+edition="2024"
+license="Apache-2.0"
+repository="https://github.com/iqlusioninc/cosmos-indexer"
+
+[dependencies]
+anyhow="1"
+async-stream="0.3"
+axum="0.8"
+blake3="1"
+hex="0.4"
+prost="0.13"
+sha2="0.10"
+tempfile="3"
+tokio={version="1", features=["full"]}
+zstd="0.14"
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"
