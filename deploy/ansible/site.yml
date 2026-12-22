@@ -10,18 +10,20 @@
     config_dir: /etc/cosmos-indexer
     home_dir: /var/lib/cosmos-indexer
     bin_dir: /opt/cosmos-indexer
+    needs_storage: "{{ services | intersect(['checkpoint', 'archive', 'replica']) | length > 0 }}"
+    storage_env: "{{ bin_dir }}/storage-env"
     units:
       broker: "/opt/cosmos-indexer/nats-server -c /etc/cosmos-indexer/nats.conf"
       aggregate: "/opt/cosmos-indexer/cosmos-stream aggregate"
       forward: "/opt/cosmos-indexer/cosmos-stream forward"
-      replica: "/usr/bin/python3 /opt/cosmos-indexer/replica.py"
+      replica: "{{ storage_env }}/bin/python /opt/cosmos-indexer/replica.py"
       tunnel: "/opt/cosmos-indexer/cloudflared tunnel --no-autoupdate run --token-file /etc/cosmos-indexer/tunnel.token"
       comet: "/opt/cosmos-indexer/cosmos-source comet"
       evm: "/opt/cosmos-indexer/cosmos-source evm"
       solana: "/opt/cosmos-indexer/cosmos-source solana"
       iris: "/opt/cosmos-indexer/cosmos-source iris"
-      archive: "/usr/bin/python3 /opt/cosmos-indexer/storage.py archive --root /var/lib/cosmos-indexer/archive --spool --follow"
-      checkpoint: "/usr/bin/python3 /opt/cosmos-indexer/storage.py publish --key /etc/cosmos-indexer/checkpoint.key"
+      archive: "{{ storage_env }}/bin/python /opt/cosmos-indexer/storage.py archive --root /var/lib/cosmos-indexer/archive --spool --follow"
+      checkpoint: "{{ storage_env }}/bin/python /opt/cosmos-indexer/storage.py publish --key /etc/cosmos-indexer/checkpoint.key"
       audit: "/opt/cosmos-indexer/cosmos-audit"
     intervals:
       checkpoint: 15min
@@ -45,18 +47,10 @@
           - "'aggregate' not in services or groups['aggregators'] | length == 1"
     - name: Install runtime dependencies
       ansible.builtin.apt:
-        name: [liblmdb0, ca-certificates, openssl, python3, python3-boto3]
+        name: "{{ ['liblmdb0', 'ca-certificates', 'openssl', 'python3'] + (['python3-venv'] if needs_storage | bool else []) }}"
         state: present
         update_cache: true
         cache_valid_time: 3600
-    - name: Check boto3 supports conditional writes and checksum policy
-      ansible.builtin.command:
-        argv:
-          - /usr/bin/python3
-          - -c
-          - "import boto3; from botocore.config import Config; Config(request_checksum_calculation='when_required', response_checksum_validation='when_required')"
-      changed_when: false
-      when: services | intersect(['checkpoint', 'archive', 'replica']) | length > 0
     - name: Create service group
       ansible.builtin.group:
         name: cosmos-indexer
@@ -81,6 +75,49 @@
         - { path: "{{ bin_dir }}", owner: root, mode: "0755" }
         - { path: "{{ home_dir }}", owner: cosmos-indexer, mode: "0700" }
         - { path: "{{ home_dir }}/tmp", owner: cosmos-indexer, mode: "0700" }
+    - name: Stage the offline Python runtime for archive and checkpoint access
+      when: needs_storage | bool
+      block:
+        - name: Check the system interpreter
+          ansible.builtin.command:
+            argv: [/usr/bin/python3, -c, "import sys; sys.exit(sys.version_info < (3, 11))"]
+          changed_when: false
+        - name: Copy the reviewed wheel hashes
+          ansible.builtin.copy:
+            src: "{{ playbook_dir }}/../../tools/r2-requirements.txt"
+            dest: "{{ bin_dir }}/r2-requirements.txt"
+            owner: root
+            mode: "0644"
+        - name: Copy staged wheels
+          ansible.builtin.copy:
+            src: "{{ artifacts }}/r2-wheels/"
+            dest: "{{ bin_dir }}/r2-wheels/"
+            owner: root
+            directory_mode: "0755"
+            mode: "0644"
+        - name: Isolate the storage dependencies
+          ansible.builtin.command:
+            argv: [/usr/bin/python3, -m, venv, "{{ storage_env }}"]
+            creates: "{{ storage_env }}/bin/python"
+        - name: Install verified wheels without contacting a package registry
+          ansible.builtin.command:
+            argv:
+              - "{{ storage_env }}/bin/python"
+              - -m
+              - pip
+              - install
+              - --no-index
+              - "--only-binary=:all:"
+              - --require-hashes
+              - "--find-links={{ bin_dir }}/r2-wheels"
+              - -r
+              - "{{ bin_dir }}/r2-requirements.txt"
+          register: storage_runtime
+          changed_when: "'Successfully installed' in storage_runtime.stdout"
+        - name: Confirm all storage dependencies are present
+          ansible.builtin.command:
+            argv: ["{{ storage_env }}/bin/python", -m, pip, check]
+          changed_when: false
     - name: Install pre-built binaries
       ansible.builtin.copy:
         src: "{{ artifacts }}/{{ item }}"
@@ -146,7 +183,7 @@
         daemon_reload: true
         name: "cosmos-{{ item }}.service"
         enabled: true
-        state: "{{ 'restarted' if installed_units.changed or installed_credentials.changed or installed_bins.changed or installed_scripts.changed or broker_settings.changed else 'started' }}"
+        state: "{{ 'restarted' if installed_units.changed or installed_credentials.changed or installed_bins.changed or installed_scripts.changed or broker_settings.changed or storage_runtime.changed | default(false) else 'started' }}"
       loop: "{{ service_units | difference(['tunnel']) }}"
     - name: Check broker readiness before rolling another member
       ansible.builtin.uri:

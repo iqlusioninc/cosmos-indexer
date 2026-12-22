@@ -9,10 +9,13 @@ These are monthly USD planning estimates using public rates checked on December 
 | Four chains, four regions | $1,074 | $1,537 | $3,767 |
 | 25 chains, four regions | $2,544 | $3,322 | $6,917 |
 | Same launch using existing nodes | $510 | $762 | $2,621 |
+| 25 chains with redundant hosts in four regions | $4,482 | $5,753 | $11,143 |
 | All 30 candidates, four regions | $2,894 | $3,747 | $7,667 |
 | 30 chains, eight regions, two readers each | $3,675 | $4,523 | $8,509 |
 
 The fleet scenario includes a Business plan and higher request volumes. It still has a single writer. The profiles in [cost-model.js](cost-model.js) keep assumptions for chain traffic and wallet traffic separate. The pilot deliberately keeps the four-region public infrastructure and the same traffic budget as launch.
+
+The redundant scenario budgets **50 chain hosts, eight readers, three brokers and two origin hosts**. Only one writer runs at any time. The spare requires fencing, restoration and replay. These prices cover the hardware, with the same RPC and operations allowances as launch. A second active writer would require changes to sequencing and recovery. The base launch annualizes to **$39,864** and the redundant option to **$69,036**. The optional setup field is a one-time multiple of the monthly cost of new chain, broker and origin hosts.
 
 ## Adjust the estimate
 
@@ -21,10 +24,12 @@ Open [costs.html](costs.html) from the checkout. The browser calculator makes no
 ```sh
 node tools/cost.mjs
 node tools/cost.mjs launch base
-printf '%s\n' '{"standard":115,"regions":4,"perRegion":2}' > rates.local.json
+printf '%s\n' '{"reuseStandard":10,"reuseBusy":1,"reuseInjective":1,"setupMonths":0.5}' > rates.local.json
 node tools/cost.mjs launch base rates.local.json
 node tools/cost.mjs --html /tmp/cosmos-indexer-costs.html
 ```
+
+The example credits 10 standard nodes, one Osmosis or dYdX node and one Injective node. It leaves 14 new chain hosts, taking the base launch to $2,127 per month plus $861 in setup. Credit only nodes with sufficient spare capacity. If adding indexing to an existing fleet increases bandwidth or disks, include that incremental cost.
 
 ## What the $3,322 buys
 

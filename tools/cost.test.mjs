@@ -26,3 +26,20 @@ test("relay fees, archive retention, ingress, and plan changes",()=>{
     assert.throws(()=>estimate(p));
   }
 });
+test("partial node reuse, dedicated setup and fenced spare capacity",()=>{
+  const r=model.estimate("redundant","base",{setupMonths:1});
+  assert.equal(r.chainNodes,50);
+  assert.deepEqual(r.newNodes,{standard:44,busy:4,injective:2});
+  assert.equal(r.total.toFixed(2),"5753.03");
+  assert.equal(r.setup,5228);
+  assert.equal(r.annualized.toFixed(0),"69036");
+  const p=model.estimate("launch","base",{reuseStandard:10,reuseBusy:1,reuseInjective:1,setupMonths:.5});
+  assert.equal(p.chainNodes,14);
+  assert.equal(p.total.toFixed(2),"2127.03");
+  assert.equal(p.setup,861);
+  const all=model.estimate("launch","base",{reuseStandard:22,reuseBusy:2,reuseInjective:2});
+  assert.equal(all.total,model.estimate("existing","base").total);
+  for(const opts of [{copies:0},{reuseStandard:23},{reuseInjective:3},{reuseBusy:3},{writers:3},
+    {setupMonths:-1},{sponsorships:1.5},{checkpointDays:1}])
+    assert.throws(()=>model.estimate("launch","base",opts));
+});

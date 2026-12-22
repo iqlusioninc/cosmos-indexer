@@ -1,0 +1,160 @@
+"""Exercise the R2 adapter with real boto3 against an ephemeral S3-shaped TLS endpoint.
+
+This covers request shapes and the configured transfer manager without a cloud
+account. The loopback fixture is not a general S3 emulator or a pricing probe.
+"""
+import hashlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import os
+from pathlib import Path
+import re
+import ssl
+import subprocess
+from tempfile import TemporaryDirectory
+from threading import Thread
+from urllib.parse import parse_qs, urlsplit
+from unittest.mock import patch
+
+from storage import CACHE, MANIFEST, PRIVATE, R2, require
+
+
+class Fixture(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *args):
+        pass
+
+    def identity(self):
+        url = urlsplit(self.path)
+        require(self.headers.get("Authorization", "").startswith("AWS4-HMAC-SHA256 "),
+                "expected a signed request")
+        bucket, name = url.path.lstrip("/").split("/", 1)
+        require(bucket in ("private", "public") and (bucket == "private") == name.startswith("v2/"),
+                "crossed storage boundary")
+        return name, parse_qs(url.query, keep_blank_values=True)
+
+    def reply(self, status=200, body=b"", **headers):
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(body)))
+        for key, value in headers.items():
+            self.send_header(key.replace("_", "-"), value)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def do_HEAD(self):
+        self.do_GET()
+
+    def do_GET(self):
+        name, _ = self.identity()
+        raw = self.server.objects[name]
+        headers = dict(ETag='"fixture"', Accept_Ranges="bytes")
+        if "Range" in self.headers:
+            m = re.fullmatch("bytes=([0-9]+)-([0-9]*)", self.headers["Range"])
+            start, end = int(m[1]), int(m[2]) if m[2] else len(raw)-1
+            end = min(end, len(raw)-1)
+            self.reply(206, raw[start:end+1], Content_Range=f"bytes {start}-{end}/{len(raw)}", **headers)
+        else:
+            self.reply(200, raw, **headers)
+
+    def do_PUT(self):
+        name, query = self.identity()
+        raw = self.rfile.read(int(self.headers["Content-Length"]))
+        if "partNumber" in query:
+            require(query["uploadId"] == ["test-id"], "missing upload ID")
+            number = int(query["partNumber"][0])
+            self.server.parts[number] = raw
+            return self.reply(ETag=f'"part-{number}"')
+        if name.startswith("v2/"):
+            require(self.headers["Cache-Control"] == PRIVATE, "cacheable checkpoint")
+        else:
+            require(self.headers.get("If-None-Match") == "*" and self.headers["Cache-Control"] == CACHE,
+                    "unconditional archive PUT")
+            require(self.headers["Content-Type"] == "application/x-protobuf"
+                    and self.headers["Content-Encoding"] == "zstd", "wrong archive encoding")
+            if name in self.server.objects:
+                return self.reply(412, b"<Error><Code>PreconditionFailed</Code></Error>")
+        self.server.objects[name] = raw
+        self.reply(ETag='"fixture"')
+
+    def do_POST(self):
+        name, query = self.identity()
+        raw = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        if "uploads" in query:
+            require(self.headers["Cache-Control"] == PRIVATE, "multipart metadata missing")
+            return self.reply(200, b"<InitiateMultipartUploadResult><UploadId>test-id</UploadId>"
+                              b"</InitiateMultipartUploadResult>", Content_Type="application/xml")
+        require(query["uploadId"] == ["test-id"] and b"CompleteMultipartUpload" in raw,
+                "invalid multipart completion")
+        parts = self.server.parts
+        require(sorted(parts) == [1, 2] and len(parts[1]) == 8*1024**2, "unexpected part sizing")
+        self.server.objects[name] = parts[1] + parts[2]
+        self.reply(200, b'<CompleteMultipartUploadResult><ETag>"fixture"</ETag></CompleteMultipartUploadResult>',
+                   Content_Type="application/xml")
+
+
+def exercise(tmp, server):
+    public = R2("public")
+    private = R2("private")
+    file = tmp/"payload"
+    name = "history/" + "1"*64 + ".pb.zst"
+    file.write_bytes(b"archive fixture")
+    public.put(name, file, CACHE)
+    public.put(name, file, CACHE)
+    file.write_bytes(b"changed fixture")
+    try:
+        public.put(name, file, CACHE)
+    except ValueError as error:
+        require("immutable R2 object conflict" in str(error), "unexpected collision error")
+    else:
+        raise AssertionError("archive overwrite accepted")
+    require(server.objects[name] == b"archive fixture", "archive replaced")
+
+    file.write_bytes(b"1" * (8*1024**2) + b"2" * 131072)
+    digest = hashlib.sha256(file.read_bytes()).hexdigest()
+    key = "v2/checkpoints/" + digest + ".lmdb.zst"
+    private.put(key, file, PRIVATE)
+    private.get(key, tmp/"restored", file.stat().st_size)
+    require((tmp/"restored").read_bytes() == file.read_bytes(), "multipart mismatch")
+    for seq in (1, 2):
+        file.write_text(str(seq))
+        private.put(MANIFEST, file, PRIVATE, replace=True)
+    require(server.objects[MANIFEST] == b"2", "manifest did not advance")
+    try:
+        private.get(key, tmp/"oversize", 1024)
+    except ValueError:
+        require(not (tmp/"oversize").exists(), "oversize object was downloaded")
+    else:
+        raise AssertionError("accepted oversized object")
+    print("Verified SigV4 request headers, immutable archive, multipart snapshot and private manifest")
+
+
+def main():
+    with TemporaryDirectory() as work, ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
+        tmp = Path(work)
+        cert, key = tmp/"test.crt", tmp/"test.key"
+        subprocess.run(["openssl", "req", "-newkey", "rsa:2048", "-nodes", "-x509",
+                        "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1",
+                        "-days", "1", "-keyout", key, "-out", cert], check=True,
+                       stderr=subprocess.DEVNULL)
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.load_cert_chain(cert, key)
+        server.socket = tls.wrap_socket(server.socket, server_side=True)
+        server.objects, server.parts = {}, {}
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with patch.dict(os.environ, {
+                "AWS_CA_BUNDLE": str(cert), "AWS_EC2_METADATA_DISABLED": "true",
+                "AWS_ACCESS_KEY_ID": "fixture", "AWS_SECRET_ACCESS_KEY": "fixture",
+                "R2_ENDPOINT": f"https://127.0.0.1:{server.server_port}",
+                "HOME": work,
+            }, clear=True):
+                exercise(tmp, server)
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+if __name__ == "__main__":
+    main()

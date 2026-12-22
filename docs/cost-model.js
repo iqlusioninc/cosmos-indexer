@@ -3,6 +3,8 @@
 const CosmosCosts = (() => {
   const base = Object.freeze({
     chains: 25, reuseNodes: false, regions: 4, perRegion: 1, edge: 25,
+    copies: 1, writers: 1, reuseStandard: 0, reuseBusy: 0, reuseInjective: 0,
+    setupMonths: 0,
     standard: 85, busy: 147, injective: 198, broker: 70, writer: 147,
     observer: 8.50, operations: 60, plan: 25, dnsMillions: 2,
     sessionsMillions: 1.5, alchemyMillions: 150, solana: 49,
@@ -23,6 +25,7 @@ const CosmosCosts = (() => {
     pilot: {chains:4},
     launch: {chains:25},
     existing: {chains:25, reuseNodes:true},
+    redundant: {chains:25, perRegion:2, copies:2, writers:2},
     all: {chains:30},
     fleet: {chains:30, regions:8, perRegion:2, plan:250, sessionsMillions:60,
       dnsMillions:30, classBMillions:20, operations:180},
@@ -38,20 +41,31 @@ const CosmosCosts = (() => {
         throw new Error("Invalid input "+key);
     }
     if(!integer(options.chains,4,30)||!integer(options.regions,1,10)||!integer(options.perRegion,1,2)||
-       !integer(options.months,1,120)||!integer(options.checkpointDays,1,30))
-      throw new Error("Use 4–30 chains, 1–10 regions, 1–2 readers, 1–120 months and 1–30 checkpoint days");
+       !integer(options.months,1,120)||!integer(options.checkpointDays,2,30))
+      throw new Error("Use 4–30 chains, 1–10 regions, 1–2 readers, 1–120 months and 2–30 checkpoint days");
+    if(!integer(options.copies,1,2)||!integer(options.writers,1,2))
+      throw new Error("Use one or two node copies and one or two origin hosts");
+    if(!options.reuseNodes && (!integer(options.reuseStandard,0,(options.chains-3)*options.copies) ||
+       !integer(options.reuseBusy,0,2*options.copies)||!integer(options.reuseInjective,0,2)))
+      throw new Error("Existing nodes must be whole counts within the selected deployment");
+    if(!Number.isSafeInteger(options.sponsorships))throw new Error("Enter a whole transaction count");
     return options;
   }
   function estimate(scenario, profile, overrides) {
     const p=inputs(scenario,profile,overrides);
     const seconds=30*86400, readers=p.regions*p.perRegion;
+    const standard=p.reuseNodes?0:(p.chains-3)*p.copies-p.reuseStandard;
+    const busy=p.reuseNodes?0:2*p.copies-p.reuseBusy;
+    const injective=p.reuseNodes?0:2-p.reuseInjective;
+    const nodes=standard*p.standard+busy*p.busy+injective*p.injective;
+    const origin=3*p.broker+p.writers*p.writer;
     const summaries=p.summaries*seconds;
     const pages=Math.ceil(summaries/50);
     const historyGB=summaries*p.summaryBytes/1e9*p.months;
     const retainedGB=96*p.checkpointDays*p.checkpointGB;
     const chunks=p.checkpointGB*1e9/(8*1024*1024);
     // 15-minute checkpoints, multipart start + completion, latest manifest.
-    const checkpointOps=96*30*(Math.ceil(chunks)+3);
+    const checkpointOps=96*30*(chunks===0?0:chunks<1?2:Math.ceil(chunks)+3);
     const opsA=pages+checkpointOps+3000;
     const r2=Math.ceil(Math.max(0,historyGB+retainedGB-10))*p.r2GB+
       Math.ceil(Math.max(0,opsA-1000000)/1000000)*4.5+
@@ -62,8 +76,8 @@ const CosmosCosts = (() => {
     const worker=5+Math.max(0,workerRequests-10)*.30+Math.max(0,workerRequests*3-30)*.02;
     const evm=Math.min(300,p.alchemyMillions)*.50+Math.max(0,p.alchemyMillions-300)*.45;
     const costs={
-      "Chain nodes":p.reuseNodes?0:(p.chains-3)*p.standard+2*p.busy+2*p.injective,
-      "Brokers and origin":3*p.broker+p.writer,
+      "Chain nodes":nodes,
+      "Brokers and origin":origin,
       "Regional readers":readers*p.edge,
       "External listeners and RPC":4*p.observer+evm+p.solana,
       "Cloudflare plan, LB and issuer":p.plan+loadBalancer+worker,
@@ -72,9 +86,12 @@ const CosmosCosts = (() => {
       "Sponsored gas":p.sponsorships*p.gasUSD,
     };
     const total=Object.values(costs).reduce((a,b)=>a+b,0);
-    if(!Number.isFinite(total)) throw new Error("Input too large");
-    return {costs,total,monthlyFramesGB:readers*p.framesKBps*seconds/1e6,
-      historyGB,retainedGB,opsA,readers,chainNodes:p.reuseNodes?0:p.chains+1};
+    const setup=(nodes+origin)*p.setupMonths;
+    const monthlyFramesGB=readers*p.framesKBps*seconds/1e6;
+    if(!Number.isFinite(total*12+setup+monthlyFramesGB)) throw new Error("Input too large");
+    return {costs,total,setup,annualized:total*12,monthlyFramesGB,
+      historyGB,retainedGB,opsA,readers,chainNodes:standard+busy+injective,
+      newNodes:{standard,busy,injective}};
   }
   return {base,cases,scenarios,inputs,estimate};
 })();

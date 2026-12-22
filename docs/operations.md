@@ -4,7 +4,7 @@ The local demo is the shortest test. These instructions cover a new isolated dep
 
 ## Build and stage
 
-Use Linux x86-64 with LMDB 0.9, a current stable Rust toolchain, Go, Python 3.11+, OpenSSL 3, `protoc`, Node 26 and Zig 0.15.2. Python packages for R2 and large exports are listed in [requirements.txt](../tools/requirements.txt). Install in an isolated environment, or provide compatible system packages. The service examples use `/usr/bin/python3`. Confirm its boto3 supports conditional PUTs and the checksum options before rollout.
+Use Linux x86-64 with LMDB 0.9, a current stable Rust toolchain, Go, Python 3.11+, OpenSSL 3, `protoc`, Node 26 and Zig 0.15.2. For manual imports, install [requirements.txt](../tools/requirements.txt) in an isolated environment. For deployment, stage the [pinned R2 wheels](../tools/r2-requirements.txt) on the trusted build host. The playbook installs them offline in a root-owned virtual environment for the archive, checkpoint and replica services.
 
 ```sh
 (cd extension && npm ci --ignore-scripts)
@@ -12,6 +12,8 @@ bash tools/check.sh
 cargo build --locked --release
 cargo build --locked --release --manifest-path services/jetstream/Cargo.toml
 mkdir -p target/fleet
+python3 -m pip download --only-binary=:all: --require-hashes \
+  -r tools/r2-requirements.txt -d target/fleet/r2-wheels
 cp target/release/cosmos-{edge,origin,source,audit} target/fleet/
 cp services/jetstream/target/release/cosmos-stream target/fleet/
 (cd services/adr038 && go mod verify && go test ./... && \
@@ -19,7 +21,7 @@ cp services/jetstream/target/release/cosmos-stream target/fleet/
 export PATH="$PWD/target/fleet:$PATH"
 ```
 
-Build the [proof helpers](relay.md#1-build-the-proof-tools) separately. Verify and pin release artifacts, Go module sums, the stream adapter's lockfile, NATS server and cloudflared versions before production use. Add `nats-server` and `cloudflared` to `target/fleet` for the relevant hosts. The SDK plugin targets the [SDK 0.50 streaming interface](https://github.com/cosmos/cosmos-sdk/blob/v0.50.13/store/streaming/streaming.go). Compile against the exact store/CometBFT versions used by each fork and test callback fixtures before promotion.
+Build the [proof helpers](relay.md#1-obtain-the-proof-tools) separately. Verify and pin release artifacts, Go module sums, the stream adapter's lockfile, NATS server and cloudflared versions before production use. Add `nats-server` and `cloudflared` to `target/fleet` for the relevant hosts. The SDK plugin targets the [SDK 0.50 streaming interface](https://github.com/cosmos/cosmos-sdk/blob/v0.50.13/store/streaming/streaming.go). Compile against the exact store/CometBFT versions used by each fork and test callback fixtures before promotion.
 
 ## Establish an epoch
 

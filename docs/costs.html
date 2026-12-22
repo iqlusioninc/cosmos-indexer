@@ -51,7 +51,8 @@ a{color:var(--accent)}
 <label>Deployment <select id="scenario">
 <option value="pilot">Four-chain pilot</option><option value="launch" selected>25-chain launch</option>
 <option value="existing">Existing node fleet</option><option value="all">All 30 candidates</option>
-<option value="fleet">Eight-region HA</option>
+<option value="redundant">25 chains with spares</option>
+<option value="fleet">Eight-region fleet</option>
 </select></label>
 <label>Prices <select id="profile"><option value="lean">Lean</option><option value="base" selected>Base</option><option value="high">High</option></select></label>
 <button type="button" id="reset">Reset inputs</button>
@@ -59,17 +60,17 @@ a{color:var(--accent)}
 <main>
 <section id="inputs">
 <h2>Deployment assumptions</h2>
-<small>Includes Hub, Osmosis, dYdX and two independent Injective nodes. Other chains use one standard node each.</small>
+<small>Includes Hub, Osmosis, dYdX and two Injective nodes. Count existing capacity below to estimate incremental costs.</small>
 </section>
 <section id="quote">
-<div class="total" aria-live="polite"><small>Per month</small><strong id="cost">—</strong><small id="annual"></small></div>
+<div class="total" aria-live="polite"><small>Per month</small><strong id="cost">—</strong><small id="annual"></small><div><small id="setup"></small></div></div>
 <div id="warning" role="alert"></div>
 <ul id="lines"></ul>
 <p id="volume"></p>
 </section>
 </main>
 <footer>
-<span>30-day month · Excludes staffing, tax, installation charges and dedicated sentry fleets.</span>
+<span>30-day month · Excludes staffing, tax and dedicated sentry fleets. Setup is optional.</span>
 <a href="costs.md">Rates and assumptions</a>
 </footer>
 <script src="cost-model.js"></script>
@@ -78,16 +79,20 @@ a{color:var(--accent)}
 const groups = [
   ["",["chains","Active chains",4,30],["reuseNodes","Reuse the entire node fleet"],
     ["regions","Regions",1,10],["perRegion","Readers per region",1,2]],
+  ["Node reuse and redundancy",["copies","Nodes per non-Injective chain",1,2],
+    ["writers","Origin hosts including idle spare",1,2],
+    ["reuseStandard","Existing standard nodes",0,54],["reuseBusy","Existing Osmosis and dYdX nodes",0,4],
+    ["reuseInjective","Existing Injective nodes",0,2]],
   ["Server rates in USD per month",["standard","Standard node"],["busy","Osmosis or dYdX node"],
-    ["injective","Each Injective node"],["broker","Each of three brokers"],["writer","Single origin"],
+    ["injective","Each Injective node"],["broker","Each of three brokers"],["writer","Each origin host"],
     ["edge","Each reader"],["observer","Each external listener"],["operations","Monitoring and backups"],
-    ["extraTransit","Extra traffic charges"]],
+    ["extraTransit","Extra traffic charges"],["setupMonths","One-time setup in months of dedicated hosting"]],
   ["External RPC and ingress",["alchemyMillions","EVM compute units, millions"],["solana","Solana RPC, USD"],
     ["plan","Cloudflare plan, USD"],["dnsMillions","DNS queries, millions"],
     ["sessionsMillions","Wallet sessions, millions"],["framesKBps","Frame feed, decimal kB/s"]],
   ["History and checkpoints",["summaries","Account summaries per second"],["summaryBytes","Compressed bytes per entry"],
     ["months","Accumulated history, months",1,120],["checkpointGB","Compressed GB per checkpoint"],
-    ["checkpointDays","Retained days",1,30],["classBMillions","Class B requests, millions"],["r2GB","Storage, USD per GB-month"]],
+    ["checkpointDays","Retained days",2,30],["classBMillions","Class B requests, millions"],["r2GB","Storage, USD per GB-month"]],
   ["Optional fee sponsorship",["sponsorships","Sponsored transactions"],["gasUSD","Average USD per transaction"]]
 ];
 const byId=id=>document.getElementById(id);
@@ -96,12 +101,14 @@ const fields=new Map();
 function render(){
   const rows=byId("lines");
   rows.replaceChildren();
+  for(const key of ["reuseStandard","reuseBusy","reuseInjective"])byId(key).disabled=byId("reuseNodes").checked;
   try{
     const config=Object.fromEntries([...fields].map(([name,input])=>[name,input.type==="checkbox"?input.checked:input.valueAsNumber]));
     const m=CosmosCosts.estimate("launch","base",config);
     byId("warning").textContent="";
     byId("cost").textContent=usd(m.total);
-    byId("annual").textContent=usd(m.total*12)+" annualized at this run rate";
+    byId("annual").textContent=usd(m.annualized)+" annualized at this run rate";
+    byId("setup").textContent=m.setup?usd(m.setup)+" one-time setup":"";
     for(const [line,cost] of Object.entries(m.costs).sort((a,b)=>b[1]-a[1])){
       const item=document.createElement("li");
       const value=document.createElement("strong");
@@ -115,7 +122,7 @@ function render(){
       " GB stored · "+(m.opsA/1e6).toFixed(2)+"M Class A operations/month.";
   }catch(e){
     byId("cost").textContent="—";
-    byId("annual").textContent=byId("volume").textContent="";
+    byId("annual").textContent=byId("volume").textContent=byId("setup").textContent="";
     byId("warning").textContent=e.message;
   }
 }

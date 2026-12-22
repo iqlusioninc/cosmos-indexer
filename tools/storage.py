@@ -21,6 +21,7 @@ PRIVATE = "private, no-store"
 MANIFEST = "v2/latest.json"
 LOCAL_IDENTITY = ".edge-checkpoint.json"
 MAX_MANIFEST = 8192
+PART_BYTES = 8 * 1024 * 1024
 
 
 def require(condition, reason):
@@ -80,14 +81,19 @@ class Directory:
 class R2:
     def __init__(self, bucket):
         import boto3
+        from boto3.s3.transfer import TransferConfig
         from botocore.config import Config
         endpoint = os.environ["R2_ENDPOINT"]
         parsed = urlsplit(endpoint)
-        require(parsed.scheme == "https" and parsed.hostname and not parsed.username, "R2 requires HTTPS")
+        require(parsed.scheme == "https" and parsed.hostname and parsed.username is None
+                and not parsed.query and not parsed.fragment and parsed.path in ("", "/"),
+                "R2 requires an HTTPS origin without credentials")
         self.client = boto3.client("s3", region_name="auto", endpoint_url=endpoint,
                                    config=Config(retries={"max_attempts": 5, "mode": "standard"},
                                                  request_checksum_calculation="when_required",
                                                  response_checksum_validation="when_required"))
+        self.transfer = TransferConfig(multipart_threshold=PART_BYTES, multipart_chunksize=PART_BYTES,
+                                       preferred_transfer_client="classic")
         self.bucket = bucket
         self.destination = f"{endpoint.rstrip('/')}/{bucket}"
 
@@ -95,7 +101,8 @@ class R2:
         from botocore.exceptions import ClientError
         if key.startswith("v2/checkpoints/"):
             # Multipart transfers use immutable, digest-derived names.
-            self.client.upload_file(str(src), self.bucket, key, ExtraArgs={"CacheControl": PRIVATE})
+            self.client.upload_file(str(src), self.bucket, key,
+                                    ExtraArgs={"CacheControl": PRIVATE}, Config=self.transfer)
             return
         with src.open("rb") as data:
             opts = {} if replace else {"IfNoneMatch": "*"}
@@ -117,7 +124,7 @@ class R2:
     def get(self, key, target, limit):
         metadata = self.client.head_object(Bucket=self.bucket, Key=key)
         require(metadata["ContentLength"] <= limit, "oversized R2 object")
-        self.client.download_file(self.bucket, key, str(target))
+        self.client.download_file(self.bucket, key, str(target), Config=self.transfer)
         require(target.stat().st_size <= limit, "oversized R2 object")
 
 
