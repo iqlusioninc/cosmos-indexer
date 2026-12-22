@@ -15,7 +15,6 @@ import subprocess
 import tempfile
 import time
 
-from jinja2 import Environment, StrictUndefined
 from replica import recover
 from storage import Directory, canonical, publish, run, require
 
@@ -80,6 +79,7 @@ def call(port, path="/healthz", data=None):
 
 
 def cluster(root,start,passwords):
+    from jinja2 import Environment, StrictUndefined
     hosts={f"js{i}":dict(broker_dns=f"127.0.0.{i+10}") for i in range(1,4)}
     env=Environment(undefined=StrictUndefined)
     env.filters["difference"]=lambda group,omit:[h for h in group if h not in omit]

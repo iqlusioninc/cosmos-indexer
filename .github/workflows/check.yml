@@ -9,6 +9,7 @@ permissions:
 env:
   RUSTFLAGS: "-D warnings"
   CARGO_INCREMENTAL: "0"
+  PARITY_ARGS: ${{ contains(github.event.head_commit.message, '[parity]') && '--full-sample' || '' }}
 
 jobs:
   core:
@@ -148,7 +149,7 @@ jobs:
           node-version: "26"
           package-manager-cache: false
       - name: Run a released Gaia node through export, plugin, three brokers, wallet and recovery
-        timeout-minutes: 6
+        timeout-minutes: 12
         run: |
           export GAIAD="$RUNNER_TEMP/gaiad"
           curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location \
@@ -157,9 +158,9 @@ jobs:
           echo "ba91427613508982fd1360b83f35192f68c9656669a5c1693ee5a540bba8a461  $GAIAD" | sha256sum -c -
           chmod 700 "$GAIAD"
           (cd services/adr038 && go build -trimpath -mod=readonly -o ../../target/debug/cosmos-adr038 .)
-          /usr/bin/python3 -u tools/chain_lab.py gaia "$GAIAD"
+          /usr/bin/python3 -u tools/chain_lab.py gaia "$GAIAD" ${PARITY_ARGS}
       - name: Check the released Injective daemon over height-pinned Comet queries
-        timeout-minutes: 8
+        timeout-minutes: 12
         if: github.event_name == 'pull_request' || contains(github.event.head_commit.message, '[chains]') || contains(github.event.head_commit.message, '[inj]')
         run: |
           curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location \
@@ -168,7 +169,7 @@ jobs:
           echo "108c0ade98bd50978a888bab6ca346702a075c34109403013ee92acc90b5189c  $RUNNER_TEMP/inj.zip" | sha256sum -c -
           unzip -j "$RUNNER_TEMP/inj.zip" '*injectived' '*libwasmvm.x86_64.so' -d "$RUNNER_TEMP/inj"
           chmod 700 "$RUNNER_TEMP/inj/injectived"
-          /usr/bin/python3 -u tools/chain_lab.py injective "$RUNNER_TEMP/inj/injectived"
+          /usr/bin/python3 -u tools/chain_lab.py injective "$RUNNER_TEMP/inj/injectived" ${PARITY_ARGS}
 
   go:
     runs-on: ubuntu-24.04
@@ -282,7 +283,7 @@ jobs:
           CHAIN: ${{ matrix.profile }}
         run: |
           export DYDX_ROOT="$PWD/target/upstream/protocol"
-          /usr/bin/python3 -u tools/chain_lab.py "$CHAIN" target/node
+          /usr/bin/python3 -u tools/chain_lab.py "$CHAIN" target/node ${PARITY_ARGS}
 
   infrastructure:
     runs-on: ubuntu-24.04

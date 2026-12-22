@@ -30,8 +30,8 @@ all:
         cosmoshub1:
         osmosis1:
         dydx1:
-        injective1:
-        injective2:
+        injective1: { services: [comet, forward] }
+        injective2: { services: [comet, forward] }
         legacy1: { services: [comet, forward] }
         base1: { services: [evm, iris, forward] }
         ethereum1: { services: [evm, iris, forward] }
@@ -43,7 +43,7 @@ all:
         keep_recent: 10000
       hosts:
         cosmoshub1: { chain_number: 1, chain_name: cosmoshub-4 }
-        osmosis1: { chain_number: 2, chain_name: osmosis-1 }
+        osmosis1: { chain_number: 2, chain_name: osmosis-1, reject_config_defaults: true }
         dydx1: { chain_number: 3, chain_name: dydx-mainnet-1 }
         injective1: { chain_number: 4, chain_name: injective-1, keep_recent: 100 }
         injective2: { chain_number: 4, chain_name: injective-1, keep_recent: 100 }

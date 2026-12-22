@@ -1,0 +1,47 @@
+import unittest
+from unittest.mock import patch
+
+from address import decode
+import chain_lab
+
+
+class Harness(unittest.TestCase):
+    def test_fanout_uses_distinct_recipients_and_confirms_each_batch(self):
+        owners = set()
+        receipts = {}
+
+        class TestChain:
+            hrp = "osmo"
+
+            @staticmethod
+            def amount(count):
+                return f"{count*1000000}uosmo"
+
+            def submit(chain, *args, gas):
+                self.assertEqual(args[:4], ("validator","bank","multi-send","validator"))
+                self.assertEqual(len(args), 105)
+                self.assertEqual(args[-1], "1000000uosmo")
+                owners.update(args[4:-1])
+                tx = f"test-{len(owners)}"
+                receipts[tx] = args[4]
+                return tx
+
+        def confirm(tx, owner):
+            self.assertEqual(owner, receipts.pop(tx))
+            self.assertEqual(len(decode(owner, "osmo")), 20)
+            return len(owners)
+
+        with patch("builtins.print"):
+            chain_lab.fanout(TestChain(), confirm)
+        self.assertEqual(len(owners), 10500)
+        self.assertEqual(receipts, {})
+
+    def test_histogram_separates_live_window(self):
+        prefix = "cosmos_edge_source_to_commit_seconds_"
+        body = ("# header\nunrelated 0\n" + prefix + 'bucket{le="0.2"} 30\n' +
+                prefix + 'count 40\n' + prefix + 'sum 2.3\n').encode()
+        with patch("chain_lab.call", return_value=(200,body)):
+            self.assertEqual(chain_lab.histogram(), {'bucket{le="0.2"}':30, "count":40, "sum":2.3})
+        with patch("chain_lab.call", return_value=(200,b"unrelated 10")):
+            with self.assertRaises(ValueError):
+                chain_lab.histogram()

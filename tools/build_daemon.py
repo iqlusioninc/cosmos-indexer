@@ -57,6 +57,13 @@ def instrument(source, profile):
     return source.replace(mount, register + mount)
 
 
+def dump_command(source):
+    hook = "\tserver.AddCommands(\n"
+    require(source.count(hook) == 1 and "indexerDumpCommand" not in source,
+            "review the node CLI registration")
+    return source.replace(hook, "\trootCmd.AddCommand(indexerDumpCommand())\n" + hook)
+
+
 def build(profile, root, target):
     root = root.resolve(strict=True)
     target = target.absolute()
@@ -77,8 +84,18 @@ def build(profile, root, target):
         stage = Path(d)
         app = stage / "app.go"
         app.write_text(instrument(original.decode(), profile))
+        replacements = {str(file): str(app)}
+        if profile.binary == "dydxprotocold":
+            cli = module / "cmd/dydxprotocold/cmd"
+            original = (cli/"root.go").read_bytes()
+            require(hashlib.sha256(original).hexdigest() ==
+                    "dfa47dbe4107ef6b261999a1a2dbfc6b659fcbad8c81e88a826ce9048aa5fdec" and
+                    not (cli/"indexer_dump.go").exists(), "unexpected node CLI source")
+            (stage/"root.go").write_text(dump_command(original.decode()))
+            replacements[str(cli/"root.go")] = str(stage/"root.go")
+            replacements[str(cli/"indexer_dump.go")] = str(Path(__file__).resolve().with_name("dydx_dump.go"))
         overlay = stage / "overlay.json"
-        overlay.write_text(json.dumps({"Replace": {str(file): str(app)}}))
+        overlay.write_text(json.dumps({"Replace": replacements}))
         flags = "-s -w " + " ".join(
             f"-X github.com/cosmos/cosmos-sdk/version.{key}={value}" for key, value in {
                 "Name": profile.binary[:-1], "AppName": profile.binary, "Version": profile.version,

@@ -4,7 +4,9 @@ Uses only newly generated test accounts, fixed loopback ports and a temporary
 home. Never point this lab at a configured node or an existing keyring.
 """
 import argparse
+import base64
 from contextlib import ExitStack
+import hashlib
 import io
 import json
 import os
@@ -14,7 +16,7 @@ import subprocess
 import tempfile
 import time
 
-from address import decode
+from address import decode, encode
 from broker_smoke import EDGE, ORIGIN, STREAM, call, eventually, start_cluster, stop
 import node
 from packet import timestamp_ns
@@ -166,6 +168,14 @@ class Chain:
         eventually(ready, 45)
 
     def export(self):
+        if self.name == "dydx":
+            status, raw = call(26657, "/abci_info")
+            require(status == 200, "could not read the application's commitment")
+            app = json.loads(raw)["result"]["response"]
+            digest = app["last_block_app_hash"]
+            if len(digest) != 64:
+                digest = base64.b64decode(digest,validate=True).hex()
+            require(len(bytes.fromhex(digest)) == 32, "invalid application hash")
         if self.capture == "comet":
             status, raw = call(26657, "/status")
             require(status == 200, "could not get committed tip")
@@ -184,22 +194,27 @@ class Chain:
         else:
             require(not blocks, "unexpected second capture source")
         export = self.root / "state.json"
-        # dYdX initializes rate limiters during app construction and needs the
-        # latest state already loaded. seed.convert checks the stopped height.
-        height_args = [] if self.name == "dydx" else ["--height", str(tip["height"])]
-        self.cli("export", *height_args, "--output-document", str(export))
+        if self.name == "dydx":
+            require(int(app["last_block_height"]) == tip["height"], "stopped at a different height")
+            # Upstream explicitly disables genesis export. The separate CLI
+            # checks the stopped DB against the preceding ABCI commitment.
+            self.cli("indexer-dump", str(tip["height"]), digest, str(export))
+            fmt = "kv"
+        else:
+            self.cli("export", "--height", str(tip["height"]), "--output-document", str(export))
+            fmt = "sdk"
         data = io.BytesIO()
-        seed.convert(self.profile, tip, export, "sdk", data)
+        seed.convert(self.profile, tip, export, fmt, data)
         subprocess.run([ORIGIN, "seed", self.registry, self.root/"writer", self.root/"archive"],
                        input=data.getvalue(), check=True)
         for file in blocks:
             file.unlink()
-        print("SDK export seeded at height", tip["height"], flush=True)
+        print(fmt, "export seeded at height", tip["height"], flush=True)
         return tip["height"]
 
-    def submit(self, signer, *args):
+    def submit(self, signer, *args, gas=500000):
         info = json.loads(self.cli("tx", *args, "--chain-id", self.network, "--node", RPC,
-                                   "--from", signer, "--keyring-backend", "test", "--gas", "500000",
+                                   "--from", signer, "--keyring-backend", "test", "--gas", str(gas),
                                    "--fees", str(self.fee)+self.bond, "--broadcast-mode", "sync", "-o", "json", "-y"))
         require(int(info["code"]) == 0, "transaction rejected by local node " + str(info.get("raw_log")))
         return info["txhash"].lower()
@@ -218,7 +233,20 @@ def histogram():
     return out
 
 
-def exercise(root, stack, chain):
+def fanout(chain, confirmed):
+    # More than 10,000 distinct recipients so the real sampler must evict.
+    for batch in range(105):
+        start = batch*100
+        outputs = [encode(chain.hrp, hashlib.sha256(f"lab-{i}".encode()).digest()[:20])
+                   for i in range(start,start+100)]
+        tx = chain.submit("validator","bank","multi-send","validator",*outputs,
+                          chain.amount(1),gas=9000000)
+        height = confirmed(tx, outputs[0])
+        if batch%10 == 0 or batch == 104:
+            print("Confirmed multisend recipients", start+100, "at height", height, flush=True)
+
+
+def exercise(root, stack, chain, full_sample=False):
     chain.init()
     chain.start()
     height = chain.export()
@@ -247,7 +275,9 @@ def exercise(root, stack, chain):
         require(all(p.poll() is None for p in (aggregate, forward, reader, chain.proc, *capture)), "pipeline stopped")
         return call(PORT)[0] == 200 and json.loads(run(EDGE, edge, "inspect"))["seq"] > 1
     eventually(ready)
-    key = run(EDGE, edge, "key", str(chain.profile["coin_type"]), decode(chain.owner, chain.hrp).hex())
+    def address_key(owner):
+        return run(EDGE, edge, "key", str(chain.profile["coin_type"]), decode(owner, chain.hrp).hex())
+    key = address_key(chain.owner)
     watcher = subprocess.Popen(["node", "extension/tests/chain.mjs", str(root), key, str(chain.fee)],
                                start_new_session=True)
     stack.callback(stop, watcher)
@@ -255,16 +285,24 @@ def exercise(root, stack, chain):
         require(watcher.poll() is None, "wallet SDK failed")
         return (root/"watching").exists()
     eventually(watching)
-    def committed(tx):
+    observed = {}
+    def committed(tx, owner=None):
+        addr = bytes.fromhex(address_key(owner) if owner else key)
         def find():
             if not ready():
                 return False
-            query = dict(addr_keys=[list(bytes.fromhex(key))], include_history=True)
+            query = dict(addr_keys=[list(addr)], include_history=True, include_tips=True)
             p = json.loads(subprocess.check_output([EDGE, "query"], input=canonical(query), env=env("replica")))
             for history in p["history"]:
                 for entry in history["entries"]:
                     if bytes(entry["tx_hash"]).hex() == tx:
                         require(entry["code"] == 0, "failed transaction committed")
+                        if not owner:
+                            # Only time matched heights. A later block's observation
+                            # timestamp would make this interval look too short.
+                            for tip in p["tips"]:
+                                if tip["chain_id"] == chain.id and tip["height"] == entry["height"]:
+                                    observed[entry["height"]] = tip["observed_ms"]
                         return entry["height"]
             return False
         return eventually(find)
@@ -275,15 +313,39 @@ def exercise(root, stack, chain):
     eventually(lambda: (root/"delegated").exists() and watching())
     unbond = chain.submit("recipient", "staking", "unbond", chain.validator, chain.amount(2))
     unbonded = committed(unbond)
+    changes = {"credited":sent, "delegated":delegated, "unbonded":unbonded}
+    if chain.name == "injective":
+        sub = "0x" + decode(chain.owner,chain.hrp).hex() + "01".zfill(24)
+        eventually(lambda: (root/"unbonded").exists() and watching())
+        changes["deposited"] = committed(chain.submit("recipient","exchange","deposit",chain.amount(1),sub))
+        eventually(lambda: (root/"deposited").exists() and watching())
+        withdrawal = chain.submit("recipient","exchange","withdraw",chain.amount(1),sub)
+        changes["withdrawn"] = committed(withdrawal)
     require(watcher.wait(timeout=25) == 0, "wallet watcher failed")
-    require(height < sent < delegated < unbonded, "out of order commits")
+    require([height,*changes.values()] == sorted({height,*changes.values()}), "out of order commits")
+    for marker, h in changes.items():
+        if observed.get(h):
+            delay = int((root/marker).read_text())-observed[h]
+            require(delay >= 0, "wallet update predates observation")
+            print(chain.name, marker, "source observation to SDK update (ms)", delay, flush=True)
 
     startup = histogram()
+    if full_sample:
+        def current_day():
+            status, raw = call(26657, "/status")
+            require(status == 200, "cannot read lab time")
+            return json.loads(raw)["result"]["sync_info"]["latest_block_time"][:10]
+        first = current_day()
+        fanout(chain, committed)
+        # Daily bottom-k samples never merge across a UTC rollover.
+        if first != current_day():
+            print("Lab crossed midnight. Refilling the new day's active sample.", flush=True)
+            fanout(chain, committed)
     # Wait for the sampler's next durable batch and require the recipient.
     def sampled():
         for file in (root/"audit").glob(f"chain-{chain.id}-*.json"):
             record = json.loads(file.read_bytes())
-            if chain.owner in record["owners"]:
+            if (len(record["owners"]) == 10000 if full_sample else chain.owner in record["owners"]):
                 return record["day"]
         require(aggregate.poll() is None, "origin stopped before sampling")
         return False
@@ -303,11 +365,13 @@ def exercise(root, stack, chain):
     elapsed = time.monotonic()-began
     require(committed(transfer) == sent, "transfer recovery failed")
     require(committed(unbond) == unbonded, "incomplete replay")
+    if chain.name == "injective":
+        require(committed(withdrawal) == changes["withdrawn"], "missing subaccount withdrawal")
     nodes = root / "nodes.json"
     nodes.write_bytes(canonical({str(chain.id):"http://127.0.0.1:9090"}))
     subprocess.run([AUDIT], env=dict(env("replica"), AUDIT_ACTIVE_DIR=str(root/"audit"),
-                   AUDIT_DAY=str(day), AUDIT_MINIMUM="2", AUDIT_NODES=str(nodes)),
-                   timeout=30, check=True)
+                   AUDIT_DAY=str(day), AUDIT_MINIMUM="10000" if full_sample else "2", AUDIT_NODES=str(nodes)),
+                   timeout=120, check=True)
     print(chain.name, chain.capture, "export, TLS replication, wallet changes, restore and bank parity passed",
           dict(seed=height, transfer=sent, delegate=delegated, unbond=unbonded,
                recovered_seq=cut, restore_s=round(elapsed,3)), flush=True)
@@ -317,12 +381,14 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("chain", choices=PROFILES)
     parser.add_argument("binary", type=Path)
+    parser.add_argument("--full-sample", action="store_true",
+                        help="send to 10,500 local test accounts and require 10,000 bank matches")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
         root = Path(tmp)
         chain = Chain(root, stack, args.chain, args.binary)
         try:
-            exercise(root, stack, chain)
+            exercise(root, stack, chain, args.full_sample)
         except Exception:
             if chain.log.exists():
                 print(chain.log.read_text(errors="replace")[-2600:], flush=True)

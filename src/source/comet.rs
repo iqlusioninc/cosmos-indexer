@@ -104,6 +104,9 @@ pub async fn poll(
             .as_str()
             .context("missing tip")?
             .parse::<u64>()?;
+        // Start at the first confirmed tip observation. Include block_results
+        // and state queries, plus any time spent draining a discovered backlog.
+        let observed_ms = chrono::Utc::now().timestamp_millis().try_into()?;
         while height <= tip {
             let params = json!({"height":height.to_string()});
             let (block, result) = tokio::try_join!(
@@ -111,7 +114,7 @@ pub async fn poll(
                 json_rpc(&client, rpc_url, "block_results", params)
             )?;
             let mut b = decode(chain, height, &block, &result, legacy)?;
-            b.observed_ms = chrono::Utc::now().timestamp_millis().try_into()?;
+            b.observed_ms = observed_ms;
             if chain.adapter == "injective" {
                 native::populate(chain, &client, rpc_url, &mut b).await?;
             } else {

@@ -3,10 +3,19 @@ import json
 import subprocess
 import unittest
 
-from build_daemon import PROFILES, instrument
+from build_daemon import PROFILES, dump_command, instrument
 
 
 class ListenerBuild(unittest.TestCase):
+    def test_dump_does_not_replace_native_export(self):
+        original = "\tserver.AddCommands(\n\t\trootCmd, appExport,\n\t)"
+        hooked = dump_command(original)
+        self.assertIn(original, hooked)
+        self.assertIn("rootCmd.AddCommand(indexerDumpCommand())", hooked)
+        for bad in ("", hooked, original + original):
+            with self.assertRaises(ValueError):
+                dump_command(bad)
+
     def test_insert_before_store_mount_and_only_once(self):
         for name, profile in PROFILES.items():
             source = ("func boot() {\n\tapp.SetStreamingManager(m)\n"

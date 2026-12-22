@@ -40,35 +40,60 @@ fn bank(chain: &Chain, event: &Event, who: &str, keys: &mut Keys) -> Result<()> 
     Ok(())
 }
 
-fn deposits(chain: &Chain, event: &Event, keys: &mut Keys) -> Result<()> {
+fn exchange_key(chain: &Chain, id: &str, denom: &str, keys: &mut Keys) -> Result<()> {
     ensure!(chain.adapter == "injective" && chain.coin_type == 60);
+    let prefix = hex::decode(&chain.deposit_prefix)?;
+    ensure!(
+        !prefix.is_empty()
+            && !denom.is_empty()
+            && denom.len() <= 256
+            && denom.bytes().all(|c| c.is_ascii_graphic())
+    );
+    let raw = match id.strip_prefix("0x") {
+        Some(v) => hex::decode(v)?,
+        None => STANDARD.decode(id)?,
+    };
+    ensure!(raw.len() == 32, "invalid exchange account");
+    if !chain.ignored(&raw[..20]) {
+        keys.insert((
+            "exchange",
+            [prefix.as_slice(), &raw, denom.as_bytes()].concat(),
+        ));
+    }
+    Ok(())
+}
+
+fn deposit(chain: &Chain, event: &Event, keys: &mut Keys) -> Result<()> {
+    // SDK typed events encode bytes as a JSON string. Some SDK versions
+    // remove the quotes when converting the attribute to ABCI.
+    let id = event.attr("subaccount_id").context("missing subaccount")?;
+    let sub = if id.starts_with('"') {
+        serde_json::from_str::<String>(id)?
+    } else {
+        id.to_string()
+    };
+    let coin: Value = serde_json::from_str(event.attr("amount").context("missing deposit coin")?)?;
+    exchange_key(
+        chain,
+        &sub,
+        coin["denom"].as_str().context("missing deposit denom")?,
+        keys,
+    )
+}
+
+fn deposits(chain: &Chain, event: &Event, keys: &mut Keys) -> Result<()> {
     let records: Value = serde_json::from_str(
         event
             .attr("deposit_updates")
             .context("missing exchange updates")?,
     )?;
-    let prefix = hex::decode(&chain.deposit_prefix)?;
-    ensure!(!prefix.is_empty());
     for record in records.as_array().context("expected deposit updates")? {
         let denom = record["denom"].as_str().context("missing deposit denom")?;
-        ensure!(
-            !denom.is_empty() && denom.len() <= 256 && denom.bytes().all(|c| c.is_ascii_graphic())
-        );
         for change in record["deposits"].as_array().context("missing deposits")? {
             let id = change["subaccount_id"]
                 .as_str()
                 .context("missing subaccount")?;
-            let raw = match id.strip_prefix("0x") {
-                Some(v) => hex::decode(v)?,
-                None => STANDARD.decode(id)?,
-            };
-            ensure!(raw.len() == 32, "invalid exchange account");
-            if !chain.ignored(&raw[..20]) {
-                keys.insert((
-                    "exchange",
-                    [prefix.as_slice(), &raw, denom.as_bytes()].concat(),
-                ));
-            }
+            exchange_key(chain, id, denom, keys)?;
         }
     }
     Ok(())
@@ -155,6 +180,10 @@ fn select(chain: &Chain, events: &[Event], keys: &mut Keys) -> Result<()> {
             "coin_spent" => bank(chain, e, "spender", keys)?,
             "injective.exchange.v1beta1.EventBatchDepositUpdate"
             | "injective.exchange.v2.EventBatchDepositUpdate" => deposits(chain, e, keys)?,
+            "injective.exchange.v1beta1.EventSubaccountDeposit"
+            | "injective.exchange.v2.EventSubaccountDeposit"
+            | "injective.exchange.v1beta1.EventSubaccountWithdraw"
+            | "injective.exchange.v2.EventSubaccountWithdraw" => deposit(chain, e, keys)?,
             "rewards"
             | "commission"
             | "create_validator"
@@ -338,6 +367,27 @@ mod tests {
                 &mut keys
             )
             .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn direct_and_batch_deposit_events_query_one_record() -> Result<()> {
+        let sub = [3u8; 32];
+        let id = STANDARD.encode(sub);
+        let amount = r#"{"denom":"inj","amount":"90000000000000"}"#;
+        let mut keys = Keys::new();
+        select(&chain(), &[
+            event("injective.exchange.v2.EventSubaccountDeposit",
+                  &[("subaccount_id", &json!(&id).to_string()), ("amount",amount)]),
+            event("injective.exchange.v1beta1.EventSubaccountWithdraw",
+                  &[("subaccount_id",&id), ("amount",amount)]),
+            event("injective.exchange.v2.EventBatchDepositUpdate",
+                  &[("deposit_updates",&json!([{"denom":"inj","deposits":[{"subaccount_id":format!("0x{}",hex::encode(sub))}]}]).to_string())])
+        ], &mut keys)?;
+        assert_eq!(
+            keys,
+            Keys::from([("exchange", [&[1][..], &sub, b"inj"].concat())])
         );
         Ok(())
     }

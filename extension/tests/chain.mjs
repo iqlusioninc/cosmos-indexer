@@ -5,7 +5,7 @@ import {readFileSync,writeFileSync} from "node:fs";
 import {join} from "node:path";
 import {Client} from "../src/client.ts";
 import {bonded,empty,rateId,reward} from "../src/portfolio.ts";
-import {unhex,unsigned} from "../src/wire.ts";
+import {hex,unhex,unsigned} from "../src/wire.ts";
 
 const [root,raw,maxFee] = process.argv.slice(2);
 const {chains:[chain],dictionary:{entries:[asset]}}=JSON.parse(readFileSync(join(root,"registry.json")));
@@ -16,8 +16,8 @@ const cache = {load:async()=>current, dictionary:async()=>null,
   commit:async state=>{current=state;return true;}};
 const abort = new AbortController();
 const signal = AbortSignal.any([abort.signal,AbortSignal.timeout(90000)]);
-let paints=0,streams=0,phase=0;
-const mark=name=>writeFileSync(join(root,name),"ok",{flag:"wx"});
+let paints=0,streams=0,phase=0,previousBalance=0n;
+const mark=name=>writeFileSync(join(root,name),String(Date.now()),{flag:"wx"});
 const client = new Client({api,cdn},cache,undefined,async (url,opts)=>{
   if(url.startsWith(cdn)){
     const name=url.slice(cdn.length);
@@ -70,9 +70,38 @@ await client.watch(current,signal,state=>{
   assert.equal(bonded(stake,rate),5n*unit*10n**18n);
   assert.equal(unbond.shares,String(2n*unit));
   assert.ok(unbond.unlock_time_ms>BigInt(Date.now()));
-  assert.equal(state.history[0].entries.length,3);
-  phase++;
+  const count=state.history[0].entries.length;
+  if(phase===2){
+    assert.equal(count,3);
+    mark("unbonded");
+    previousBalance=balance;
+    phase++;
+    if(chain.adapter==="injective")return;
+  }else if(phase===3){
+    if(count===3)return;
+    assert.equal(count,4);
+    const margin=[...state.margin.values()];
+    assert.equal(margin.length,1);
+    const {value}=margin[0];
+    assert.equal(value.denom_id,1);
+    assert.equal(hex(value.nonce),"1".padStart(24,"0"));
+    assert.equal(value.scale,18);
+    assert.equal(unsigned(value.total),unit*10n**18n);
+    assert.equal(unsigned(value.available),unsigned(value.total));
+    assert.ok(balance<=previousBalance-unit && balance>=previousBalance-unit-BigInt(maxFee));
+    previousBalance=balance;
+    mark("deposited");
+    phase++;
+    return;
+  }else{
+    if(count===4)return;
+    assert.equal(count,5);
+    assert.equal(state.margin.size,0);
+    assert.ok(balance<=previousBalance+unit && balance>=previousBalance+unit-BigInt(maxFee));
+    mark("withdrawn");
+    phase++;
+  }
   abort.abort();
 },reason=>{throw Error("chain watcher failed: "+reason);});
-assert.equal(phase,3);
-console.log("Wallet sync observed transfer, delegation and unbonding on",streams,"SSE connection");
+assert.equal(phase,chain.adapter==="injective"?5:3);
+console.log("Wallet sync observed",phase,"committed account changes on",streams,"SSE connection");

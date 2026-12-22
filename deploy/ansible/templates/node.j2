@@ -9,7 +9,7 @@ Group=cosmos-indexer
 WorkingDirectory={{ node_home }}
 Environment=HOME={{ node_home }}
 EnvironmentFile={{ config_dir }}/node.env
-ExecStart={{ bin_dir }}/chain-node start --home {{ node_home }}
+ExecStart={{ bin_dir }}/chain-node start --home {{ node_home }}{{ ' --reject-config-defaults' if reject_config_defaults | default(false) | bool else '' }}
 Restart=on-failure
 RestartSec=10
 TimeoutStopSec=120
