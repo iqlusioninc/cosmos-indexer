@@ -1,7 +1,9 @@
 //! Event-directed reads for a node that does not load ADR-038 plugins.
 //! Only committed KV values enter the reducer. Never apply event amount deltas.
 use super::*;
-use crate::origin::{Event, Kv, cctp, staking};
+#[cfg(test)]
+use crate::origin::cctp;
+use crate::origin::{Event, Kv, staking};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::collections::BTreeSet;
 
@@ -48,25 +50,12 @@ fn mts(chain: &Chain, event: &Event, keys: &mut Keys) -> Result<()> {
     // A token event can identify an owner even if the bank module emitted
     // no separate coin_received. Its amount must never be applied as a delta.
     for log in events::logs(event)? {
-        if log.removed
-            || log.topics.len() != 3
-            || log.topics[0] != cctp::topic(cctp::TRANSFER_EVENT)
+        if let Some(token) = events::transfer(chain, &log)?
+            && token.bank
         {
-            continue;
-        }
-        let Some(contract) = chain
-            .mts
-            .iter()
-            .find(|a| a.eq_ignore_ascii_case(&log.address))
-        else {
-            continue;
-        };
-        let denom = format!("erc20:{contract}");
-        for topic in &log.topics[1..] {
-            let word = cctp::unhex(topic)?;
-            let owner = cctp::evm_address(&word)?;
-            if owner != [0; 20] && !chain.ignored(owner) {
-                bank_key(owner, &denom, keys);
+            let denom = format!("erc20:{}", token.contract);
+            for owner in token.owners {
+                bank_key(&owner, &denom, keys);
             }
         }
     }
@@ -404,6 +393,64 @@ mod tests {
             )
             .is_err()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn evm_only_receiver_has_one_summary_and_one_read() -> Result<()> {
+        use crate::origin::{Execution, project::Portfolio, registry::Registry};
+        let mut chain = chain();
+        chain.id = 4;
+        let contract = format!("0x{}", "ab".repeat(20));
+        chain
+            .contracts
+            .insert(contract.clone(), format!("erc20:{contract}"));
+        let dest = [25; 20];
+        let log = cctp::Log {
+            address: format!("0x{}", "AB".repeat(20)),
+            topics: vec![
+                cctp::topic(cctp::TRANSFER_EVENT),
+                format!("0x{:064}", 0),
+                format!("0x{}{}", "00".repeat(12), hex::encode(dest)),
+            ],
+            ..Default::default()
+        };
+        let event = event(
+            "tx_log",
+            &[("txLog", &serde_json::to_string(&[&log, &log])?)],
+        );
+        let tx = Execution {
+            hash: "12".repeat(32),
+            events: vec![event],
+            ..Default::default()
+        };
+        let mut block = Block {
+            executions: vec![tx],
+            height: 3,
+            ..Default::default()
+        };
+        let registry = Registry {
+            chains: vec![chain.clone()],
+            dictionary: Default::default(),
+        };
+        let mut out = Portfolio::new();
+        events::collect(&registry, &chain, &block, &mut out)?;
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[&chain.key(&chain.label(&dest)?)?].transactions.len(), 1);
+        assert_eq!(
+            events::contract_reads(&chain, &block)?,
+            BTreeSet::from([(contract.clone(), format!("0x{}", hex::encode(dest)))])
+        );
+        chain.contracts.clear();
+        chain.mts.push(contract);
+        out.clear();
+        events::collect(&registry, &chain, &block, &mut out)?;
+        assert_eq!(out.len(), 1);
+        assert!(events::contract_reads(&chain, &block)?.is_empty());
+        out.clear();
+        block.executions[0].code = 1;
+        events::collect(&registry, &chain, &block, &mut out)?;
+        assert!(out.is_empty());
         Ok(())
     }
 

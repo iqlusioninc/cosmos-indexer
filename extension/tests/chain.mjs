@@ -7,7 +7,7 @@ import {Client} from "../src/client.ts";
 import {bonded,empty,rateId,reward} from "../src/portfolio.ts";
 import {hex,unhex,unsigned} from "../src/wire.ts";
 
-const [root,raw,maxFee,port] = process.argv.slice(2);
+const [root,raw,maxFee,port,restoredTx] = process.argv.slice(2);
 const {chains:[chain],dictionary:{entries:[asset]}}=JSON.parse(readFileSync(join(root,"registry.json")));
 const unit=10n**BigInt(asset.decimals);
 assert.ok(["8080","18080"].includes(port));
@@ -29,6 +29,20 @@ const client = new Client({api,cdn:api},cache,undefined,async (url,opts)=>{
   }
   return response;
 });
+function checkToken(state){
+  const tokens=[...state.balances.values()].filter(x=>x.chain===chain.id && x.value.denom_id===2);
+  assert.equal(tokens.length,1);
+  assert.equal(unsigned(tokens[0].value.amount),417n);
+  assert.equal(state.metadata.get(2).raw_denom,Object.values(chain.contracts)[0]);
+  assert.equal(state.history[0].entries.length,6);
+}
+if(restoredTx){
+  const state=await client.sync(current,signal);
+  checkToken(state);
+  assert.equal(state.history[0].entries.filter(e=>hex(e.tx_hash)===restoredTx).length,1);
+  console.log("Recovered one transaction for two EVM mint logs, balanceOf matched 417");
+  process.exit(0);
+}
 await client.watch(current,signal,state=>{
   paints++;
   const value=[...state.balances.values()].find(x=>x.chain===chain.id && x.value.denom_id===1);
@@ -89,15 +103,21 @@ await client.watch(current,signal,state=>{
     mark("deposited");
     phase++;
     return;
-  }else{
+  }else if(phase===4){
     if(count===4)return;
     assert.equal(count,5);
     assert.equal(state.margin.size,0);
     assert.ok(balance<=previousBalance+unit && balance>=previousBalance+unit-BigInt(maxFee));
     mark("withdrawn");
     phase++;
+    if(chain.contracts)return;
+  }else{
+    if(count===5)return;
+    checkToken(state);
+    mark("minted");
+    phase++;
   }
   abort.abort();
 },reason=>{throw Error("chain watcher failed: "+reason);});
-assert.equal(phase,chain.adapter==="injective"?5:3);
+assert.equal(phase,chain.adapter==="injective"?(chain.contracts?6:5):3);
 console.log("Wallet sync observed",phase,"committed account changes on",streams,"SSE connection");

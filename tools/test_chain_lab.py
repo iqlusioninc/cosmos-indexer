@@ -11,17 +11,19 @@ import chain_lab
 class Harness(unittest.TestCase):
     def test_injective_genesis_supports_large_local_multisends(self):
         chain = chain_lab.Chain.__new__(chain_lab.Chain)
-        chain.name,chain.bond = "injective","inj"
+        chain.name,chain.bond,chain.evm_lab = "injective","inj",Path("test.mjs")
         with TemporaryDirectory() as tmp:
             config = Path(tmp)
             path = config/"genesis.json"
             path.write_text(json.dumps(dict(consensus=dict(params=dict(block={"max_gas":"-1"})),
                 app_state=dict(mint={"params":{}},staking={"params":{}},
+                    evm=dict(params=dict(chain_config={"eip155_chain_id":"1776"})),
                     gov={"params":{"min_deposit":[{}],"expedited_min_deposit":[{}]}}))))
             chain.genesis(config)
             record=json.loads(path.read_bytes())
             self.assertEqual(record["consensus"]["params"]["block"]["max_gas"],"150000000")
             self.assertEqual(record["app_state"]["staking"]["params"]["bond_denom"],"inj")
+            self.assertEqual(record["app_state"]["evm"]["params"]["chain_config"]["eip155_chain_id"],"31337")
 
     def test_gas_price_survives_multisend(self):
         chain = chain_lab.Chain.__new__(chain_lab.Chain)

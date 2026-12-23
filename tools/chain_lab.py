@@ -40,7 +40,7 @@ PROFILES = {
 
 class Chain:
     """Disposable chain. The CLI never sees an operator's home directory."""
-    def __init__(self, root, stack, name, binary):
+    def __init__(self, root, stack, name, binary, evm_lab=None):
         self.root = root
         self.home = root / name
         self.name = name
@@ -58,6 +58,9 @@ class Chain:
                             enabled=True, adapter="adr038")
         self.start_flags = []
         self.capture = "adr038"
+        self.evm_lab = evm_lab
+        self.fixture = None
+        require(not evm_lab or name == "injective", "the EVM lab requires Injective")
         if name == "dydx":
             self.profile.update(adapter="dydx", assets={"0":"dydx:asset/0"})
             self.start_flags = ["--price-daemon-enabled=false", "--bridge-daemon-enabled=false",
@@ -70,6 +73,9 @@ class Chain:
             self.capture = "comet"
             del self.env["COSMOS_SDK_ABCI"]
             self.env["LD_LIBRARY_PATH"] = str(self.binary.parent)
+            if evm_lab:
+                self.start_flags = ["--json-rpc.enable=true", "--json-rpc.api=eth",
+                                    "--json-rpc.address=127.0.0.1:8545", "--json-rpc.ws-address=127.0.0.1:8546"]
 
     def amount(self, coins):
         return str(coins*10**self.decimals)+self.bond
@@ -112,6 +118,11 @@ class Chain:
                 # Use Injective setup.sh's local network limit. Its default
                 # lane rejects transactions above half of the block limit.
                 genesis["consensus"]["params"]["block"]["max_gas"] = "150000000"
+                if self.evm_lab:
+                    evm = app["evm"]["params"]["chain_config"]
+                    field = "eip155_chain_id" if "eip155_chain_id" in evm else "eip155ChainID"
+                    require(field in evm, "missing EVM network identifier")
+                    evm[field] = "31337"
                 for field in ("min_deposit", "expedited_min_deposit"):
                     app["gov"]["params"][field][0]["denom"] = self.bond
             path.write_bytes(canonical(genesis))
@@ -133,6 +144,14 @@ class Chain:
         prefix = ["genesis"] if self.name in ("gaia", "injective") else []
         extra = ["--chain-id", self.network] if self.name == "injective" else []
         self.cli(*prefix, "add-genesis-account", addr, self.amount(1000000), *extra)
+        if self.evm_lab:
+            self.fixture = json.loads(subprocess.check_output([
+                "node", "extension/tests/evm-lab.mjs", self.evm_lab, "0x"+decode(self.owner,self.hrp).hex()
+            ], timeout=15))
+            signer = encode(self.hrp, bytes.fromhex(self.fixture["signer"][2:]))
+            self.cli(*prefix, "add-genesis-account", signer, self.amount(10), *extra)
+            contract = self.fixture["contract"]
+            self.profile["contracts"] = {contract: "erc20:"+contract}
         self.cli(*prefix, "gentx", "validator", self.amount(500000), "--chain-id", self.network, *keys)
         self.cli(*prefix, "collect-gentxs")
         package = self.root / "staged"
@@ -152,6 +171,9 @@ class Chain:
         entry = dict(chain_id=self.id, denom_id=1, raw_denom=self.bond, decimals=self.decimals,
                      symbol=self.bond.upper(), lifecycle="ACTIVE")
         entries = [entry]
+        if self.fixture:
+            entries.append(dict(chain_id=self.id, denom_id=2, raw_denom="erc20:"+self.fixture["contract"],
+                                decimals=0, symbol="LAB", lifecycle="ACTIVE"))
         if self.name == "dydx":
             entries.append(dict(chain_id=3, denom_id=2, raw_denom="dydx:asset/0",
                                 decimals=6, symbol="QUOTE", lifecycle="ACTIVE"))
@@ -212,7 +234,12 @@ class Chain:
             self.cli("export", "--height", str(tip["height"]), "--output-document", str(export))
             fmt = "sdk"
         data = io.BytesIO()
-        seed.convert(self.profile, tip, export, fmt, data)
+        contracts = None
+        if self.fixture:
+            # The creation transaction is submitted only after the seed.
+            contracts = self.root/"empty-contracts.jsonl"
+            contracts.touch(exist_ok=False)
+        seed.convert(self.profile, tip, export, fmt, data, contracts=contracts)
         for file in blocks:
             file.unlink()
         print(self.network, fmt, "export at height", tip["height"], flush=True)
@@ -230,6 +257,12 @@ class Chain:
                                    "--from", signer, "--keyring-backend", "test", "--gas", str(gas),
                                    "--fees", str(fee)+self.bond, "--broadcast-mode", "sync", "-o", "json", "-y"))
         require(int(info["code"]) == 0, "transaction rejected by local node " + str(info.get("raw_log")))
+        return info["txhash"].lower()
+
+    def create_token(self):
+        info = json.loads(self.cli("tx", "evm", "raw", self.fixture["raw"], "--node", self.rpc,
+                                   "--chain-id", self.network, "--broadcast-mode", "sync", "-o", "json", "-y"))
+        require(int(info["code"]) == 0, "EVM deployment rejected by local node "+str(info.get("raw_log")))
         return info["txhash"].lower()
 
 
@@ -278,7 +311,10 @@ def exercise(root, stack, chain, full_sample=False, serve=False):
         return start([STREAM, "replica"], dict(env("replica"),EDGE_PORT=str(port),EDGE_LOCAL_OBJECTS="1"))
     reader = restore_reader()
     aggregate = start([STREAM, "aggregate"], dict(env("aggregate"), AUDIT_ACTIVE_DIR=str(root/"audit")))
-    forward = start([STREAM, "forward"], env("forward"))
+    forwarding = env("forward")
+    if chain.fixture:
+        forwarding["EVM_RPC"] = "http://127.0.0.1:8545"
+    forward = start([STREAM, "forward"], forwarding)
     chain.start()
     capture = []
     if chain.capture == "comet":
@@ -340,6 +376,10 @@ def exercise(root, stack, chain, full_sample=False, serve=False):
         eventually(lambda: (root/"deposited").exists() and watching())
         withdrawal = chain.submit("recipient","exchange","withdraw",chain.amount(1),sub)
         changes["withdrawn"] = committed(withdrawal)
+        if chain.fixture:
+            eventually(lambda: (root/"withdrawn").exists() and watching())
+            deployment = chain.create_token()
+            changes["minted"] = committed(deployment)
     require(watcher.wait(timeout=25) == 0, "wallet watcher failed")
     require([height,*changes.values()] == sorted({height,*changes.values()}), "out of order commits")
     for marker, h in changes.items():
@@ -389,6 +429,10 @@ def exercise(root, stack, chain, full_sample=False, serve=False):
                        input=canonical(expected),timeout=30,check=True)
     if chain.name == "injective":
         require(committed(withdrawal) == changes["withdrawn"], "missing subaccount withdrawal")
+        if chain.fixture:
+            require(committed(deployment) == changes["minted"], "missing EVM history after restore")
+            subprocess.run(["node", "extension/tests/chain.mjs", str(root), key, str(chain.fee),
+                            str(port), deployment], timeout=20, check=True)
     nodes = root / "nodes.json"
     nodes.write_bytes(canonical({str(chain.id):"http://127.0.0.1:9090"}))
     subprocess.run([AUDIT], env=dict(env("replica"), AUDIT_ACTIVE_DIR=str(root/"audit"),
@@ -417,10 +461,12 @@ if __name__ == "__main__":
                         help="send to 10,500 local test accounts and require 10,000 bank matches")
     parser.add_argument("--serve", action="store_true",
                         help="serve the demo extension on loopback port 8080 and keep sending local test coins")
+    parser.add_argument("--evm-lab", type=Path, metavar="ETHERS_ESM",
+                        help="deploy a disposable token on local Injective with the pinned ethers v6.16.0 ESM file")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
         root = Path(tmp)
-        chain = Chain(root, stack, args.chain, args.binary)
+        chain = Chain(root, stack, args.chain, args.binary, args.evm_lab)
         try:
             exercise(root, stack, chain, args.full_sample, args.serve)
         except Exception:

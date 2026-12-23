@@ -190,7 +190,11 @@ jobs:
           echo "108c0ade98bd50978a888bab6ca346702a075c34109403013ee92acc90b5189c  $RUNNER_TEMP/inj.zip" | sha256sum -c -
           unzip -j "$RUNNER_TEMP/inj.zip" '*injectived' '*libwasmvm.x86_64.so' -d "$RUNNER_TEMP/inj"
           chmod 700 "$RUNNER_TEMP/inj/injectived"
-          /usr/bin/python3 -u tools/chain_lab.py injective "$RUNNER_TEMP/inj/injectived" ${PARITY_ARGS}
+          curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location \
+            --max-time 45 --retry 2 https://raw.githubusercontent.com/ethers-io/ethers.js/v6.16.0/dist/ethers.min.js \
+            -o "$RUNNER_TEMP/ethers.mjs"
+          /usr/bin/python3 -u tools/chain_lab.py injective "$RUNNER_TEMP/inj/injectived" ${PARITY_ARGS} \
+            --evm-lab "$RUNNER_TEMP/ethers.mjs"
 
   go:
     runs-on: ubuntu-24.04

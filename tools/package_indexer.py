@@ -27,7 +27,7 @@ FILES = [
         "address","broker_smoke","build_daemon","chain_lab","events","ibc_lab","node","packet","proofs",
         "relay","replica","route","seed","self_relay","soak","storage","update_client","writer_backup")],
     *[f"extension/src/{i}.ts" for i in ("cache","client","key","portfolio","readers","relay","schema","wire")],
-    *[f"extension/tests/{i}.mjs" for i in ("chain","ibc-lab","history-lab")],
+    *[f"extension/tests/{i}.mjs" for i in ("chain","ibc-lab","history-lab","evm-lab")],
     "deploy/jetstream/BLOCKS.json","deploy/jetstream/OBSERVATIONS.json",
     "deploy/ansible/hosts.example.yml","deploy/ansible/nodes.yml","deploy/ansible/site.yml",
     *[f"deploy/ansible/templates/{i}.j2" for i in ("nats.conf","node","service","timer")],

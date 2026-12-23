@@ -30,6 +30,51 @@ pub(crate) fn logs(event: &Event) -> Result<Vec<Log>> {
     Ok(out)
 }
 
+/// A registered transfer identifies the accounts to refresh and the transaction
+/// participants. Only the bank or a height-pinned balanceOf supplies the amount.
+pub(crate) struct TokenTransfer<'a> {
+    pub contract: &'a str,
+    pub bank: bool,
+    pub owners: Vec<Vec<u8>>,
+}
+
+pub(crate) fn transfer<'a>(chain: &'a Chain, log: &Log) -> Result<Option<TokenTransfer<'a>>> {
+    if log.removed || log.topics.len() != 3 {
+        return Ok(None);
+    }
+    let (contract, bank) = if let Some(contract) = chain
+        .mts
+        .iter()
+        .find(|a| a.eq_ignore_ascii_case(&log.address))
+    {
+        (contract, true)
+    } else if let Some((contract, denom)) = chain
+        .contracts
+        .get_key_value(&log.address.to_ascii_lowercase())
+        && denom.starts_with("erc20:")
+    {
+        (contract, false)
+    } else {
+        return Ok(None);
+    };
+    if log.topics[0] != cctp::topic(cctp::TRANSFER_EVENT) {
+        return Ok(None);
+    }
+    let mut owners = Vec::new();
+    for topic in &log.topics[1..] {
+        let word = cctp::unhex(topic)?;
+        let owner = cctp::evm_address(&word)?;
+        if owner != [0; 20] && !chain.ignored(owner) {
+            owners.push(owner.to_vec());
+        }
+    }
+    Ok(Some(TokenTransfer {
+        contract,
+        bank,
+        owners,
+    }))
+}
+
 pub fn contract_reads(chain: &Chain, b: &Block) -> Result<BTreeSet<(String, String)>> {
     let mut pending = BTreeSet::new();
     if chain.contracts.is_empty() {
@@ -56,20 +101,14 @@ pub fn contract_reads(chain: &Chain, b: &Block) -> Result<BTreeSet<(String, Stri
             }
         }
         for log in logs(event)? {
-            let address = log.address.to_lowercase();
-            if log.removed
-                || chain.mts.iter().any(|v| v.eq_ignore_ascii_case(&address))
-                || !chain.contracts.contains_key(&address)
-                || log.topics.len() != 3
-                || log.topics[0] != cctp::topic(cctp::TRANSFER_EVENT)
+            if let Some(token) = transfer(chain, &log)?
+                && !token.bank
             {
-                continue;
-            }
-            for t in &log.topics[1..] {
-                let bytes = cctp::unhex(t)?;
-                let raw = cctp::evm_address(&bytes)?;
-                if raw != [0; 20] {
-                    pending.insert((address.clone(), format!("0x{}", hex::encode(raw))));
+                for owner in token.owners {
+                    pending.insert((
+                        token.contract.to_string(),
+                        format!("0x{}", hex::encode(owner)),
+                    ));
                 }
             }
         }
@@ -267,9 +306,17 @@ fn collect_events(
             &mut sent,
             &mut participants,
         )?;
-        if chain.adapter == "injective" && !chain.cctp_denom.is_empty() {
+        if chain.coin_type == 60 {
             for log in logs(event)? {
-                if let Some(mint) = cctp::mint(&log)? {
+                if let Some(token) = transfer(chain, &log)? {
+                    for owner in token.owners {
+                        participants.insert(state::address(chain.coin_type, &owner)?);
+                    }
+                }
+                if chain.adapter == "injective"
+                    && !chain.cctp_denom.is_empty()
+                    && let Some(mint) = cctp::mint(&log)?
+                {
                     mints.push(mint);
                 }
             }
