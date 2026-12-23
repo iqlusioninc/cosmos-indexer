@@ -241,8 +241,77 @@ async function synthetic(){
   console.log("Routing passed: two mutually authenticated gateways, Fast, Reliable, strict, wrong chain, stale route, round change, deduplication and committed SSE.");
 }
 
+async function gaia(){
+  const {network,nodes,sentry,signed}=JSON.parse(readFileSync(0,"utf8"));
+  assert.equal(network,"routing-lab-1");
+  assert.equal(nodes.length,2);
+  assert.equal(signed.length,6);
+  const rpc=nodes[0].rpc;
+  assert.equal(rpc,"http://127.0.0.1:26657");
+  const {client,stats}=await setup({network,nodes,sentry,ws:"ws://127.0.0.1:26657/websocket"});
+  const get=async path=>{
+    const res=await fetch(rpc+path,{redirect:"error",signal:AbortSignal.timeout(3000)});
+    if(!res.ok)return;
+    return (await res.json()).result;
+  };
+  const number=(m,key)=>Number(m['cosmos_edge_route_'+key+'{chain="1"}']);
+  const targets=new Set();
+  // Direct sends exercise both a fresh NewHeight and the following
+  // height after the cutoff. The final pair exercises the gRPC baseline
+  // and the combined route. All six signers are independent.
+  for(const [i,mode] of ["proposer","proposer","proposer","proposer","sentry","fast"].entries()){
+    const late=i===2 || i===3;
+    const opportunity=await until(async()=>{
+      const m=await stats();
+      if(!number(m,"gateway_ready") || number(m,"target")!==number(m,"height")+Number(late))return;
+      const r=(await get("/consensus_state"))?.round_state;
+      if(!r)return;
+      const [height,round,step]=r["height/round/step"].split("/").map(Number);
+      const remaining=Date.parse(r.start_time)-Date.now();
+      if(height!==number(m,"height") || round!==0 || step!==1 ||
+         (late?(remaining<100 || remaining>335):remaining<800))return;
+      if(i>=4 && r.proposer.address===nodes[0].address)return;
+      return {height,remaining};
+    },"no fresh eligible proposer window",14000);
+    const raw=Buffer.from(signed[i],"base64");
+    const start=performance.now();
+    const result=await client.broadcast(1,raw,mode);
+    const ms=performance.now()-start;
+    assert.equal(result.code,0,"Gaia CheckTx rejected transaction "+i+" with "+result.code);
+    if(mode==="proposer"){
+      assert.equal(result.accepted_by,"proposer");
+      assert.equal(Number(result.target_height),opportunity.height+Number(late));
+      targets.add(hex(result.validator));
+    }else if(mode==="fast")assert.equal(result.attempts,2);
+    else assert.equal(result.accepted_by,"sentry");
+    let h=opportunity.height;
+    const landed=await until(async()=>{
+      const block=(await get("/block?height="+h))?.block;
+      if(!block)return;
+      const txs=block.data.txs??[];
+      const index=txs.findIndex(tx=>hash(Buffer.from(tx,"base64"))===hex(result.tx_hash));
+      if(index===-1){h++;return;}
+      const results=await get("/block_results?height="+h);
+      if(!results?.txs_results?.[index])return;
+      assert.equal(Number(results.txs_results[index].code??0),0);
+      return {height:h,proposer:block.header.proposer_address.toLowerCase()};
+    },"receipt not found in finalized Gaia blocks",12000);
+    if(mode==="proposer"){
+      assert.equal(landed.height,Number(result.target_height));
+      assert.equal(landed.proposer,hex(result.validator));
+    }
+    console.log("Gaia route",JSON.stringify({mode,late,requested:opportunity.height,target:Number(result.target_height),
+      included:landed.height,checkMs:+ms.toFixed(1),observedMs:+(performance.now()-start).toFixed(1)}));
+  }
+  assert.equal(targets.size,2);
+  const m=await stats(),n=number(m,"predictions_checked_total");
+  assert.ok(n>=4);assert.equal(number(m,"predictions_matched_total"),n);
+  console.log("Gaia with mempool gossip disabled: both validators, four exact proposer and height matches, six successful transactions,",n,"correct forecasts");
+}
+
 try {
-  await synthetic();
+  if(process.argv[2]==="--gaia")await gaia();
+  else await synthetic();
 } finally {
   clearInterval(pulse);
   for(const child of children.reverse())child.kill("SIGTERM");
