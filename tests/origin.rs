@@ -638,3 +638,83 @@ fn voucher_metadata_follows_the_verified_local_channel_and_bank_hash() -> Result
     assert!(asset.symbol.is_empty() && asset.ibc_trace.is_empty());
     Ok(())
 }
+#[test]
+fn metadata_is_atomic_and_only_returns_missing_or_changed_rows() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let config = registry();
+    let mut dict = config.dictionary.clone();
+    let o = Origin::open(&dir.path().join("origin"), config, dir.path().join("cdn"))?;
+    let db = Db::open(&dir.path().join("reader"))?;
+    let mut b = block(1, 10);
+    b.changes.push(bank(3, "uatom", "42"));
+    let initial = run(&o, b)?;
+    assert_eq!(initial.denom_changes, dict.entries);
+    let mut query = SyncRequest {
+        addr_keys: vec![state::address(118, &[3; 20])?],
+        include_denoms: true,
+        ..Default::default()
+    };
+    let mut out_of_order = initial.clone();
+    out_of_order.denom_changes.swap(1, 2);
+    assert!(state::apply(&db, out_of_order).is_err());
+    state::apply(&db, initial)?;
+    let r = state::sync(&db, &query)?;
+    assert!(r.denoms_current);
+    assert_eq!(r.denoms, dict.entries[0..1]);
+    query.known_denom_ids = vec![1];
+    query.known_denom_dict_ver = 1;
+    query.known_global_seq = r.global_seq;
+    let mut b = block(1, 11);
+    b.changes.push(bank(3, "uatom", "45"));
+    let next = run(&o, b)?;
+    assert_eq!(next.denom_count, 0);
+    assert!(next.denom_changes.is_empty());
+    state::apply(&db, next)?;
+    let r = state::sync(&db, &query)?;
+    assert!(r.denoms_current && r.denoms.is_empty());
+    assert_eq!(r.status, 1);
+    query.known_global_seq = r.global_seq;
+    dict.version = 2;
+    dict.entries[0].symbol = "changed".into();
+    dict.entries[1].symbol = "unrelated".into();
+    let patch = prepare(
+        &o,
+        Input::Metadata {
+            time_ms: 12000,
+            dictionary: dict.clone(),
+        },
+    )?;
+    assert_eq!(patch.denom_changes, dict.entries[..2]);
+    let mut forged = patch.clone();
+    forged.denom_changes[1].decimals = 4;
+    assert!(state::apply(&db, forged).is_err());
+    assert_eq!(state::sync(&db, &query)?.status, 0);
+    let mut missing = patch.clone();
+    missing.denom_count += 1;
+    assert!(state::apply(&db, missing).is_err());
+    state::apply(&db, patch)?;
+    let r = state::sync(&db, &query)?;
+    assert!(r.chains.is_empty() && r.denoms_current);
+    assert_eq!(r.denoms, dict.entries[..1]);
+    query.known_global_seq = r.global_seq;
+    query.known_denom_dict_ver = r.denom_dict_ver;
+    let mut b = block(1, 12);
+    b.changes.push(bank(3, "uother", "3"));
+    let next = run(&o, b)?;
+    assert_eq!(next.denom_changes.len(), 1);
+    state::apply(&db, next)?;
+    let r = state::sync(&db, &query)?;
+    assert_eq!(r.denoms.len(), 1);
+    assert_eq!(r.denoms[0].raw_denom, "uother");
+    assert!(r.denoms_current);
+    // Fully upgraded clients can still use a legacy replica and vice versa.
+    let mut old = run(&o, block(1, 13))?;
+    old.denom_dict_ver += 1;
+    state::apply(&db, old)?;
+    assert!(!state::sync(&db, &query)?.denoms_current);
+    query.known_denom_ids = vec![1, 1];
+    assert!(state::sync(&db, &query).is_err());
+    query.known_denom_ids = (1..=129).collect();
+    assert!(state::sync(&db, &query).is_err());
+    Ok(())
+}

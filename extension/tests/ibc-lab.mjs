@@ -24,11 +24,7 @@ async function auth(scope){
   return {Authorization:"Bearer "+claims+"."+signature};
 }
 const client=new Client({api,cdn},cache,auth,async(url,opts)=>{
-  if(url.startsWith(cdn)){
-    const name=url.slice(cdn.length);
-    assert.match(name,/^\/denoms\/v[1-9][0-9]*\.pb$/);
-    return new Response(readFileSync(join(root,"archive",name)));
-  }
+  assert.ok(!url.startsWith(cdn),"unexpected CDN read while resolving IBC asset");
   assert.ok(url.startsWith(api+"/v1/"));
   return fetch(url,opts);
 });

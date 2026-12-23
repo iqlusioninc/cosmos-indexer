@@ -107,8 +107,10 @@ export class Client {
   }
 
   private payload(p:Portfolio){
+    const inline=p.metadata.size<=128;
+    const known=inline && p.dictionary?[...p.metadata.keys()].sort((a,b)=>a-b):[];
     const request:SyncRequest={addr_keys:p.profile.keys,known_global_seq:p.seq,known_denom_dict_ver:p.dictionary,
-      include_history:true,include_journeys:true,include_tips:false};
+      include_history:true,include_journeys:true,include_tips:false,include_denoms:inline,known_denom_ids:known};
     return encode("SyncRequest",request);
   }
 
@@ -131,7 +133,7 @@ export class Client {
       const r=bucket.accounts[i];
       check(r.status===2 && r.global_seq===bucket.global_seq && r.chains.every(c=>hex(c.addr_key)===hex(key)),
         "Incorrect bucket owner");
-      check(!r.history.length && !r.active_journeys.length && !r.recent_journeys.length && !r.val_rates.length &&
+      check(!r.denoms_current && !r.denoms.length && !r.history.length && !r.active_journeys.length && !r.recent_journeys.length && !r.val_rates.length &&
         r.chains.every(c=>!c.staking.length && !c.subaccounts.length),"Unexpected private response");
       return r;
     }));
@@ -145,6 +147,25 @@ export class Client {
 
   private async metadata(p:Portfolio,r:SyncResponse,signal:AbortSignal){
     const version=r.denom_dict_ver;
+    if(r.denoms_current){
+      check(!p.profile.privateMode && p.metadata.size<=128 && version>0 && version>=p.dictionary &&
+            r.status!==0 && r.denoms.length<=2048,"Unexpected portfolio metadata");
+      if(!r.denoms.length)return p.metadata;
+      const view=new Map(p.metadata);
+      let previous=0;
+      for(const entry of r.denoms){
+        const old=view.get(entry.denom_id);
+        check(entry.denom_id>previous && entry.decimals<=38 && entry.chain_id>0 &&
+              entry.chain_id<=65535 && entry.raw_denom.length>0 && entry.raw_denom.length<=256 &&
+              entry.symbol.length<=128 && entry.ibc_trace.length<=4096,"Invalid portfolio metadata");
+        check(!old || (version!==p.dictionary && entry.chain_id===old.chain_id &&
+              entry.raw_denom===old.raw_denom && entry.decimals===old.decimals),"Asset identity changed");
+        previous=entry.denom_id;
+        view.set(entry.denom_id,entry);
+      }
+      return view;
+    }
+    check(!r.denoms.length,"Incomplete portfolio metadata");
     if(p.dictionary===version && !r.chains.some(c=>
       [...c.balances,...c.staking,...c.subaccounts].some(x=>!p.metadata.has(x.denom_id))))return p.metadata;
     if(!version)return new Map<number,DenomMeta>();
@@ -170,7 +191,8 @@ export class Client {
     const next=trimmed(patch(p,result,dictionary));
     if(result.prefixSeq)next.prefixSeq=result.prefixSeq;
     signal.throwIfAborted();
-    if(!await this.cache.commit(next,dictionary)){
+    // A portfolio subset must never be recorded as the complete CDN dictionary.
+    if(!await this.cache.commit(next,result.denoms_current?undefined:dictionary)){
       const current=await this.cache.load();
       check(current && current.profile.id===p.profile.id,"Wallet changed");
       return current;

@@ -23,6 +23,14 @@ Send `application/x-protobuf`. Sync and stream bodies have a 1 KiB limit and req
 4. `UNCHANGED` preserves holdings. Advance the persisted cursor even when other accounts generated those frames. A client ahead of the replica receives an error and keeps its state. Never silently rewind a wallet to make a retry succeed.
 5. Subscribe with the last committed request. The edge registers interests in accounts and their validators, checking the watermark across registration. A notification means that a sync may be necessary. Use the persisted cursor, never the event sequence, for the next POST. Intermediate notifications may coalesce. Cancel on hide, retry after expiry or disconnect, and show the cached timestamp until revalidated.
 
+### Portfolio metadata in one sync
+
+Set `include_denoms` for the standard POST. Supply up to 128 distinct, ascending `known_denom_ids` from the portfolio cache with its exact `known_denom_dict_ver`. A first read sends none. When `denoms_current` is true, merge `denoms` by ID into the local view. The response includes any missing assets referenced by the returned balances, staking and collateral, plus changes since the requested version for the cached IDs. This also handles a lifecycle change with no account mutations. Do not save a subset as a full dictionary. An unchanged response needs no extra rows.
+
+The first frame or the seed carries the public dictionary, and later versions carry changed entries and the new total. The edge stores those rows and their last revision with the balance updates in LMDB. A malformed scale, index gap or truncated patch to an initialized index aborts the transaction. This data survives redaction of the private origin.
+
+Existing clients ignore the added Protobuf fields. A reader restored from an older checkpoint can serve without the index. If `denoms_current` is absent or false and the cache cannot interpret the response, use the full immutable CDN object. Prefix reads and clients with more than 128 distinct cached assets use that path as well. The server limits extra rows to 2,048 assets and a 1 MiB metadata budget per reply. The request body can reveal which numeric token IDs the caller holds to the service. Keep access logs free of request bodies.
+
 ## Replication
 
 `OBSERVATIONS` is private, containing block observations and external events. Sources persist data before handoff. The forwarder enriches allowlisted contracts at the exact height and removes a file after a JetStream acknowledgement. A block message ID is scoped to chain and height. Node pairs need matching binaries, decoder settings and source state. JetStream deduplication cannot detect disagreeing data suppressed inside its window. Compare redundant sources separately.

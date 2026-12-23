@@ -20,7 +20,7 @@ const signal = AbortSignal.any([abort.signal,AbortSignal.timeout(90000)]);
 let paints=0,streams=0,phase=0,previousBalance=0n;
 const mark=name=>writeFileSync(join(root,name),String(Date.now()),{flag:"wx"});
 const client = new Client({api,cdn:api},cache,undefined,async (url,opts)=>{
-  assert.ok(url.startsWith(api+"/v1/") || url.startsWith(api+"/denoms/"));
+  assert.ok(url.startsWith(api+"/v1/"),"expected portfolio metadata in the sync response");
   const response=await fetch(url,opts);
   if(url.endsWith("/stream") && response.ok){
     streams++;

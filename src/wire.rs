@@ -14,6 +14,10 @@ pub struct SyncRequest {
     pub include_history: bool,
     #[prost(bool, tag = "6")]
     pub include_tips: bool,
+    #[prost(bool, tag = "7")]
+    pub include_denoms: bool,
+    #[prost(uint32, repeated, tag = "8")]
+    pub known_denom_ids: Vec<u32>,
 }
 #[derive(Clone, PartialEq, prost::Message, serde::Serialize, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -38,6 +42,10 @@ pub struct SyncResponse {
     pub tips: Vec<ChainTip>,
     #[prost(message, repeated, tag = "10")]
     pub recent_journeys: Vec<CrossChainJourney>,
+    #[prost(message, repeated, tag = "11")]
+    pub denoms: Vec<DenomMeta>,
+    #[prost(bool, tag = "12")]
+    pub denoms_current: bool,
 }
 #[derive(Clone, PartialEq, prost::Message, serde::Serialize, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -284,6 +292,10 @@ pub struct BlockFrame {
     pub mark_healthy: Vec<u32>,
     #[prost(uint64, tag = "12")]
     pub observed_ms: u64,
+    #[prost(message, repeated, tag = "13")]
+    pub denom_changes: Vec<DenomMeta>,
+    #[prost(uint32, tag = "14")]
+    pub denom_count: u32,
 }
 #[derive(Clone, PartialEq, prost::Message, serde::Serialize, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]

@@ -242,6 +242,7 @@ impl Origin {
                 .number(b"seq")?
                 .checked_add(1)
                 .context("sequence overflow")?;
+            crate::denoms::attach(&tx, f, &denoms.dict)?;
             let bytes = f.encode_to_vec();
             ensure!(bytes.len() <= 16 << 20, "frame too large");
             state::write_frame(&mut tx, f.clone(), Some(&self.archive))?;
@@ -446,6 +447,12 @@ pub fn seed(
     let mut tx = origin.db.begin(true)?;
     tx.put(Table::Origin, b"seed_chains", &serde_json::to_vec(&seen)?)?;
     tx.put(Table::Origin, b"dictionary", &denoms.dict.encode_to_vec())?;
+    crate::denoms::install(
+        &mut tx,
+        denoms.dict.version,
+        denoms.dict.entries.len().try_into()?,
+        &denoms.dict.entries,
+    )?;
     tx.commit()?;
     archive::dictionary(objects.path(), denoms.dict)?;
     drop(origin);

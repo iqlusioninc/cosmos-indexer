@@ -277,3 +277,53 @@ test("an unavailable stream handshakes in the second region and refreshes there"
   assert.deepEqual(paints,[40n,41n]);
   assert.deepEqual(calls,[conf.api+"/v1/sync",conf.api+"/v1/stream",spare.backup+"/v1/stream",spare.backup+"/v1/sync"]);
 });
+test("one sync per open, including new tokens and metadata-only updates",async()=>{
+  const cache=memory();
+  cache.dictionary=async()=>{throw Error("unexpected dictionary request")};
+  const save=cache.commit;
+  cache.commit=async(state,full)=>{assert.equal(full,undefined);return save(state);};
+  const asset={chain_id:1,denom_id:1,raw_denom:"uatom",decimals:6,lifecycle:"ACTIVE",symbol:"ATOM"};
+  const second={...asset,denom_id:2,raw_denom:"utwo",symbol:"TWO"};
+  const replies=[
+    {...response(1,20),denom_dict_ver:1,denoms:[asset]},
+    {...response(2,30,1),denom_dict_ver:1},
+    {global_seq:3n,status:1,denom_dict_ver:2,denoms:[{...asset,symbol:"ATOM v2"}]},
+    {global_seq:4n,status:1,denom_dict_ver:2,denoms:[second],
+     chains:[{addr_key:key,chain_id:1,balances:[{denom_id:2,amount:amount(90)}]}]},
+    {global_seq:5n,status:1,denom_dict_ver:3,denoms:[{...asset,decimals:7}]},
+  ];
+  const requests=[];
+  const client=new Client(conf,cache,undefined,async(url,options)=>{
+    assert.equal(url,profile.network+"/v1/sync");
+    assert.equal(options.method,"POST");
+    const request=decode("SyncRequest",options.body);
+    assert.ok(request.include_denoms);
+    requests.push(request.known_denom_ids);
+    return new Response(encode("SyncResponse",{...replies.shift(),denoms_current:true}));
+  });
+  for(let i=1;i<=4;i++){
+    const state=await client.sync(await cache.load(),new AbortController().signal);
+    assert.equal(state.seq,BigInt(i));
+    assert.equal(state.metadata.get(1).symbol,i<3?"ATOM":"ATOM v2");
+  }
+  assert.equal((await cache.load()).metadata.get(2).symbol,"TWO");
+  const cacheSnapshot=await cache.load();
+  await assert.rejects(()=>client.sync(cacheSnapshot,new AbortController().signal),/identity changed/);
+  assert.equal((await cache.load()).seq,4n);
+  assert.deepEqual(requests,[[],[1],[1],[1],[1,2]]);
+});
+
+test("older replicas still use the full dictionary on a cold open",async()=>{
+  const cache=memory();
+  const calls=[];
+  const client=new Client(conf,cache,undefined,async url=>{
+    calls.push(url);
+    return new Response(url===conf.api+"/v1/sync"?
+      encode("SyncResponse",{...response(1,20),denom_dict_ver:1}):
+      encode("DenomDictionary",{version:1,entries:[{
+        denom_id:1,chain_id:1,raw_denom:"uatom",symbol:"ATOM",decimals:6,lifecycle:"ACTIVE"}]}));
+  });
+  const state=await client.sync(empty(profile),new AbortController().signal);
+  assert.equal(state.metadata.get(1).symbol,"ATOM");
+  assert.deepEqual(calls,[conf.api+"/v1/sync",conf.cdn+"/denoms/v1.pb"]);
+});

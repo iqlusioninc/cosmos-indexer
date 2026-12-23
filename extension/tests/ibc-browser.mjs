@@ -30,6 +30,7 @@ page.on("pageerror",e=>errors.push(e.message));
 page.on("request",r=>{
   if(!r.url().startsWith(api+"/"))return;
   const path=new URL(r.url()).pathname;
+  if(path.startsWith("/denoms/"))errors.push("unexpected dictionary fetch");
   if(path==="/v1/simulate" || path==="/v1/broadcast")calls.push(path);
   if(path==="/v1/stream")streams++;
 });

@@ -55,9 +55,9 @@ export async function openCache():Promise<Cache>{
             if((snapshot.prefixSeq?.get(key)??0n)<seq)return;
           }
         }
-        if(old.dictionary!==snapshot.dictionary && full){
+        if(old.dictionary!==snapshot.dictionary){
           denoms.clear();
-          denoms.put(full,[snapshot.profile.network,snapshot.dictionary]);
+          if(full)denoms.put(full,[snapshot.profile.network,snapshot.dictionary]);
         }
         wallet.put(snapshot,"current");
         saved=true;

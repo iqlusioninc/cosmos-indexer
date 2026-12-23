@@ -67,6 +67,16 @@ time EDGE_DB="$work/cold" EDGE_CHECKPOINT_WORKERS=4 \
 
 ## TCP and browser measurements
 
+Use the [mixed benchmark](../src/tests/mixed.rs) to run the HTTP server, a 1,000-balance-updates-per-second writer and an independent LMDB reader on one machine. The client uses node 26 and shares that machine. All subscriptions select actual synthetic accounts. The writer updates a shared account observed by 1% of streams and 99 additional accounts every 100 ms, rotating through 25 chains. A separate sampler times random complete reads only when every subscription is open. The Node load process issues 100 full HTTP requests and validates all 25 chains. Those HTTP times include client scheduling.
+
+```sh
+ulimit -Sn 65536
+ACCOUNTS=5000000 BENCH_PROFILE=varied BENCH_LIVE=1 CONNECTIONS=50000 HOLD_SECONDS=60 \
+  cargo test --locked --release --bin cosmos-edge lookup_benchmark -- --ignored --nocapture
+```
+
+Use `ACCOUNTS=10000 CONNECTIONS=500 HOLD_SECONDS=8` for a short run. The uniform and varied profiles contain no history. Select `BENCH_PROFILE=wallet` to include recent summaries. The TCP test needs one Linux loopback interface with the 127.0.0.0/8 range, file descriptor capacity in both processes and at least 14 GiB free disk after compilation for the varied profile.
+
 The [mixed load run](https://github.com/iqlusioninc/cosmos-indexer/actions/runs/51188682212/job/158101813135) opened 50,000 real TCP streams in 60.36 s. All were still open after a 30 s hold. Five hundred subscribed to the same changing demo account and all 500 saw a notification. During the hold the client timed 100 full portfolio POSTs at intervals of roughly 300 ms. Their round trips measured **3.53 ms p50** and **17.32 ms p99** on loopback. This exercises a shared hot account and mostly idle subscriptions. It excludes TLS, Cloudflare, intercontinental links and a large resident portfolio dataset.
 
 After that load stopped, the same job measured five successive changes from the demo source timestamp to Chromium painting the new holding. Those took 21, 19, 17, 15 and 14 ms. This covers the synthetic producer, LMDB, SSE, a delta sync and the browser. It excludes consensus, an SDK sidecar and JetStream. In 25 offline reloads the cached portfolio reached the DOM in 19.5 ms p50 and 22.3 ms p95. First holding paint was **36 ms p50** and **44 ms p95**.

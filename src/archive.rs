@@ -58,6 +58,34 @@ fn install(path: &Path, bytes: &[u8], history: Option<&[u8]>) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn validate_asset(e: &DenomMeta) -> Result<()> {
+    ensure!(e.denom_id != 0 && (1..=65535).contains(&e.chain_id));
+    ensure!(
+        e.symbol.len() <= 128 && e.ibc_trace.len() <= 4096,
+        "oversized asset label"
+    );
+    ensure!(!e.raw_denom.is_empty() && e.raw_denom.len() <= 256 && e.decimals <= 38);
+    if !e.ibc_trace.is_empty() {
+        ensure!(
+            e.raw_denom
+                == format!(
+                    "ibc/{}",
+                    hex::encode_upper(Sha256::digest(e.ibc_trace.as_bytes()))
+                ),
+            "incorrect IBC trace hash"
+        );
+    }
+    ensure!(
+        e.manual_redeem_at_ms == 0 || (e.pause_at_ms > 0 && e.pause_at_ms <= e.manual_redeem_at_ms),
+        "invalid lifecycle order"
+    );
+    ensure!(matches!(
+        e.lifecycle.as_str(),
+        "ACTIVE" | "ACTIVE_CANONICAL" | "DEPRECATED_MIGRATE" | "PAUSED" | "PAUSED_MANUAL_REDEEM"
+    ));
+    Ok(())
+}
+
 pub(crate) fn validate_dictionary(root: &Path, dict: &DenomDictionary) -> Result<()> {
     ensure!(
         dict.version > 0 && !dict.entries.is_empty(),
@@ -65,35 +93,12 @@ pub(crate) fn validate_dictionary(root: &Path, dict: &DenomDictionary) -> Result
     );
     let mut seen = BTreeSet::new();
     for (i, e) in dict.entries.iter().enumerate() {
-        ensure!(e.denom_id as usize == i + 1 && (1..=65535).contains(&e.chain_id));
-        ensure!(!e.raw_denom.is_empty() && e.raw_denom.len() <= 256 && e.decimals <= 38);
+        validate_asset(e)?;
+        ensure!(e.denom_id as usize == i + 1);
         ensure!(
             seen.insert((e.chain_id, &e.raw_denom)),
             "duplicate denomination"
         );
-        if !e.ibc_trace.is_empty() {
-            ensure!(
-                e.raw_denom
-                    == format!(
-                        "ibc/{}",
-                        hex::encode_upper(Sha256::digest(e.ibc_trace.as_bytes()))
-                    ),
-                "incorrect IBC trace hash"
-            );
-        }
-        ensure!(
-            e.manual_redeem_at_ms == 0
-                || (e.pause_at_ms > 0 && e.pause_at_ms <= e.manual_redeem_at_ms),
-            "invalid lifecycle order"
-        );
-        ensure!(matches!(
-            e.lifecycle.as_str(),
-            "ACTIVE"
-                | "ACTIVE_CANONICAL"
-                | "DEPRECATED_MIGRATE"
-                | "PAUSED"
-                | "PAUSED_MANUAL_REDEEM"
-        ));
     }
     let dir = root.join("denoms");
     if dict.version > 1 {

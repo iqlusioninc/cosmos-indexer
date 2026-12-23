@@ -59,6 +59,10 @@ fn stake_kind(s: &str) -> Result<u8> {
 
 pub fn valid(q: &SyncRequest) -> bool {
     (1..=3).contains(&q.addr_keys.len())
+        && q.known_denom_ids.len() <= crate::denoms::MAX_KNOWN
+        && (q.known_denom_ids.is_empty() || (q.include_denoms && q.known_denom_dict_ver > 0))
+        && !q.known_denom_ids.contains(&0)
+        && q.known_denom_ids.windows(2).all(|ids| ids[0] < ids[1])
         && q.addr_keys.iter().all(|k| k.len() == 16)
         && q.addr_keys.iter().collect::<BTreeSet<_>>().len() == q.addr_keys.len()
 }
@@ -274,10 +278,16 @@ fn write(
         let ver = u64::from(f.denom_dict_ver);
         let last = tx.number(b"dict")?;
         ensure!(ver >= last, "dictionary regressed");
+        crate::denoms::apply(tx, f.denom_dict_ver, last, f.denom_count, &f.denom_changes)?;
         if ver != last {
             changed.broadcast = true;
             tx.put(Table::Sys, b"dict", &ver.to_be_bytes())?;
         }
+    } else {
+        ensure!(
+            f.denom_count == 0 && f.denom_changes.is_empty(),
+            "unversioned metadata"
+        );
     }
 
     for chain in f.mark_degraded {
@@ -573,6 +583,7 @@ fn sync_at(tx: &Tx<'_>, q: &SyncRequest) -> Result<SyncResponse> {
             out.history.push(archive::head(tx, key)?);
         }
     }
+    crate::denoms::selected(tx, q, &mut out)?;
     Ok(out)
 }
 
