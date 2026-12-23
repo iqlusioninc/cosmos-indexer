@@ -3,6 +3,7 @@
 use anyhow::{Result, ensure};
 use async_nats::{ConnectOptions, HeaderMap, header, jetstream};
 use cosmos_edge::wire::BlockFrame;
+use cosmos_stream::publish;
 use prost::Message;
 use std::io::Read;
 
@@ -47,10 +48,7 @@ async fn main() -> Result<()> {
         headers.insert(header::NATS_EXPECTED_STREAM, "BLOCKS");
         headers.insert(header::NATS_EXPECTED_LAST_SEQUENCE, (seq - 1).to_string());
         headers.insert(header::NATS_MESSAGE_ID, format!("frame-{seq}"));
-        let ack = js
-            .publish_with_headers("cosmos.frames", headers, payload.into())
-            .await?
-            .await?;
+        let ack = publish(&js, "cosmos.frames", headers, payload.into()).await?;
         ensure!(ack.sequence == seq && ack.stream == "BLOCKS");
     }
     ensure!(input.read(&mut [0])? == 0 && mutations == 900_000);

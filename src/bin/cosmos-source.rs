@@ -71,13 +71,13 @@ async fn main() -> Result<()> {
                     Path::new(file),
                 )),
             ),
-            _ => anyhow::bail!("expected audit-cctp HASH|recent [--bank REGISTRY]"),
+            _ => anyhow::bail!("expected audit-cctp HASH|recent|watch [--bank REGISTRY]"),
         };
         let report = external::audit::audit(
             &var("EVM_RPC")?,
             receipt,
             var("SOURCE_RPC").ok().as_deref(),
-            if receipt == "recent" {
+            if matches!(receipt.as_str(), "recent" | "watch") {
                 Some(var("CCTP_DOMAIN")?.parse()?)
             } else {
                 None

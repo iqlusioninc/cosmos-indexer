@@ -194,8 +194,11 @@ For a recent, direct Base transfer, use the [Injective public endpoints](https:/
 ```sh
 EVM_RPC=https://sentry.evm-rpc.injective.network/ SOURCE_RPC=https://mainnet.base.org \
   DESTINATION_RPC=https://sentry.tm.injective.network CCTP_DOMAIN=6 AUDIT_RPC_DELAY_MS=1000 \
-  cosmos-source audit-cctp recent --bank config/chains.json
+  EVM_WS=wss://sentry.evm-ws.injective.network \
+  cosmos-source audit-cctp watch --bank config/chains.json
 ```
+
+Use `watch` with a pruned node. The command starts within 24 blocks of the EVM tip and follows confirmed logs for at most 20 minutes or 120 checks. A [WebSocket notification](https://docs.injective.network/developers-evm/network-information) wakes the scanner. Without one it polls every 12 seconds. It captures the bank state while waiting up to 20 more minutes for EVM source finality. If the receipt had to wait, the auditor reads it again and verifies its canonical block. A reorganization, missing data or a timeout fails the audit.
 
 `recent` searches at most four 1,000-block windows ending five blocks below the EVM tip. The source domain must be 0, 3, 5 or 6. Supply the matching source provider. With a known transaction, replace `recent` with its EVM hash and use nodes retaining both Injective heights. This is an opt-in diagnostic. An empty window, pruned state, a provider error or an unrelated change to the same balance can prevent a result.
 

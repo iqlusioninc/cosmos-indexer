@@ -54,7 +54,21 @@ func Verify(data []byte) (err error) {
 	}
 	if req.Absent {
 		if !ics23.VerifyNonMembership(ics23.IavlSpec, inner, &proofs[0], req.Key) {
-			return errors.New("absence proof rejected")
+			// Classify rejections without exposing keys, values or proof
+			// bytes. This diagnostic path can never accept a proof.
+			neighbors := proofs[0].GetNonexist()
+			for _, leaf := range []*ics23.ExistenceProof{neighbors.Left, neighbors.Right} {
+				if leaf == nil {
+					continue
+				}
+				if len(leaf.Value) == 0 {
+					return errors.New("absence proof rejected (empty neighboring value)")
+				}
+				if leaf.Verify(ics23.IavlSpec, inner, leaf.Key, leaf.Value) != nil {
+					return errors.New("absence proof rejected (neighbor failed verification)")
+				}
+			}
+			return errors.New("absence proof rejected (unproven gap)")
 		}
 	} else if !ics23.VerifyMembership(ics23.IavlSpec, inner, &proofs[0], req.Key, req.Value) {
 		return errors.New("membership proof rejected")

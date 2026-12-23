@@ -147,7 +147,7 @@ fn attested(mint: &cctp::Mint, iris: &Value) -> Result<(Burn, Vec<u8>)> {
     found.context("no completed Iris message matches the destination")
 }
 
-async fn burns(http: &Client, url: &str, burn: &Burn) -> Result<Vec<Burn>> {
+async fn burns(http: &Client, url: &str, burn: &Burn, wait: bool) -> Result<Vec<Burn>> {
     let tx = &burn.id.tx;
     if burn.id.domain == 5 {
         ensure!(
@@ -169,15 +169,36 @@ async fn burns(http: &Client, url: &str, burn: &Burn) -> Result<Vec<Burn>> {
         return sol_transaction(tx, &r);
     }
     let (network, token) = cctp::evm_source(burn.id.domain)?;
-    let (height, logs) = receipt(http, url, network, tx).await?;
-    let tip = json_rpc(
-        http,
-        url,
-        "eth_getBlockByNumber",
-        json!(["finalized", false]),
-    )
-    .await?;
-    ensure!(hex_u64(&tip["number"])? >= height, "burn is not finalized");
+    let (height, mut logs) = receipt(http, url, network, tx).await?;
+    let mut attempts = 0;
+    loop {
+        let tip = json_rpc(
+            http,
+            url,
+            "eth_getBlockByNumber",
+            json!(["finalized", false]),
+        )
+        .await?;
+        if hex_u64(&tip["number"])? >= height {
+            if attempts != 0 {
+                // Recheck membership in the canonical block after the
+                // finality wait. Never accept the speculative receipt.
+                let (confirmed, events) = receipt(http, url, network, tx).await?;
+                ensure!(
+                    confirmed == height,
+                    "burn changed block during finalization"
+                );
+                logs = events;
+            }
+            break;
+        }
+        ensure!(wait && attempts < 40, "burn is not finalized");
+        if attempts == 0 {
+            eprintln!("Waiting for source finality at height {height}");
+        }
+        attempts += 1;
+        tokio::time::sleep(Duration::from_secs(30)).await;
+    }
     logs.iter()
         .filter_map(|l| cctp::burn(burn.id.domain, l, token).transpose())
         .collect()
@@ -214,8 +235,9 @@ pub async fn audit(
         "bank audit requires SOURCE_RPC"
     );
     let http = rpc::http()?;
-    let selected = if tx == "recent" {
-        Some(recent::find(&http, evm, domain.context("recent requires CCTP_DOMAIN")?).await?)
+    let watch = tx == "watch";
+    let selected = if tx == "recent" || watch {
+        Some(recent::find(&http, evm, domain.context("select CCTP_DOMAIN")?, watch).await?)
     } else {
         None
     };
@@ -247,12 +269,28 @@ pub async fn audit(
     let iris: Value = response.json().await.map_err(reqwest::Error::without_url)?;
     let (expected, message) = attested(&mint, &iris)?;
     let wallet_replays_checked = if let Some(source) = source {
-        let observed = burns(&http, source, &expected)
-            .await
-            .with_context(|| format!("source receipt check for domain {domain}"))?;
+        // A fast mint can land well before source finality. Read both
+        // destination heights now, while a pruned node still has them.
+        let (observed, capture) = tokio::try_join!(
+            async {
+                burns(&http, source, &expected, watch)
+                    .await
+                    .with_context(|| format!("source receipt check for domain {domain}"))
+            },
+            async {
+                match bank {
+                    Some((node, registry)) => {
+                        audit_block::mint::capture(node, registry, height, &mint)
+                            .await
+                            .map(Some)
+                    }
+                    None => Ok(None),
+                }
+            }
+        )?;
         let selected = verify_burn(expected, &observed)?;
-        if let Some((node, registry)) = bank {
-            audit_block::mint::check(node, registry, height, selected, &message, &mint).await?;
+        if let Some(capture) = capture {
+            capture.check(selected, &message, &mint)?;
         }
         replay::verify(selected, &message, &mint, tx)?
     } else {

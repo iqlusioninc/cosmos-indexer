@@ -4,14 +4,15 @@ use super::*;
 use crate::origin::cctp::{self, Burn, Mint};
 use num_bigint::BigUint;
 
-pub(crate) async fn check(
-    url: &str,
-    file: &Path,
-    height: u64,
-    burn: &Burn,
-    message: &[u8],
-    mint: &Mint,
-) -> Result<()> {
+pub(crate) struct Capture {
+    registry: Registry,
+    prev: Block,
+    block: Block,
+    before: Observation,
+    after: Observation,
+}
+
+pub(crate) async fn capture(url: &str, file: &Path, height: u64, mint: &Mint) -> Result<Capture> {
     let mut registry = Registry::load(file)?;
     let chain = for_sample(&mut registry, 4)?;
     ensure!(
@@ -41,12 +42,6 @@ pub(crate) async fn check(
         .await
         .context("mint block")?;
     ensure!(prev.hash == parent, "inconsistent mint block parent");
-    let packet = Direct {
-        burn,
-        message,
-        mint,
-    };
-    let destination = packet.execution(&block)?;
     let key = native::balance_key(&mint.owner, &chain.cctp_denom);
     let before = Observation::read(&source, &chain, height - 1, &key)
         .await
@@ -54,9 +49,35 @@ pub(crate) async fn check(
     let after = Observation::read(&source, &chain, height, &key)
         .await
         .context("bank after mint")?;
-    let mut replay = Replay::open(registry)?;
-    replay.commit(prev, std::slice::from_ref(&before))?;
-    packet.replay(&mut replay, block, &destination, &before, &after)
+    Ok(Capture {
+        registry,
+        prev,
+        block,
+        before,
+        after,
+    })
+}
+
+impl Capture {
+    // Only project the captured bank data once the source receipt has
+    // finalized and its exact burn index has been verified.
+    pub(crate) fn check(self, burn: &Burn, message: &[u8], mint: &Mint) -> Result<()> {
+        let packet = Direct {
+            burn,
+            message,
+            mint,
+        };
+        let destination = packet.execution(&self.block)?;
+        let mut replay = Replay::open(self.registry)?;
+        replay.commit(self.prev, std::slice::from_ref(&self.before))?;
+        packet.replay(
+            &mut replay,
+            self.block,
+            &destination,
+            &self.before,
+            &self.after,
+        )
+    }
 }
 
 struct Direct<'a> {

@@ -52,6 +52,21 @@ def endpoint(port):
     return f"http://127.0.0.1:{port}"
 
 
+def diagnostic_counts(root):
+    # Database journals also use the .log suffix. Restrict diagnostics to
+    # our four text logs and never dump node data or raw transaction text.
+    counts = {}
+    for side in ("0", "1"):
+        for name in ("node.log", "witness/witness.log"):
+            file = root / side / name
+            if not file.is_file() or file.is_symlink():
+                continue
+            with file.open("rb") as lines:
+                counts[side+"/"+name] = sum(any(marker in line for marker in
+                    (b"Error:", b"panic:", b" ERR ")) for line in lines)
+    return counts
+
+
 def generated_account(output, hrp, address):
     # SDK versions route key JSON to different file descriptors. Keep both
     # private, even on a parse error. Some builds emit a warning first.
@@ -501,9 +516,5 @@ if __name__ == "__main__":
             exercise(root,stack,args.gaiad.resolve(strict=True),args.hermes.resolve(strict=True),
                      args.browser or args.native,args.osmosis,args.native)
         except Exception:
-            for log in sorted(root.glob("*/**/*.log")):
-                contents = log.read_text(errors="replace")
-                errors = [line[:280] for line in contents.splitlines()
-                          if "Error:" in line or "panic:" in line or " ERR " in line]
-                print(log.relative_to(root),errors[-5:],contents[:380],contents[-500:],flush=True)
+            print("Node error counts", diagnostic_counts(root), flush=True)
             raise

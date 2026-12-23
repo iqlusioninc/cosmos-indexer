@@ -39,6 +39,15 @@ Choose CPUs in your allowed set. Reserve at least 40 GiB of temporary storage. F
 
 ## Checkpoint plus fifteen minutes of replay
 
+The [five-million-account rerun](https://github.com/iqlusioninc/cosmos-indexer/actions/runs/51254897057/job/158322833471) completed both phases on a four-vCPU Linux runner with 16 GB RAM. The supervisor fetched 135 TLS ranges from a loopback fixture, checked the signed 1,127,410,762-byte object and installed a 1,940,840,448-byte layout 4 database. Three TLS JetStream servers supplied the tail. Both readers refused a stale sync and then returned all 25 expected balances at sequence 30,100 after applying 5,100 frames from sequence 25,000. See the [recorded results](results/recovery-51254897057.jsonl).
+
+| Reader storage | Last range sent | Installed | Tail duration | Healthy | Checked wallet |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| tmpfs | 2.272 s | 2.389 s | 4.854 s | 7.243 s | **7.243 s** |
+| Disk | 9.035 s | 9.961 s | 99.885 s | 109.643 s | **109.846 s** |
+
+Times except tail duration start at supervisor launch. The harness waited 50 ms for the listener port to become reusable after each stop. Only the tmpfs run met the 15 s threshold. This workload omits history, remote R2 and WAN transit. A [separate deployment test](https://github.com/iqlusioninc/cosmos-indexer/actions/runs/51255733989/job/158325576432) restored and replayed a smaller snapshot on a 1 GiB memory-backed filesystem. Disk remains the default.
+
 The same reader binary restored two retained checkpoints and checked all 25 balances after 900,000 changes. The local test used CPUs 4–7, direct writes for the disk restore and buffered writes for tmpfs. Both layouts committed each of 5,100 frames separately. The old checkpoint stayed on layout 3 through all writes. Total time includes input generation and a final wallet check.
 
 | Storage and layout | Restore | Apply tail | Total |
@@ -72,6 +81,8 @@ python3 tools/cold_recovery.py "$work/sample" --disk "$SCRATCH" --memory /dev/sh
 [The harness](../tools/cold_recovery.py) prepares three fresh loopback TLS brokers and serves a signed checkpoint through an S3-compatible TLS fixture before starting the clock. A new supervisor must check stream bounds, verify the signed identity, fetch and restore the checkpoint, follow JetStream from the next sequence and reach HTTP readiness. It then requires the exact terminal sequence and one successful sync. The timer stops on receipt of the complete Protobuf response. The wallet decoder runs immediately after. Cloudflare R2, WAN links, user TLS and load balancer admission are outside this test.
 
 ## Effect of recent history
+
+The layout 4 repeat on CPUs 4–7 with 122,499,136 summaries took 254.22 s to load a 14,562,689,024-byte LMDB. Full lookup p50/p99 measured 12.570/21.032 µs with 2,652/4,165 encoded bytes. Unchanged reads measured 0.976/1.148 µs. Export took 39.82 s and produced a **7,647,594,585-byte** checkpoint. Decoding and installing that local file took 7.64 s, excluding transfer and replay. A separate synthetic workload ran on CPUs 0–3 of the shared development host.
 
 Using the same 122,499,136 summaries as the layout 3 test below, the sorted reader export produced a 13,239,713,792-byte database and a **7,725,107,385-byte** compressed checkpoint. Publication to a local directory with an Ed25519 signature took 76.12 s. Verified restore to sequence 25,000 took 9.29 s. That leaves little time for a download and tail replay on a 15 s budget. Transferring those compressed bytes alone within 15 s requires over 4.1 Gbit/s before protocol overhead. Allow space for staging and the previous checkpoint during replacement.
 
@@ -112,6 +123,8 @@ time EDGE_DB="$work/cold" EDGE_CHECKPOINT_WORKERS=4 \
 ```
 
 ## TCP and browser measurements
+
+The [layout 4 run](https://github.com/iqlusioninc/cosmos-indexer/actions/runs/51254897057/job/158322833471) loaded 125 million varied balances in 162.65 s using 2,315,468,800 bytes of LMDB. Idle full reads took 4.427/9.584 µs p50/p99 and unchanged reads took 0.571/0.681 µs. All **50,000** streams remained connected for 60 s after the 42.93 s ramp, with 564,978 events and all 500 shared-account subscribers notified. At 1,000 mutations/s the 28,303 in-process full reads measured 6.700/17.887 µs. The independent HTTP client measured 0.916/3.745 ms over 1,200 POSTs. The client sharing the subscriber event loop measured 4.797/25.823 ms over 100 POSTs. These are loopback results without recent history or public TLS.
 
 In the [unpacked Chromium extension](https://github.com/iqlusioninc/cosmos-indexer/actions/runs/51223386680/job/158218679097), two visible documents shared a single network subscription. The side panel took over when the popup entered settings and removing accounts cleared both views. The test pinned popup visibility while Chrome switched tabs. Across 25 offline popup reloads, medians from navigation were 12.1 ms to the start of the cache read, 15.5 ms to read completion, 16.7 ms to populated DOM and **36 ms to first holding paint** (40 ms p95). This misses the 10 ms goal. Five demo changes reached a painted holding in 18.7–140.7 ms on loopback.
 

@@ -14,6 +14,16 @@ from address import encode
 
 
 class CommitRace(unittest.TestCase):
+    def test_diagnostics_omit_application_journals_and_node_output(self):
+        with TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            (root/"0/data").mkdir(parents=True)
+            (root/"1/witness").mkdir(parents=True)
+            (root/"0/data/0001.log").write_bytes(b"\xffpanic: fixture")
+            (root/"0/node.log").write_text("Error: sample address\n ERR private data\n")
+            (root/"1/witness/witness.log").write_text("node ready")
+            self.assertEqual(ibc_lab.diagnostic_counts(root),{"0/node.log":2,"1/witness/witness.log":0})
+
     def test_cli_account_output_is_unambiguous_and_errors_are_private(self):
         fixture=dict(address=encode("osmo",bytes(20)),mnemonic=" ".join(["fixture"]*24))
         row=json.dumps(fixture).encode()+b"\n"
