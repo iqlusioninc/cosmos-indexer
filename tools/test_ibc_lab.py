@@ -10,9 +10,24 @@ import unittest
 from unittest.mock import patch
 
 import ibc_lab
+from address import encode
 
 
 class CommitRace(unittest.TestCase):
+    def test_cli_account_output_is_unambiguous_and_errors_are_private(self):
+        fixture=dict(address=encode("osmo",bytes(20)),mnemonic=" ".join(["fixture"]*24))
+        row=json.dumps(fixture).encode()+b"\n"
+        addr=fixture["address"]
+        self.assertEqual(ibc_lab.generated_account(b"deprecated flag\n"+row,"osmo",addr),fixture)
+        plain=b"Address and warning\n\n"+fixture["mnemonic"].encode()+b"\n"
+        self.assertEqual(ibc_lab.generated_account(plain,"osmo",addr),fixture)
+        with self.assertRaisesRegex(ValueError,"mismatched"):
+            ibc_lab.generated_account(row,"osmo",encode("osmo",bytes([1]*20)))
+        for invalid in (row+row,b"",b"fixture secret",b'{"mnemonic":"fixture"}'):
+            with self.assertRaises(ValueError) as error:
+                ibc_lab.generated_account(invalid,"osmo",addr)
+            self.assertNotIn("fixture",str(error.exception))
+
     def test_mixed_chain_hermes_and_relay_accounts(self):
         with TemporaryDirectory() as tmp:
             root=Path(tmp)

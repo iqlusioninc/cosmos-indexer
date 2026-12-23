@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import select
 import subprocess
@@ -49,6 +50,31 @@ def ports(index):
 
 def endpoint(port):
     return f"http://127.0.0.1:{port}"
+
+
+def generated_account(output, hrp, address):
+    # SDK versions route key JSON to different file descriptors. Keep both
+    # private, even on a parse error. Some builds emit a warning first.
+    decoder = json.JSONDecoder()
+    results = []
+    decode(address,hrp)
+    for line in output.decode(errors="replace").splitlines():
+        # Some SDK forks apply the client.toml text format after parsing
+        # --output. The lab has already obtained this key's public address.
+        if re.fullmatch(r"[a-z]+(?: [a-z]+){23}",line.strip()):
+            results.append(dict(address=address,mnemonic=line.strip()))
+            continue
+        try:
+            row, _ = decoder.raw_decode(line.lstrip())
+        except ValueError:
+            continue
+        if isinstance(row,dict) and isinstance(row.get("mnemonic"),str) and row.get("address"):
+            results.append(row)
+    require(len(results)==1,"expected one disposable account from the chain CLI")
+    account=results[0]
+    require(account["address"]==address,"mismatched disposable lab account")
+    require(len(account["mnemonic"].split()) in (12,15,18,21,24),"invalid generated lab account")
+    return account
 
 
 def configure(config, index, bond, peer="", tx_index=False):
@@ -91,10 +117,13 @@ class Local(Chain):
         configure(self.home/"config",self.index,self.bond,tx_index=True)
         # The private material of this ephemeral handshake account exists
         # only under this test's temporary HOME. Suppress key command output.
-        raw = self.cli("keys","add","relay","--keyring-backend","test","--output","json")
-        relay = json.loads(raw)
+        key = subprocess.run([self.binary,"keys","add","relay","--keyring-backend","test",
+                              "--output","json","--home",self.home],cwd=self.root,env=self.env,
+                             stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=60)
+        require(key.returncode==0,"unable to create disposable account")
+        address = self.cli("keys","show","relay","-a","--keyring-backend","test").decode()
+        relay = generated_account(key.stdout,self.hrp,address)
         self.relayer = relay["address"]
-        decode(self.relayer,self.hrp)
         mnemonic = self.root/"mnemonic"
         try:
             mnemonic.write_text(relay["mnemonic"])
