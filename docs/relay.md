@@ -6,6 +6,8 @@ This path supports unordered, open `transfer` channels with one zero-delay conne
 
 ## 1. Obtain the proof tools
 
+The combined [Linux bundle](linux.md) includes `./cosmos-self-relay` and the proof binaries in `bin/`. If you already have it, run `export PATH="$PWD/bin:$PATH"` from the extracted directory, then `umask 077` and `work=$(mktemp -d)`. Continue with [packet recovery](#2-recover-the-packet).
+
 Use Python 3.11 or later. On Linux AMD64, a successful [Verify run](https://github.com/iqlusioninc/cosmos-indexer/actions/workflows/check.yml) publishes a short-lived `self-relay-linux-amd64` artifact. Choose a commit you trust. The checksum bundled with the archive detects download corruption. It cannot authenticate the publisher. After extracting the artifact ZIP, run
 
 ```sh
@@ -229,6 +231,8 @@ To check the real popup in a source checkout with Zig 0.15.2 and Node.js 26, pla
 The browser exercise pins an early block hash from the lab's own node. It checks the later application header with a second node, then verifies the received voucher and the absence of a native balance at that same historical height. Finally the browser intercepts the downloaded proof, changes the claimed balance and requires the wallet to reject it. This test's witness runs on the same machine. Production deployments need independently trusted infrastructure.
 
 Use `--native` to enable the local helper in the disposable browser profile. The lab compares each browser plan and unsigned download to the CLI output, signs only the matching download with a disposable account and then follows the normal simulation and broadcast steps. Your browser profile is untouched.
+
+The small receiving network also funds a separate account at the end of the bank key range. This keeps the missing native balance between ordinary balances. In a sparse bank store the next key can have an empty value, which the standard ICS-23 verifier rejects. Such a rejection leaves the balance unverified. The planner must never treat it as proof of absence.
 
 ## Test against two local chains
 

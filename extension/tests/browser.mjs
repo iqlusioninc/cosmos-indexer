@@ -9,6 +9,7 @@ import {spawn} from "node:child_process";
 import {setTimeout as pause} from "node:timers/promises";
 import assert from "node:assert/strict";
 import {checkRelay} from "./relay-browser.mjs";
+import {toolbarOpens} from "./toolbar.mjs";
 import {decode,unsigned} from "../dist/wire.js";
 import {formatUnits} from "../dist/portfolio.js";
 
@@ -32,7 +33,7 @@ try{
   }
   assert.equal(server.exitCode,null);
   context=await chromium.launchPersistentContext(join(root,"profile"),{
-    channel:"chromium",headless:true,viewport:{width:395,height:580},
+    channel:"chromium",headless:process.env.TOOLBAR_TEST!=="1",viewport:{width:395,height:580},
     args:["--disable-extensions-except="+dist,"--load-extension="+dist]
   });
   const page=await context.newPage();
@@ -125,6 +126,7 @@ try{
   // Use the actual extension documents in Chromium. Pin the popup as
   // visible because the test driver switches tabs when opening the panel.
   await page.click("#settings");
+  if(process.env.TOOLBAR_TEST==="1")await toolbarOpens(page);
   await context.setOffline(false);
   await page.evaluate(()=>Object.defineProperty(document,"hidden",{configurable:true,get:()=>false}));
   await page.locator("#open-panel").waitFor();

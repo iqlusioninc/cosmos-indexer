@@ -45,9 +45,8 @@ jobs:
         timeout-minutes: 4
         working-directory: tools/http3lab
         run: |
-          go mod tidy
+          go mod download
           go mod verify
-          cat go.mod go.sum
           go test -v -mod=readonly -count=1 -timeout=90s .
       - name: Replay 25 synthetic chains across two writer restarts and reader restores
         timeout-minutes: 5
@@ -95,10 +94,16 @@ jobs:
       - name: Verify the typed SDK and exercise a real MV3 browser
         if: ${{ !cancelled() && steps.smoke.outcome == 'success' }}
         working-directory: extension
+        env:
+          TOOLBAR_TEST: ${{ contains(github.event.head_commit.message, '[popup]') && '1' || '0' }}
         run: |
           npx --yes --package typescript@5.9.3 tsc
           ./node_modules/.bin/playwright install chromium --with-deps
-          node tests/browser.mjs
+          if [[ "$TOOLBAR_TEST" == 1 ]]; then
+            xvfb-run -a --server-args="-screen 0 1280x900x24 -nolisten tcp" node tests/browser.mjs
+          else
+            node tests/browser.mjs
+          fi
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: local-demo-and-budget
@@ -477,13 +482,17 @@ jobs:
         with:
           node-version: "26"
           package-manager-cache: false
-      - name: Package optimized Linux binaries and operator tools
+      - name: Install the pinned compiler and dependencies for the bundled demo wallet
+        run: |
+          bash tools/ci_zig.sh
+          npm ci --prefix extension --ignore-scripts --no-audit --no-fund
+      - name: Package optimized Linux binaries, wallet and operator tools
         run: |
           sudo apt-get update
           sudo apt-get install -y liblmdb0 python3-jinja2
           rustup update stable --no-self-update
           rustup default stable
-          bash tools/build_linux.sh
+          WITH_DEMO_WALLET=1 bash tools/build_linux.sh
       - name: Verify the unpacked bundle with an active 10000-account sample
         timeout-minutes: 15
         run: |
@@ -500,6 +509,8 @@ jobs:
           cd "$RUNNER_TEMP/cosmos-indexer"
           sha256sum --quiet -c SHA256SUMS
           grep -F "$GITHUB_SHA" BUILD.json
+          test -x ./demo && test -s wallet/manifest.json
+          ./cosmos-self-relay --help
           INDEXER_PYTHON=/usr/bin/python3 ./lab gaia "$GAIAD" --full-sample
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:

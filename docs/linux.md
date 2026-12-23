@@ -1,19 +1,17 @@
 # Cosmos Indexer for Linux x86-64
 
-This experimental build contains the edge API, origin, source adapters, broker bridge, SDK plugin, auditor and three proof tools. `BUILD.json` records the source revision. Keep the build and its configuration together. Use Linux x86-64 compatible with Ubuntu 24.04 and install `liblmdb0`. The extension is a separate artifact from the same GitHub Actions run.
+This experimental build contains the edge API, origin, source adapters, broker bridge, SDK plugin, auditor and three proof tools. The GitHub Actions bundle includes a loopback Chrome wallet under `wallet/`. `BUILD.json` records the source revision. Keep the build and its configuration together. Use Linux x86-64 compatible with Ubuntu 24.04 and install `liblmdb0`.
 
 ## Try the API
 
 From the extracted directory, run the following commands.
 
 ```sh
-sha256sum -c SHA256SUMS
-export PATH="$PWD/bin:$PATH"
-cosmos-origin check-registry config/chains.json
-cosmos-edge demo
+sha256sum --quiet -c SHA256SUMS
+./demo
 ```
 
-The synthetic demo listens on `127.0.0.1:8080`. Load the extracted MV3 zip as an unpacked extension in a fresh Chrome profile. In the popup, watch these public test addresses.
+The synthetic demo listens on `127.0.0.1:8080`. In a fresh Chrome profile, open `chrome://extensions`, enable Developer mode and load the printed `wallet` directory as an unpacked extension. In the popup, watch these public test addresses.
 
 ```text
 cosmos1zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3pahzj0
@@ -21,6 +19,10 @@ cosmos1zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3pahzj0
 ```
 
 Stop with Ctrl-C. Forget the test wallet before starting another lab. Each new database has its own sequence and asset IDs.
+
+Run `./cosmos-self-relay --help` to prepare a packet from a wallet export or packet ID using Python 3.11 or newer. It uses the bundled verifier and writes unsigned files for review. Follow the [self-relay guide](relay.md) for trusted endpoints, client updates and signing. The included demo does not submit transactions.
+
+When building from source, install the wallet dependencies with `(cd extension && npm ci --ignore-scripts)` and put Node.js 26 and Zig 0.15.2 on PATH. Run `WITH_DEMO_WALLET=1 bash tools/build_linux.sh` for a combined archive. The default script builds just the operators' tools and launchers.
 
 ## Try the full pipeline
 

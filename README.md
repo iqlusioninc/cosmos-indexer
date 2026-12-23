@@ -6,7 +6,16 @@ Open source portfolio sync and self-service IBC relaying for Cosmos wallets. The
 
 ## Try the wallet
 
-Use 64-bit Linux with a current stable Rust toolchain, a C compiler, the LMDB runtime (`liblmdb0` on Debian), Node.js 26 and Zig 0.15.2.
+**Prebuilt Linux x86-64** · Choose a trusted [Verify run](https://github.com/iqlusioninc/cosmos-indexer/actions/workflows/check.yml) that includes `indexer-linux-amd64`. The bundle contains the API, Chrome extension and self-relay tools. Use a new directory on a host compatible with Ubuntu 24.04 with `liblmdb0` installed. Set `RUN_ID` to the numeric run ID and use an authenticated GitHub CLI.
+
+```sh
+gh run download "$RUN_ID" --repo iqlusioninc/cosmos-indexer --name indexer-linux-amd64
+sha256sum -c cosmos-indexer-linux-amd64.tar.gz.sha256
+tar -xzf cosmos-indexer-linux-amd64.tar.gz
+./cosmos-indexer/demo
+```
+
+**From source** · Use 64-bit Linux with a current stable Rust toolchain, a C compiler, the LMDB runtime, Node.js 26 and Zig 0.15.2.
 
 ```sh
 cargo build --locked
@@ -15,7 +24,7 @@ node extension/build.mjs
 target/debug/cosmos-edge demo
 ```
 
-1. Open `chrome://extensions` in a test profile. Enable Developer mode and load `extension/dist` as an unpacked extension.
+1. Open `chrome://extensions` in a test profile. Enable Developer mode and load `cosmos-indexer/wallet` from the bundle or `extension/dist` from a source build as an unpacked extension.
 2. Open Cosmos Indexer and paste these two public addresses, one per line. Leave prefix mode off for this small dataset.
 
 ```text

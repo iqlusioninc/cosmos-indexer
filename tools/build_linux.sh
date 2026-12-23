@@ -27,4 +27,13 @@ cp services/jetstream/target/release/cosmos-stream "$stage/"
 )
 strip --strip-debug "$stage"/cosmos-*
 "$stage/cosmos-origin" check-registry config/chains.json
-python3 tools/package_indexer.py "$stage" "$revision"
+options=()
+if [[ "${WITH_DEMO_WALLET:-0}" == 1 ]]; then
+  (
+    unset EDGE_URL EDGE_BACKUP_URL CDN_URL AUTH_URL CHAIN_REGISTRY WITH_PROOFS WITH_RELAY_HOST
+    cd extension
+    node build.mjs --out-dir "$stage/wallet"
+  )
+  options+=(--with-wallet)
+fi
+python3 tools/package_indexer.py "$stage" "$revision" "${options[@]}"

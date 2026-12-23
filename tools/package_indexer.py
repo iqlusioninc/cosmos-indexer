@@ -3,6 +3,7 @@ import argparse
 from gzip import GzipFile
 from hashlib import sha256
 from io import BytesIO
+import json
 import os
 from pathlib import Path
 import re
@@ -11,6 +12,8 @@ import tempfile
 import tomllib
 
 from storage import canonical, require
+from package import wallet_files
+from package_relay import launcher
 
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT/"target"/"cosmos-indexer-linux-amd64.tar.gz"
@@ -49,8 +52,38 @@ cd "$root"
 exec "${INDEXER_PYTHON:-python3}" -EBs tools/chain_lab.py "$@"
 '''
 
+DEMO = b'''#!/bin/sh
+set -eu
+root=$(CDPATH="" cd -- "$(dirname -- "$0")" && pwd)
+if [ "$#" != 0 ]; then
+    echo "Usage: ./demo" >&2
+    exit 2
+fi
+if [ -f "$root/wallet/manifest.json" ]; then
+    printf '%s\\n' 'Chrome > Extensions > Developer mode > Load unpacked' "$root/wallet"
+fi
+echo 'Synthetic accounts only. Stop with Ctrl-C.'
+export EDGE_PORT=8080
+exec "$root/bin/cosmos-edge" demo
+'''
 
-def pack(root, tools, revision, output):
+
+def demo_files(root, tools):
+    path = tools/"wallet"
+    require(path.is_dir() and path.resolve() == tools.resolve()/"wallet",
+            "build a local demo wallet first")
+    files = wallet_files(path, root/"extension/src")
+    config = json.loads((path/"config.json").read_bytes())
+    manifest = json.loads((path/"manifest.json").read_bytes())
+    require(config["api"] == config["cdn"] == "http://127.0.0.1:8080" and
+            not any(config.get(k) for k in ("backup","auth","relayHost","proofs")) and
+            manifest["permissions"] == ["sidePanel"] and
+            manifest["host_permissions"] == ["http://127.0.0.1/*"],
+            "expected a loopback demo wallet with no extra permissions")
+    return files
+
+
+def pack(root, tools, revision, output, with_wallet=False):
     require(re.fullmatch(r"[a-f0-9]{40}",revision),"expected full source revision")
     version = tomllib.loads((root/"Cargo.toml").read_text())["package"]["version"]
     output.parent.mkdir(exist_ok=True,parents=True)
@@ -75,8 +108,16 @@ def pack(root, tools, revision, output):
 
             add("BUILD.json",canonical(dict(version=version,commit=revision,platform="linux-amd64",
                       source="https://github.com/iqlusioninc/cosmos-indexer/tree/"+revision))+b"\n")
-            add("README.md",content(root,"docs/linux.md"))
+            guide = content(root,"docs/linux.md")
+            for doc in (b"relay.md", b"operations.md"):
+                guide = guide.replace(b"]("+doc, b"](docs/"+doc)
+            add("README.md",guide)
             add("lab",LAUNCH,True)
+            add("demo",DEMO,True)
+            add("cosmos-self-relay",launcher("bin"),True)
+            if with_wallet:
+                for name in demo_files(root, tools):
+                    add("wallet/"+name,content(tools,"wallet/"+name))
             for file in sorted(FILES):
                 add(file,content(root,file))
             for name in sorted(BINS):
@@ -94,7 +135,8 @@ if __name__=="__main__":
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binaries",type=Path)
     parser.add_argument("revision")
+    parser.add_argument("--with-wallet", action="store_true")
     args=parser.parse_args()
-    result=pack(ROOT,args.binaries,args.revision,OUTPUT)+"  "+OUTPUT.name+"\n"
+    result=pack(ROOT,args.binaries,args.revision,OUTPUT,args.with_wallet)+"  "+OUTPUT.name+"\n"
     OUTPUT.with_suffix(".gz.sha256").write_text(result)
     print(result,end="")

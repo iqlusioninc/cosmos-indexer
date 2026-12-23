@@ -49,6 +49,9 @@ class Bundle(unittest.TestCase):
                 names={file.name.removeprefix(PREFIX+"/"):file for file in bundle}
                 self.assertNotIn("other",names)
                 self.assertEqual(names["lab"].mode,0o755)
+                self.assertEqual(names["demo"].mode,0o755)
+                self.assertEqual(names["cosmos-self-relay"].mode,0o755)
+                self.assertIn(b'$root/bin:',bundle.extractfile(names["cosmos-self-relay"]).read())
                 self.assertTrue(all(f.isfile() for f in names.values()))
                 manifest=bundle.extractfile(names.pop("SHA256SUMS")).read().decode()
                 self.assertEqual({name:sha256(bundle.extractfile(file).read()).hexdigest()

@@ -17,7 +17,7 @@ import subprocess
 import tempfile
 import time
 
-from address import decode
+from address import decode, encode
 from broker_smoke import call, eventually, start_cluster, stop
 from chain_lab import Chain, EDGE, ORIGIN, PORT, SOURCE, STREAM
 import node
@@ -147,6 +147,15 @@ class Local(Chain):
             mnemonic.unlink(missing_ok=True)
         prefix = ["genesis"] if self.name == "gaia" else []
         self.cli(*prefix,"add-genesis-account",self.relayer,self.amount(10000))
+        if self.index == 1:
+            # A small genesis can put the random voucher owner last among
+            # bank balances. The following reverse-index key has an empty
+            # value and cannot be verified by the standard ICS-23 library.
+            # Keep an ordinary funded account after the recipient. The
+            # recipient itself still has no native balance.
+            last = encode(self.hrp, b"\xff" * 20)
+            require(last != self.owner, "unexpected fixture address collision")
+            self.cli(*prefix,"add-genesis-account",last,self.amount(1))
         self.start()
 
     def add_witness(self):

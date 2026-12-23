@@ -490,7 +490,8 @@ def exercise(root, stack, chain, full_sample=False, serve=False):
                             str(port), deployment], timeout=20, check=True)
     nodes = root / "nodes.json"
     nodes.write_bytes(canonical({str(chain.id):"http://127.0.0.1:9090"}))
-    subprocess.run([AUDIT], env=dict(env("replica"), AUDIT_ACTIVE_DIR=str(root/"audit"),
+    subprocess.run([AUDIT], env=dict(env("replica"), EDGE_ARCHIVE=str(root/"archive"),
+                   AUDIT_ACTIVE_DIR=str(root/"audit"),
                    AUDIT_DAY=str(day), AUDIT_MINIMUM="10000" if full_sample else "2", AUDIT_NODES=str(nodes)),
                    timeout=120, check=True)
     print(chain.name, chain.capture, "export, TLS replication, wallet changes, restore and bank parity passed",

@@ -23,10 +23,14 @@ FILES = [
         "relay_host", "storage", "update_client",
     )],
 ]
-LAUNCH = b'''#!/bin/sh
+
+
+def launcher(folder):
+    require(folder in ("bin", "target/relay"), "invalid binary directory")
+    return b'''#!/bin/sh
 set -eu
 root=$(CDPATH="" cd -- "$(dirname -- "$0")" && pwd)
-export PATH="$root/target/relay:$PATH"
+export PATH="$root/''' + folder.encode("ascii") + b''':$PATH"
 exec python3 -EBs "$root/tools/self_relay.py" "$@"
 '''
 
@@ -40,7 +44,7 @@ def pack(root, path):
                 entry.mode = 0o755 if executable else 0o644
                 archive.addfile(entry, BytesIO(data))
 
-            add("cosmos-self-relay", LAUNCH, True)
+            add("cosmos-self-relay", launcher("target/relay"), True)
             for name in FILES:
                 file = root / name
                 require(file.is_file() and not file.is_symlink(), "missing or linked relay input")
