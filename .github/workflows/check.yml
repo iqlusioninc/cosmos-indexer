@@ -40,6 +40,15 @@ jobs:
       - run: npm ci --ignore-scripts --no-audit --no-fund
         working-directory: extension
       - run: bash tools/check.sh
+      - name: Exercise one TLS HTTP/3 connection with wallet sync, history and SSE
+        if: contains(github.event.head_commit.message, '[h3]')
+        timeout-minutes: 4
+        working-directory: tools/http3lab
+        run: |
+          go mod tidy
+          go mod verify
+          cat go.mod go.sum
+          go test -v -mod=readonly -count=1 -timeout=90s .
       - name: Replay 25 synthetic chains across two writer restarts and reader restores
         timeout-minutes: 5
         env:

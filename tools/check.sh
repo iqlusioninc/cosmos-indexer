@@ -19,7 +19,7 @@ cargo clippy "${cargo_flags[@]}" --all-targets -- -D warnings
 cargo test "${cargo_flags[@]}" --all-targets
 python3 -m compileall -q tools
 python3 -m unittest discover -s tools
-test -z "$(gofmt -l services/adr038 services/proofs services/relay-sim tools/dydx_dump.go)"
+test -z "$(gofmt -l services/adr038 services/proofs services/relay-sim tools/dydx_dump.go tools/http3lab)"
 bash -n tools/ibc_sim.sh
 bash -n tools/build_linux.sh
 (cd services/adr038 && go test spool.go spool_test.go)
