@@ -51,7 +51,10 @@ fn small_wallet_spill_preserves_sequences_deletions_and_wide_amounts() -> Result
             expected.insert((chain, b.denom_id), (seq, b.amount.clone()));
         }
         assert!(update(&mut tx, OWNER, chain, seq, changes)?);
-        assert_eq!(tx.get(TABLE, OWNER)?.as_deref() == Some(EXPANDED), i >= 5);
+        let account = tx.get(Table::Meta, OWNER)?.unwrap();
+        assert_eq!(seq_of(&account)?, seq);
+        assert_eq!(&account[..account.len() - 8] == EXPANDED, i >= 5);
+        assert!(tx.get(TABLE, OWNER)?.is_none());
         check(&tx, &expected, None)?;
         check(&tx, &expected, Some(chain))?;
         check(&tx, &expected, Some(6))?;
@@ -66,7 +69,54 @@ fn small_wallet_spill_preserves_sequences_deletions_and_wide_amounts() -> Result
     drop(db);
     let db = Db::open(tmp.path())?;
     let tx = db.begin(false)?;
+    assert_eq!(tx.number(b"schema")?, 4);
+    check(&tx, &expected, None)
+}
+
+#[test]
+fn marker_updates_preserve_coins_and_the_last_deletion_preserves_the_watermark() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let db = Db::open(tmp.path())?;
+    let mut tx = db.begin(true)?;
+    update(&mut tx, OWNER, 3, 1, vec![coin(2, vec![0; 16])])?;
+    update(&mut tx, OWNER, 1, 2, vec![])?;
+    check(&tx, &Model::from([((3, 2), (1, vec![0; 16]))]), None)?;
+    remove(&mut tx, OWNER, BTreeSet::from([(3, 2)]))?;
+    assert_eq!(tx.get(Table::Meta, OWNER)?.unwrap(), 2u64.to_be_bytes());
+    check(&tx, &Model::new(), None)?;
+    tx.commit()
+}
+
+#[test]
+fn v3_databases_keep_separate_account_and_balance_records_across_export() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let source = tmp.path().join("old");
+    let replica = tmp.path().join("copy");
+    let mut row = vec![];
+    encode(&mut row, 5, &coin(2, vec![1; 16]), 3);
+    {
+        let db = Db::open(&source)?;
+        let mut tx = db.begin(true)?;
+        tx.put(Table::Sys, b"schema", &3u64.to_be_bytes())?;
+        tx.put(Table::Meta, OWNER, &4u64.to_be_bytes())?;
+        tx.put(TABLE, OWNER, &row)?;
+        tx.commit()?;
+    }
+    let mut expected = Model::from([((5, 2), (3, vec![1; 16]))]);
+    {
+        let db = Db::open(&source)?;
+        let mut tx = db.begin(true)?;
+        check(&tx, &expected, None)?;
+        update(&mut tx, OWNER, 8, 5, vec![coin(7, vec![2; 16])])?;
+        expected.insert((8, 7), (5, vec![2; 16]));
+        tx.commit()?;
+        db.begin(false)?.export_reader(&replica)?;
+    }
+    let db = Db::open(&replica)?;
+    let tx = db.begin(false)?;
     assert_eq!(tx.number(b"schema")?, 3);
+    assert_eq!(tx.get(Table::Meta, OWNER)?.unwrap(), 5u64.to_be_bytes());
+    assert!(tx.get(TABLE, OWNER)?.is_some());
     check(&tx, &expected, None)
 }
 
@@ -150,7 +200,10 @@ fn aborted_expansion_keeps_only_original_row() -> Result<()> {
         2,
         (1..=600).map(|i| coin(i, vec![7; 16])).collect(),
     )?;
-    assert_eq!(tx.get(TABLE, OWNER)?.as_deref(), Some(EXPANDED));
+    assert_eq!(
+        tx.get(Table::Meta, OWNER)?,
+        Some(tagged(EXPANDED.to_vec(), 2))
+    );
     drop(tx);
     let tx = db.begin(false)?;
     check(&tx, &Model::from([((1, 1), (1, vec![3; 16]))]), None)?;

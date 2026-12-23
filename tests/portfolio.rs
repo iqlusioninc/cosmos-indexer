@@ -271,7 +271,12 @@ fn pruned_deletions_reset_every_requested_key_only_when_needed() -> Result<()> {
     drop(db);
     let db = Db::open(root.path())?;
     let mut count = 0;
-    for table in [Table::Balance, Table::Staking, Table::Subaccount] {
+    for table in [
+        Table::Meta,
+        Table::Balance,
+        Table::Staking,
+        Table::Subaccount,
+    ] {
         db.begin(false)?.scan(table, &[2; 16], |_, _| {
             count += 1;
             Ok(true)

@@ -53,7 +53,7 @@ A single writer commits one frame and its sequence atomically before waking subs
 
 | Tables | Keys or contents |
 | --- | --- |
-| `addr_meta`, `balances` | Last account sequence, then a compact balance list per owner or an individual row per asset |
+| `addr_meta`, `balances` | A compact balance list and last account sequence per owner, with individual rows for large accounts |
 | `subaccounts`, `staking` | Nonce distinguishes margin accounts. Stake kind, validator and position ID distinguish concurrent entries. |
 | `val_rates` | Chain, validator and reward denom. Validator updates invalidate subscribers without rewriting delegators. |
 | `journeys`, `recent` | Active records and pending acknowledgements by key and journey ID, bounded recent completions |
@@ -61,9 +61,11 @@ A single writer commits one frame and its sequence atomically before waking subs
 | `sys_meta`, `tips`, `degraded` | Database schema, sequence, dictionary and rate watermarks, per-chain heights, hashes and timestamps |
 | `origin` | Private state including outbox, raw module inputs, aliases and replay history. Excluded from edge checkpoints. |
 
-New databases use [layout 3](../src/state/balances.rs). A 16-byte owner key points to sorted entries containing chain ID, denomination ID and update sequence as unsigned varints, followed by a byte count and a big-endian amount with leading zero bytes omitted. Zero length represents a deletion. Each amount expands to the canonical 16 or 32 bytes on the wire. Changes preserve every unaffected asset's sequence.
+New databases use [layout 4](../src/state/balances.rs). A 16-byte owner key in `addr_meta` points to sorted entries containing chain ID, denomination ID and update sequence as unsigned varints, followed by a byte count and a big-endian amount with leading zero bytes omitted. Zero length represents a deletion. Each amount expands to the canonical 16 or 32 bytes on the wire. The final eight bytes are the big-endian account watermark. An update to staking, a subaccount, history or a transfer can advance this watermark without changing any balance sequence. A wallet with no balances still has a watermark.
 
-If the packed value would exceed 1,900 bytes, the same transaction replaces it with a single zero-byte marker and moves the owner's assets to individually keyed rows. The 22-byte key combines the owner with a u16 chain and u32 denomination. Its value is the full amount and a u64 sequence. This limits the cost of subsequent updates on large accounts. Layout 2 uses these rows for every balance. Readers preserve that format on open, restore and subsequent writes. To adopt layout 3, seed a fresh writer and bootstrap its readers from the new snapshot. Upgrade readers first, since old binaries reject layout 3. The signed checkpoint envelope remains version 2.
+If the list would exceed 1,900 bytes, the same transaction replaces the list with a single zero byte, keeps the watermark and moves the owner's assets to individual rows in `balances`. Each 22-byte key combines the owner with a u16 chain and u32 denomination. Its value is the full amount and a u64 sequence. This limits the cost of subsequent updates on large accounts.
+
+Layout 3 stores the same list or marker in `balances`, separate from the watermark. Layout 2 uses individual rows for every balance. Readers and writers preserve both older formats across opens, restores, exports and subsequent writes. To adopt layout 4, seed a fresh writer and bootstrap its readers from the new snapshot. Upgrade the readers first, since old binaries reject a new layout. The signed checkpoint envelope remains version 2.
 
 Keys sort by big-endian numeric fields. After an owner accumulates more than 64 balance, margin or staking deletion markers, the same transaction keeps the newest 32 and records the highest discarded sequence for that owner in `sys_meta`. If any requested key predates this floor, the server returns one full snapshot for every key in that request. Never downgrade a reader to a version that ignores floors. Monitor disk and map growth, including private correlation history.
 

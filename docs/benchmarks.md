@@ -2,6 +2,8 @@
 
 ## Local measurements
 
+On the same four logical CPUs, [layout 4](protocol.md#lmdb-and-immutable-objects) kept the portfolio and watermark together for small accounts. The 5 million-account varied workload took 210.14 s to load and occupied 2,315,468,800 B. Full lookups measured 6.04 µs p50 and 12.74 µs p99. Unchanged replies measured 0.95 µs and 1.21 µs. The full response was still 1,106 B. Export took 7.42 s, the compressed object was 1,127,410,762 B and local direct restore took 1.23 s. This workload omits history, staking and live traffic.
+
 The current reader export appends sorted rows from one consistent LMDB read transaction to a clean database. It leaves the writer's private tables behind. This [implementation](../src/db.rs) reduced a 5 million-account checkpoint with 125 million varied balances to **1,204,922,066 bytes**. On four logical CPUs (4–7) of the development host below, the live database occupied 3,520,012,288 bytes. Loading took 215.4 s and lookups took 6.50 µs p50 and 16.63 µs p99. Export took 8.11 s. Local direct I/O restore took 1.34 s and signed directory restore took 1.54 s. The restored database occupied 2,109,370,368 bytes. The host also ran a replay on separate cores. The smaller [hosted runner](#tcp-and-browser-measurements) had slower storage.
 
 On December 23 the [packed balance format](protocol.md#lmdb-and-immutable-objects) reduced the varied 5 million-account, 125 million-balance database from 10,425,212,928 to 3,520,012,288 bytes. Loading took 217.23 s on four logical CPUs of the same development host. Local lookups measured 6.46 µs p50 and 16.32 µs p99. A full response was 1,106 bytes. The 2,124,772,091-byte checkpoint took 9.14 s to create and 2.27 s to restore from a local file with direct I/O. This run omitted recent history, network transport and tail replay. The new reader also restored the earlier signed 22.65 GB wallet database in 11.22 s from a local directory and kept its original layout and sequence 25,000.
@@ -36,6 +38,19 @@ STREAMS=50000 taskset -c 0-3 cargo test --locked --release \
 Choose CPUs in your allowed set. Reserve at least 40 GiB of temporary storage. For a smoke run use `ACCOUNTS=10000` and omit `BENCH_CHECKPOINT`. Measure a real checkpoint from request start until `/healthz` becomes ready. Retain download, verification, decompression, tail size, replay time and total wall time separately.
 
 ## Checkpoint plus fifteen minutes of replay
+
+The same reader binary restored two retained checkpoints and checked all 25 balances after 900,000 changes. The local test used CPUs 4–7, direct writes for the disk restore and buffered writes for tmpfs. Both layouts committed each of 5,100 frames separately. The old checkpoint stayed on layout 3 through all writes. Total time includes input generation and a final wallet check.
+
+| Storage and layout | Restore | Apply tail | Total |
+| --- | ---: | ---: | ---: |
+| tmpfs, 3 | 1.22 s | 10.36 s | 11.83 s |
+| tmpfs, 4 | 1.24 s | 5.52 s | 7.00 s |
+| Encrypted disk, 3 | 1.40 s | 61.15 s | 62.88 s |
+| Encrypted disk, 4 | 1.14 s | 37.07 s | 38.54 s |
+
+These timings omit network I/O and the broker. Separate cores ran a synthetic workload during part of the disk test. The disk runs missed both cold boot targets. To repeat, set `BENCH_PROFILE=varied BENCH_KEEP=1` for `lookup_benchmark` above. Use the printed digest and directory containing `copy.zst` for `CHECKPOINT_DIGEST` and `CHECKPOINT_DIR`. Keep `ACCOUNTS=5000000` and use `cargo test --release --locked --bin cosmos-edge local_recovery -- --ignored --nocapture` with `TMPDIR` on the desired filesystem.
+
+The [first five-million-account run with the range watchdog](https://github.com/iqlusioninc/cosmos-indexer/actions/runs/51251409976/job/158311454444) delivered all 144 TLS ranges for layout 3, installed in 2.64 s and returned a checked wallet in 13.62 s on tmpfs. A stale read was refused. The disk phase failed at its first health probe with a connection reset, as in the [preceding run](https://github.com/iqlusioninc/cosmos-indexer/actions/runs/51249977532/job/158306716189). A [separate process test](../tools/test_broker_smoke.py) reproduced premature handoff between the supervisors. Neither result identifies the cause of the [earlier 450-second timeout](https://github.com/iqlusioninc/cosmos-indexer/actions/runs/51226968159/job/158230656324). The watchdog credits a range only once before installation. It then observes sequence advances, retaining the 90-second idle and 450-second overall limits.
 
 For the 5 million-account varied checkpoint above, a direct local restore took 1.37 s and the **5,100 subsequent frames took 60.24 s** to commit on the development host's encrypted disk. A RAM-backed scratch directory on the same host took 1.33 s to restore and 10.29 s for those same commits. Wall times including workload generation and verification were 61.94 s and 11.86 s. Both used one write transaction per frame and four logical CPUs. This comparison measures local storage. A RAM-backed replica needs replacement on reboot and must fit alongside the OS, broker buffers, incoming snapshot and possible replacement directory. Keep the authoritative origin and private broker logs on durable storage.
 
@@ -219,6 +234,8 @@ Commit timings cover live blocks after the initial three transactions, including
 To reproduce, run `./lab gaia /absolute/path/to/gaiad --full-sample` from the Linux package or `python3 tools/chain_lab.py gaia /absolute/path/to/gaiad --full-sample` from a checkout with debug builds of the server, plugin and broker bridge. Use the [operator instructions](operations.md#node-setup) for the Osmosis and dYdX overlays. The workflow pins the versions and dependencies. The registry's mainnet profiles remain disabled.
 
 ## Cosmos SDK and IBC integration
+
+In the [native messaging run](https://github.com/iqlusioninc/cosmos-indexer/actions/runs/51252330743/job/158314448344), Chromium called the optional local proof helper on two isolated Gaia networks. Each returned plan and unsigned transaction matched the independent CLI output. Disposable accounts signed the files saved by the extension. Receive, acknowledgement and timeout committed at heights 69, 84 and 103 on their respective chains. The wallet also rejected a modified amount and displayed the delivery and refund offline. This test used one browser profile on Linux.
 
 The [local Gaia to Osmosis run](https://github.com/iqlusioninc/cosmos-indexer/actions/runs/51251129973/job/158310537454) used two distinct chain binaries with transaction indexing disabled. The wallet delivered seven test tokens once, acknowledged the delivery and recovered three tokens for a separate timeout. Independent replay found the send at Gaia height 58, receipt at Osmosis height 55 and acknowledgement at Gaia height 69. All six wallet checks passed across 14 blocks. The refund committed at Gaia height 87. Chromium verified the credited voucher and absence of a native balance, rejected a changed amount and reopened both outcomes offline.
 

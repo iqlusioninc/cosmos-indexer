@@ -15,7 +15,7 @@ const CREATE: u32 = 0x40000;
 const APPEND: u32 = 0x20000;
 const NEXT: u32 = 8;
 const SET_RANGE: u32 = 17;
-const SCHEMA: u64 = 3;
+const SCHEMA: u64 = 4;
 /// Shared bound for LMDB and both sides of checkpoint transfers. LMDB
 /// reserves virtual address space and allocates actual pages on demand.
 pub fn map_size() -> Result<usize> {
@@ -174,12 +174,12 @@ impl Db {
         let mut tx = db.begin(true)?;
         let existing = tx.number(b"schema")?;
         match existing {
-            SCHEMA | 2 => (),
+            SCHEMA | 3 | 2 => (),
             0 => tx.put(Table::Sys, b"schema", &SCHEMA.to_be_bytes())?,
             _ => anyhow::bail!("unknown LMDB schema"),
         }
         tx.commit()?;
-        // Opening or restoring v2 must never silently change its format.
+        // Opening or restoring an older database preserves its format.
         if existing != 0 {
             db.4 = existing;
         }
@@ -214,6 +214,10 @@ impl Db {
 
 impl Tx<'_> {
     pub(crate) fn packed_balances(&self) -> bool {
+        self.1.4 >= 3
+    }
+
+    pub(crate) fn inline_balances(&self) -> bool {
         self.1.4 == SCHEMA
     }
 

@@ -272,12 +272,11 @@ fn write(
             } else {
                 tx.put(Table::Journey, &key, &bytes)?;
             }
-            changed.keys.insert(k.clone());
+            // A journey can be the only change for either participant.
+            if changed.keys.insert(k.clone()) {
+                balances::touch(tx, k, seq)?;
+            }
         }
-    }
-
-    for key in changed.keys.iter().filter(|k| k.len() == 16) {
-        tx.put(Table::Meta, key, &seq.to_be_bytes())?;
     }
 
     if f.denom_dict_ver != 0 {
@@ -450,9 +449,15 @@ pub fn watch_keys(db: &Db, keys: &[Vec<u8>]) -> Result<(u64, BTreeSet<Vec<u8>>)>
     Ok((tx.number(b"seq")?, watches))
 }
 
-fn read_account(tx: &Tx<'_>, key: &[u8], since: u64, out: &mut SyncResponse) -> Result<()> {
+fn read_account(
+    tx: &Tx<'_>,
+    key: &[u8],
+    meta: &[u8],
+    since: u64,
+    out: &mut SyncResponse,
+) -> Result<()> {
     let mut chains = BTreeMap::new();
-    balances::visit(tx, key, None, |chain, denom_id, raw, seq| {
+    balances::visit_with_meta(tx, key, None, Some(meta), |chain, denom_id, raw, seq| {
         if seq > since && (since != 0 || raw != [0; 16]) {
             let id = u32::from(chain);
             let delta = chains.entry(id).or_insert_with(|| ChainDelta {
@@ -545,7 +550,7 @@ fn sync_at(tx: &Tx<'_>, q: &SyncRequest) -> Result<SyncResponse> {
                 return sync_at(tx, &full);
             }
             updated = true;
-            owners.push(key);
+            owners.push((key, meta));
         }
     }
     if !updated && tx.number(b"rate_seq")? <= since {
@@ -566,8 +571,8 @@ fn sync_at(tx: &Tx<'_>, q: &SyncRequest) -> Result<SyncResponse> {
         return Ok(out);
     }
     out.status = if since == 0 { 2 } else { 1 };
-    for key in owners {
-        read_account(tx, key, since, &mut out)?;
+    for (key, meta) in owners {
+        read_account(tx, key, &meta, since, &mut out)?;
     }
     let mut seen = BTreeSet::new();
     for key in &q.addr_keys {

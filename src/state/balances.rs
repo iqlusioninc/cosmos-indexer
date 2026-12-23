@@ -1,6 +1,6 @@
-//! Schema 3 keeps small portfolios in one leaf record per account. Large
-//! accounts spill once to individually keyed balances, limiting write cost
-//! on exchanges. Schema 2 continues to use the original rows exclusively.
+//! Layout 4 puts small portfolios and their last-change sequence in a
+//! single leaf record. Large accounts spill once to individually keyed
+//! balances. Layouts 2 and 3 retain their separate address metadata.
 use super::{amount, seq_of, tagged};
 use crate::{
     db::{Table, Tx},
@@ -100,19 +100,73 @@ fn unpack(mut data: &[u8], mut visit: impl FnMut(Entry<'_>) -> Result<()>) -> Re
     Ok(())
 }
 
+// Read a packed list or spill marker. Only layout 4 carries the account
+// watermark on the same row. It may be newer than every balance in it.
+fn packed(tx: &Tx<'_>, owner: &[u8]) -> Result<Option<(Vec<u8>, u64)>> {
+    if !tx.inline_balances() {
+        return Ok(tx.get(TABLE, owner)?.map(|row| (row, 0)));
+    }
+    let Some(mut data) = tx.get(Table::Meta, owner)? else {
+        return Ok(None);
+    };
+    let seq = seq_of(&data)?;
+    data.truncate(data.len() - 8);
+    Ok(Some((data, seq)))
+}
+
+fn save(tx: &mut Tx<'_>, owner: &[u8], data: Vec<u8>, seq: u64) -> Result<()> {
+    if tx.inline_balances() {
+        tx.put(Table::Meta, owner, &tagged(data, seq))
+    } else if data.is_empty() {
+        tx.delete(TABLE, owner)
+    } else {
+        tx.put(TABLE, owner, &data)
+    }
+}
+
+pub(super) fn touch(tx: &mut Tx<'_>, owner: &[u8], seq: u64) -> Result<()> {
+    if tx.inline_balances() {
+        let (data, _) = packed(tx, owner)?.unwrap_or_default();
+        save(tx, owner, data, seq)
+    } else {
+        tx.put(Table::Meta, owner, &seq.to_be_bytes())
+    }
+}
+
 pub(crate) fn visit(
     tx: &Tx<'_>,
     owner: &[u8],
     only: Option<u16>,
+    read: impl FnMut(u16, u32, &[u8], u64) -> Result<()>,
+) -> Result<()> {
+    visit_with_meta(tx, owner, only, None, read)
+}
+
+// A sync already loaded the owner's metadata from this same transaction.
+pub(super) fn visit_with_meta(
+    tx: &Tx<'_>,
+    owner: &[u8],
+    only: Option<u16>,
+    meta: Option<&[u8]>,
     mut read: impl FnMut(u16, u32, &[u8], u64) -> Result<()>,
 ) -> Result<()> {
     ensure!(owner.len() == 16);
     if tx.packed_balances() {
-        let Some(data) = tx.get(TABLE, owner)? else {
-            return Ok(());
+        let row;
+        let data = if tx.inline_balances()
+            && let Some(meta) = meta
+        {
+            ensure!(meta.len() >= 8, "truncated account");
+            &meta[..meta.len() - 8]
+        } else {
+            let Some((data, _)) = packed(tx, owner)? else {
+                return Ok(());
+            };
+            row = data;
+            &row[..]
         };
         if data != EXPANDED {
-            return unpack(&data, |row| {
+            return unpack(data, |row| {
                 if only.is_none_or(|c| c == row.id.0) {
                     read(row.id.0, row.id.1, row.value(&mut [0; 32]), row.seq)?;
                 }
@@ -164,10 +218,11 @@ pub(super) fn update(
     seq: u64,
     mut changes: Vec<Balance>,
 ) -> Result<bool> {
+    ensure!(owner.len() == 16 && seq > 0 && chain > 0);
     if changes.is_empty() {
+        touch(tx, owner, seq)?;
         return Ok(false);
     }
-    ensure!(owner.len() == 16 && seq > 0 && chain > 0);
     changes.sort_unstable_by_key(|b| b.denom_id);
     let mut previous = 0;
     let mut deleted = false;
@@ -179,13 +234,16 @@ pub(super) fn update(
         previous = b.denom_id;
         deleted |= b.amount == [0; 16];
     }
+    if !tx.inline_balances() {
+        touch(tx, owner, seq)?;
+    }
     if tx.packed_balances() {
-        let data = tx.get(TABLE, owner)?.unwrap_or_default();
+        let (data, _) = packed(tx, owner)?.unwrap_or_default();
         if data != EXPANDED {
             if changes.len() <= MAX_PACKED / 4 {
                 let packed = merge(&data, chain, seq, &changes)?;
                 if packed.len() <= MAX_PACKED {
-                    tx.put(TABLE, owner, &packed)?;
+                    save(tx, owner, packed, seq)?;
                     return Ok(deleted);
                 }
             }
@@ -198,7 +256,9 @@ pub(super) fn update(
                     &tagged(value, row.seq),
                 )
             })?;
-            tx.put(TABLE, owner, EXPANDED)?;
+        }
+        if data != EXPANDED || tx.inline_balances() {
+            save(tx, owner, EXPANDED.to_vec(), seq)?;
         }
     }
     for b in changes {
@@ -216,7 +276,7 @@ pub(super) fn remove(tx: &mut Tx<'_>, owner: &[u8], ids: BTreeSet<Id>) -> Result
         return Ok(());
     }
     if tx.packed_balances() {
-        let data = tx.get(TABLE, owner)?.context("missing balances")?;
+        let (data, seq) = packed(tx, owner)?.context("missing balances")?;
         if data != EXPANDED {
             let mut out = Vec::with_capacity(data.len());
             unpack(&data, |row| {
@@ -225,11 +285,7 @@ pub(super) fn remove(tx: &mut Tx<'_>, owner: &[u8], ids: BTreeSet<Id>) -> Result
                 }
                 Ok(())
             })?;
-            return if out.is_empty() {
-                tx.delete(TABLE, owner)
-            } else {
-                tx.put(TABLE, owner, &out)
-            };
+            return save(tx, owner, out, seq);
         }
     }
     for (chain, denom) in ids {
