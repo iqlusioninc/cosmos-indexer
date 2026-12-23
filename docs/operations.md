@@ -56,6 +56,15 @@ For a released Injective binary without an SDK listener, use `--capture comet` a
 
 ### Bootstrap state
 
+On a stopped, isolated dYdX copy, the upstream `export` command [explicitly disables SDK genesis export](https://github.com/dydxprotocol/v4-chain/blob/7497f56326d809d89e03de3489859dd6e74bfc23/protocol/app/export.go). Use the separate CLI built with the overlay. Pass the committed application hash for H from the trusted header **H+1**. The block ID in the tip file identifies the block at H and is a different field.
+
+```sh
+target/fleet/chain-3 indexer-dump "$HEIGHT" "$APP_HASH_HEX" "$DYDX_KV" --home "$NODE_COPY"
+sha256sum "$DYDX_KV"
+```
+
+The command checks the latest committed height and root before iterating four stores. It creates a new, private JSONL file and refuses to replace existing output. Generate the dump on a snapshot copy and keep the live node capturing H+1 onward.
+
 A tip JSON contains numeric `chain_id`, string `network`, integer `height` and `time_ms` and a 64-digit hex `hash`. For an SDK export require the same chain and `initial_height=H+1`. Large exports use `ijson`. The dYdX and Injective SDK importers also require the `subaccounts.subaccounts` and `exchange.balances` arrays respectively. For raw module dumps at H provide one JSON object per live key with hex `key` and `value` fields plus `store`. Include all relevant bank, staking, distribution and custom records. Dumping only keys updated by the next block will miss dormant accounts. A separate `--contracts` JSONL file supplies contract, owner, decimal amount and height for allowlisted non-bank balances.
 
 ```sh
@@ -113,6 +122,8 @@ Use one dedicated spool per source, shared only with its matching forwarder and 
 The supplied Noble badges use UTC calendar boundaries for the [January 12, 2027 pause and January 13 manual redemption start](https://www.circle.com/fr/blog/circle-is-discontinuing-support-for-usdc-and-cctp-v1-on-noble). These are operator policy dates, with no guaranteed exact pause time. Eligibility depends on the issuer, account and custody state. IBC vouchers cannot establish eligibility. Recheck the policy before publishing or revising the dictionary.
 
 ### Archives and signed checkpoints
+
+Keep `cosmos-edge` on the archive service's `PATH`, or set `EDGE_BINARY` to its absolute path. History names hash the decoded Protobuf. If a retry encounters a different Zstandard encoding, the publisher checks both decoded payloads against that name and accepts only equal bytes. The originally published object remains in place. Dictionary and checkpoint comparisons remain byte-exact. Only a local test server should set `EDGE_LOCAL_OBJECTS=1` to serve the public dictionary and sealed history from `EDGE_ARCHIVE`.
 
 Use separate R2 buckets and credentials. Only the public archive can have a CDN domain. Keep the checkpoint signing key private on the publisher and pin its public key on each replica. The boto3 backend uses [R2's HTTPS S3 endpoint](https://developers.cloudflare.com/r2/examples/aws/boto3/), `R2_ENDPOINT`, `R2_BUCKET` and standard AWS credential discovery.
 

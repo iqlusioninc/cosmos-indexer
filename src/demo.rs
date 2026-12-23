@@ -173,36 +173,76 @@ impl Demo {
         Ok(())
     }
     fn router(&self) -> Router {
-        let history = self.archive.join("history");
-        let dictionary = self.registry.dictionary.encode_to_vec();
-        routes(self.app.clone())
-            .route(
-                "/denoms/v1.pb",
-                get(move || async move {
-                    (
-                        [(header::CONTENT_TYPE, "application/x-protobuf")],
-                        dictionary,
-                    )
-                }),
-            )
-            .route(
-                "/history/{file}",
-                get(
-                    move |axum::extract::Path(file): axum::extract::Path<String>| async move {
-                        let hash = file.strip_suffix(".pb.zst").ok_or(Code::BAD_REQUEST)?;
-                        if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
-                            return Err(Code::BAD_REQUEST);
-                        }
-                        let bytes = tokio::fs::read(history.join(file))
-                            .await
-                            .map_err(|_| Code::NOT_FOUND)?;
-                        let body = zstd::decode_all(&bytes[..])
-                            .map_err(|_| Code::INTERNAL_SERVER_ERROR)?;
-                        Ok::<_, Code>(([(header::CONTENT_TYPE, "application/x-protobuf")], body))
-                    },
-                ),
-            )
+        local_objects(routes(self.app.clone()), self.archive.clone())
     }
+}
+
+// A loopback stand-in for the public R2 objects. Never mount the directory
+// itself, which can also contain upload journals and writer metadata.
+pub(super) fn local_objects(router: Router, root: PathBuf) -> Router {
+    let history = root.join("history");
+    let denoms = root.join("denoms");
+    router
+        .route(
+            "/denoms/{file}",
+            get(
+                move |axum::extract::Path(file): axum::extract::Path<String>| async move {
+                    let v = file
+                        .strip_prefix('v')
+                        .and_then(|s| s.strip_suffix(".pb"))
+                        .ok_or(Code::BAD_REQUEST)?;
+                    if v.starts_with('0')
+                        || v.parse::<u32>().is_err()
+                        || !v.bytes().all(|b| b.is_ascii_digit())
+                    {
+                        return Err(Code::BAD_REQUEST);
+                    }
+                    public_file(denoms, file, None).await
+                },
+            ),
+        )
+        .route(
+            "/history/{file}",
+            get(
+                move |axum::extract::Path(file): axum::extract::Path<String>| async move {
+                    let hash = file.strip_suffix(".pb.zst").ok_or(Code::BAD_REQUEST)?;
+                    if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+                        return Err(Code::BAD_REQUEST);
+                    }
+                    let expected = hex::decode(hash).map_err(|_| Code::BAD_REQUEST)?;
+                    public_file(history, file, Some(expected)).await
+                },
+            ),
+        )
+}
+
+async fn public_file(
+    dir: PathBuf,
+    file: String,
+    digest: Option<Vec<u8>>,
+) -> Result<impl IntoResponse, Code> {
+    let body = tokio::task::spawn_blocking(move || {
+        let path = dir.join(file);
+        if dir.is_symlink() || path.is_symlink() || !path.is_file() {
+            return Err(Code::NOT_FOUND);
+        }
+        if let Some(expected) = digest {
+            cosmos_edge::archive::history_file(&path, &expected)
+                .map_err(|_| Code::INTERNAL_SERVER_ERROR)
+        } else {
+            std::fs::read(path).map_err(|_| Code::NOT_FOUND)
+        }
+    })
+    .await
+    .map_err(|_| Code::INTERNAL_SERVER_ERROR)??;
+    // A fresh lab can reuse a dictionary version from a prior invocation.
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/x-protobuf"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        body,
+    ))
 }
 
 pub async fn serve() -> Result<()> {
@@ -243,6 +283,30 @@ async fn demo_roundtrip() -> Result<()> {
     use tower::ServiceExt;
     let mut d = Demo::new()?;
     let router = d.router();
+    let reply = router
+        .clone()
+        .oneshot(Request::get("/denoms/v1.pb").body(Body::empty())?)
+        .await?;
+    assert_eq!(reply.status(), 200);
+    assert_eq!(
+        to_bytes(reply.into_body(), 1 << 20).await?,
+        d.registry.dictionary.encode_to_vec()
+    );
+    for path in [
+        "/denoms/manifest.json",
+        "/denoms/v01.pb",
+        "/history/index.pb",
+        "/history/%2E%2E%2Fsecret",
+    ] {
+        assert!(
+            router
+                .clone()
+                .oneshot(Request::get(path).body(Body::empty())?)
+                .await?
+                .status()
+                .is_client_error()
+        );
+    }
     let mut q = SyncRequest {
         addr_keys: vec![
             state::address(118, &[17; 20])?,

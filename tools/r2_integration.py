@@ -112,6 +112,17 @@ def exercise(tmp, server):
     else:
         raise AssertionError("archive overwrite accepted")
     require(server.objects[name] == b"archive fixture", "archive replaced")
+    if os.getenv("EDGE_BINARY"):
+        raw = b"same sealed page"
+        name = "history/"+hashlib.sha256(raw).hexdigest()+".pb.zst"
+        header = bytes.fromhex("28b52ffd20")+bytes([len(raw)])
+        first = header+((len(raw)<<3)|1).to_bytes(3,"little")+raw
+        second = header+(len(raw)<<3).to_bytes(3,"little")+raw+bytes([1,0,0])
+        file.write_bytes(second)
+        public.put(name,file,CACHE)
+        file.write_bytes(first)
+        public.put(name,file,CACHE)
+        require(server.objects[name] == second,"recompressed page replaced original")
     pages = tmp / "spool" / "history"
     pages.mkdir(parents=True)
     for i in range(20):
@@ -196,6 +207,7 @@ def main():
                 "AWS_ACCESS_KEY_ID": "fixture", "AWS_SECRET_ACCESS_KEY": "fixture",
                 "R2_ENDPOINT": f"https://127.0.0.1:{server.server_port}",
                 "HOME": work,
+                "EDGE_BINARY": args.edge or "",
             }, clear=True):
                 exercise(tmp, server)
                 if args.edge:

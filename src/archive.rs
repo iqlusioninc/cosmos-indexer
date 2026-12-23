@@ -10,8 +10,29 @@ use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, io::Write, path::Path};
 
 pub const BUCKET_SIZE: usize = 50;
+const MAX_HISTORY_BYTES: usize = 8 << 20;
 
 pub fn immutable(path: &Path, bytes: &[u8]) -> Result<()> {
+    install(path, bytes, None)
+}
+
+// A bucket's identity is the digest of the Protobuf, not of the Zstd
+// transport encoding. Independent processes may link different encoders.
+pub fn history_file(path: &Path, expected: &[u8]) -> Result<Vec<u8>> {
+    let info = std::fs::symlink_metadata(path)?;
+    ensure!(
+        info.is_file() && info.len() <= MAX_HISTORY_BYTES as u64,
+        "invalid history file"
+    );
+    let decoded = zstd::bulk::decompress(&std::fs::read(path)?, MAX_HISTORY_BYTES)?;
+    ensure!(
+        Sha256::digest(&decoded).as_slice() == expected,
+        "history digest mismatch"
+    );
+    Ok(decoded)
+}
+
+fn install(path: &Path, bytes: &[u8], history: Option<&[u8]>) -> Result<()> {
     let parent = path.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(parent)?;
     let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
@@ -20,7 +41,17 @@ pub fn immutable(path: &Path, bytes: &[u8]) -> Result<()> {
     match tmp.persist_noclobber(path) {
         Ok(_) => std::fs::File::open(parent)?.sync_all()?,
         Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => {
-            ensure!(std::fs::read(path)? == bytes, "immutable object conflict");
+            if let Some(original) = history {
+                ensure!(
+                    history_file(path, &Sha256::digest(original))? == original,
+                    "history conflict"
+                );
+            } else {
+                ensure!(
+                    !path.is_symlink() && std::fs::read(path)? == bytes,
+                    "immutable object conflict"
+                );
+            }
         }
         Err(e) => return Err(e.into()),
     }
@@ -142,7 +173,7 @@ pub fn append(
                 let path = root
                     .join("history")
                     .join(format!("{}.pb.zst", hex::encode(digest)));
-                immutable(&path, &zstd::encode_all(&bytes[..], 3)?)?;
+                install(&path, &zstd::encode_all(&bytes[..], 3)?, Some(&bytes))?;
             }
             head.latest_bucket = digest.to_vec();
             head.sealed = head
@@ -207,6 +238,24 @@ impl PublicationGate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn immutable_history_survives_codec_changes_but_rejects_corruption() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("page");
+        let raw = b"a sealed protobuf page".repeat(50);
+        let first = zstd::bulk::compress(&raw, 1)?;
+        let retry = zstd::encode_all(&raw[..], 3)?;
+        assert_ne!(first, retry);
+        install(&path, &first, Some(&raw))?;
+        install(&path, &retry, Some(&raw))?;
+        assert_eq!(std::fs::read(&path)?, first);
+        assert!(immutable(&path, &retry).is_err());
+        assert!(install(&path, &retry, Some(b"different")).is_err());
+        std::fs::write(&path, &first[..first.len() - 1])?;
+        assert!(install(&path, &retry, Some(&raw)).is_err());
+        Ok(())
+    }
 
     #[tokio::test]
     async fn gate_requires_matching_version_and_destination() -> Result<()> {

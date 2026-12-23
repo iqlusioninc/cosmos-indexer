@@ -17,7 +17,7 @@ import tempfile
 import time
 
 from address import decode, encode
-from broker_smoke import EDGE, ORIGIN, STREAM, call, eventually, start_cluster, stop
+from broker_smoke import EDGE, ORIGIN, STREAM, binary, call, eventually, start_cluster, stop
 import node
 from packet import timestamp_ns
 from replica import recover
@@ -25,9 +25,9 @@ import seed
 from storage import Directory, canonical, publish, require, run
 
 
-PLUGIN = str(Path("target/debug/cosmos-adr038").resolve())
-AUDIT = str(Path("target/debug/cosmos-audit").resolve())
-SOURCE = str(Path("target/debug/cosmos-source").resolve())
+PLUGIN = binary("adr038")
+AUDIT = binary("audit")
+SOURCE = binary("source")
 PORT = 18080
 PROFILES = {
     # The IDs match the catalog. These chain IDs and assets are local only.
@@ -230,8 +230,8 @@ class Chain:
         return info["txhash"].lower()
 
 
-def histogram():
-    status, metrics = call(PORT, "/metrics")
+def histogram(port=PORT):
+    status, metrics = call(port, "/metrics")
     require(status == 200, "missing metrics")
     prefix = "cosmos_edge_source_to_commit_seconds_"
     out = {}
@@ -245,6 +245,7 @@ def histogram():
 
 def fanout(chain, confirmed):
     # More than 10,000 distinct recipients so the real sampler must evict.
+    hashes = []
     for batch in range(105):
         start = batch*100
         outputs = [encode(chain.hrp, hashlib.sha256(f"lab-{i}".encode()).digest()[:20])
@@ -252,11 +253,14 @@ def fanout(chain, confirmed):
         tx = chain.submit("validator","bank","multi-send","validator",*outputs,
                           chain.amount(1),gas=9000000)
         height = confirmed(tx, outputs[0])
+        hashes.append(tx)
         if batch%10 == 0 or batch == 104:
             print("Confirmed multisend recipients", start+100, "at height", height, flush=True)
+    return hashes
 
 
-def exercise(root, stack, chain, full_sample=False):
+def exercise(root, stack, chain, full_sample=False, serve=False):
+    port = 8080 if serve else PORT
     chain.init()
     chain.start()
     height = chain.export()
@@ -268,7 +272,7 @@ def exercise(root, stack, chain, full_sample=False):
     def restore_reader():
         raw = subprocess.check_output([STREAM, "bounds"], env=env("replica"), timeout=10)
         recover(store, EDGE, edge, "lab", root/"checkpoint.pem", *map(int, raw.split()))
-        return start([STREAM, "replica"], env("replica"))
+        return start([STREAM, "replica"], dict(env("replica"),EDGE_PORT=str(port),EDGE_LOCAL_OBJECTS="1"))
     reader = restore_reader()
     aggregate = start([STREAM, "aggregate"], dict(env("aggregate"), AUDIT_ACTIVE_DIR=str(root/"audit")))
     forward = start([STREAM, "forward"], env("forward"))
@@ -283,12 +287,14 @@ def exercise(root, stack, chain, full_sample=False):
 
     def ready():
         require(all(p.poll() is None for p in (aggregate, forward, reader, chain.proc, *capture)), "pipeline stopped")
-        return call(PORT)[0] == 200 and json.loads(run(EDGE, edge, "inspect"))["seq"] > 1
+        return call(port)[0] == 200 and json.loads(run(EDGE, edge, "inspect"))["seq"] > 1
     eventually(ready)
     def address_key(owner):
         return run(EDGE, edge, "key", str(chain.profile["coin_type"]), decode(owner, chain.hrp).hex())
     key = address_key(chain.owner)
-    watcher = subprocess.Popen(["node", "extension/tests/chain.mjs", str(root), key, str(chain.fee)],
+    if serve:
+        print("Disposable wallet at http://127.0.0.1:8080. Watch",chain.owner, flush=True)
+    watcher = subprocess.Popen(["node", "extension/tests/chain.mjs", str(root), key, str(chain.fee), str(port)],
                                start_new_session=True)
     stack.callback(stop, watcher)
     def watching():
@@ -339,18 +345,18 @@ def exercise(root, stack, chain, full_sample=False):
             require(delay >= 0, "wallet update predates observation")
             print(chain.name, marker, "source observation to SDK update (ms)", delay, flush=True)
 
-    startup = histogram()
+    startup = histogram(port)
     if full_sample:
         def current_day():
             status, raw = call(26657, "/status")
             require(status == 200, "cannot read lab time")
             return json.loads(raw)["result"]["sync_info"]["latest_block_time"][:10]
         first = current_day()
-        fanout(chain, committed)
+        expected = [transfer,*fanout(chain, committed)]
         # Daily bottom-k samples never merge across a UTC rollover.
         if first != current_day():
             print("Lab crossed midnight. Refilling the new day's active sample.", flush=True)
-            fanout(chain, committed)
+            expected.extend(fanout(chain, committed))
     # Wait for the sampler's next durable batch and require the recipient.
     def sampled():
         for file in (root/"audit").glob(f"chain-{chain.id}-*.json"):
@@ -360,7 +366,7 @@ def exercise(root, stack, chain, full_sample=False):
         require(aggregate.poll() is None, "origin stopped before sampling")
         return False
     day = eventually(sampled, 120)
-    total = histogram()
+    total = histogram(port)
     live = {name: value-startup[name] for name, value in total.items()}
     require(live["count"] > 0, "no steady-state commits sampled")
     print(chain.name, "live source observation to commit", json.dumps(live), flush=True)
@@ -375,6 +381,9 @@ def exercise(root, stack, chain, full_sample=False):
     elapsed = time.monotonic()-began
     require(committed(transfer) == sent, "transfer recovery failed")
     require(committed(unbond) == unbonded, "incomplete replay")
+    if full_sample:
+        subprocess.run(["node","extension/tests/history-lab.mjs",str(port),address_key(chain.sender)],
+                       input=canonical(expected),timeout=30,check=True)
     if chain.name == "injective":
         require(committed(withdrawal) == changes["withdrawn"], "missing subaccount withdrawal")
     nodes = root / "nodes.json"
@@ -385,6 +394,16 @@ def exercise(root, stack, chain, full_sample=False):
     print(chain.name, chain.capture, "export, TLS replication, wallet changes, restore and bank parity passed",
           dict(seed=height, transfer=sent, delegate=delegated, unbond=unbonded,
                recovered_seq=cut, restore_s=round(elapsed,3)), flush=True)
+    if serve:
+        print("Sending one test coin every few blocks. Press Ctrl-C to remove the lab.",flush=True)
+        try:
+            while True:
+                time.sleep(4)
+                require(ready(), "replica unavailable")
+                payment = chain.submit("validator","bank","send","validator",chain.owner,chain.amount(1))
+                print("Test coin credited at",committed(payment),chain.owner,flush=True)
+        except KeyboardInterrupt:
+            pass
 
 
 if __name__ == "__main__":
@@ -393,12 +412,14 @@ if __name__ == "__main__":
     parser.add_argument("binary", type=Path)
     parser.add_argument("--full-sample", action="store_true",
                         help="send to 10,500 local test accounts and require 10,000 bank matches")
+    parser.add_argument("--serve", action="store_true",
+                        help="serve the demo extension on loopback port 8080 and keep sending local test coins")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
         root = Path(tmp)
         chain = Chain(root, stack, args.chain, args.binary)
         try:
-            exercise(root, stack, chain, args.full_sample)
+            exercise(root, stack, chain, args.full_sample, args.serve)
         except Exception:
             if chain.log.exists():
                 print(chain.log.read_text(errors="replace")[-2600:], flush=True)

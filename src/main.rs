@@ -1,4 +1,4 @@
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use axum::{
     Router,
     body::Bytes,
@@ -377,6 +377,11 @@ async fn main() -> Result<()> {
     let path = Path::new(&path);
     match args.as_slice() {
         [op, file] if op == "replay" => cli::replay(path, Path::new(file))?,
+        [op, hash, a, b] if op == "compare-history" => {
+            let digest = hex::decode(hash)?;
+            let read = |p: &String| cosmos_edge::archive::history_file(Path::new(p), &digest);
+            ensure!(read(a)? == read(b)?, "history conflict");
+        }
         [op] if op == "inspect" => cli::inspect(path)?,
         [op] if op == "query" => cli::query_json(path)?,
         [op, file, dir] if op == "dictionary" => cli::dictionary(Path::new(file), Path::new(dir))?,
@@ -456,11 +461,21 @@ async fn main() -> Result<()> {
                     eprintln!("feed stopped: {e}");
                 }
             });
-            axum::serve(listener, routes(app)).await?;
+            let router = if std::env::var("EDGE_LOCAL_OBJECTS").as_deref() == Ok("1") {
+                let dir = app
+                    .options
+                    .archive
+                    .clone()
+                    .context("local objects require EDGE_ARCHIVE")?;
+                demo::local_objects(routes(app), dir)
+            } else {
+                routes(app)
+            };
+            axum::serve(listener, router).await?;
         }
         _ => {
             anyhow::bail!(
-                "expected demo | serve | inspect | query | replay FILE | dictionary FILE DIR | key COIN HEX | snapshot FILE [INDEX] | restore FILE SHA256 SEQ | restore-stream SHA256 SEQ INDEX INDEX_SHA256"
+                "expected demo | serve | inspect | query | replay FILE | compare-history HASH FILE FILE | dictionary FILE DIR | key COIN HEX | snapshot FILE [INDEX] | restore FILE SHA256 SEQ | restore-stream SHA256 SEQ INDEX INDEX_SHA256"
             )
         }
     }

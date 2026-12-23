@@ -18,9 +18,14 @@ import time
 from replica import recover
 from storage import Directory, canonical, publish, run, require
 
-EDGE = str(Path("target/debug/cosmos-edge").resolve())
-ORIGIN = str(Path("target/debug/cosmos-origin").resolve())
-STREAM = str(Path("services/jetstream/target/debug/cosmos-stream").resolve())
+def binary(name):
+    default = "services/jetstream/target/debug" if name == "stream" else "target/debug"
+    return str((Path(os.getenv("INDEXER_BIN_DIR",default))/("cosmos-"+name)).resolve())
+
+
+EDGE = binary("edge")
+ORIGIN = binary("origin")
+STREAM = binary("stream")
 
 
 def eventually(fn, seconds=30):

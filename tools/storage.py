@@ -63,6 +63,26 @@ def signature(payload, key, verify=None):
         require(status.returncode == 0, "invalid checkpoint signature")
 
 
+HISTORY = re.compile(r"history/([0-9a-f]{64})\.pb\.zst")
+
+
+def equivalent(key, stored, incoming):
+    with stored.open("rb") as a, incoming.open("rb") as b:
+        if hashlib.file_digest(a,"sha256").digest() == hashlib.file_digest(b,"sha256").digest():
+            return True
+    match = HISTORY.fullmatch(key)
+    if not match:
+        return False
+    # The key addresses the decompressed Protobuf. Validate both bounded
+    # decodings against the object name before accepting a different frame.
+    try:
+        check = subprocess.run([os.getenv("EDGE_BINARY","cosmos-edge"),"compare-history",
+                                match[1],stored,incoming],stderr=subprocess.DEVNULL,timeout=10)
+        return check.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
 class Directory:
     def __init__(self, path):
         self.path = Path(path)
@@ -84,9 +104,7 @@ class Directory:
                     os.link(temp.name, dest)
             except FileExistsError:
                 require(not dest.is_symlink(), "immutable object symlink")
-                with dest.open("rb") as a, src.open("rb") as b:
-                    require(hashlib.file_digest(a, "sha256").digest() ==
-                            hashlib.file_digest(b, "sha256").digest(), "immutable object conflict")
+                require(equivalent(key,dest,src), "immutable object conflict")
             sync_directory(dest.parent)
         finally:
             Path(temp.name).unlink(missing_ok=True)
@@ -162,8 +180,8 @@ class R2:
                     raise
                 with tempfile.TemporaryDirectory() as tmp:
                     existing = Path(tmp) / "existing"
-                    self.get(key, existing, src.stat().st_size)
-                    require(existing.read_bytes() == src.read_bytes(), "immutable R2 object conflict")
+                    self.get(key, existing, 8 << 20 if HISTORY.fullmatch(key) else src.stat().st_size)
+                    require(equivalent(key,existing,src), "immutable R2 object conflict")
 
     def get(self, key, target, limit):
         metadata = self.client.head_object(Bucket=self.bucket, Key=key)

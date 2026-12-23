@@ -49,7 +49,8 @@ def endpoint(port):
 def configure(config, index, peer="", tx_index=False):
     rpc, grpc, rest = ports(index)
     changes = {
-        "app.toml": {("grpc","address"):f"127.0.0.1:{grpc}",
+        "app.toml": {("","minimum-gas-prices"):"0stake",
+                     ("grpc","address"):f"127.0.0.1:{grpc}",
                      ("api","address"):f"tcp://127.0.0.1:{rest}",
                      ("api","enable"):True},
         "config.toml": {("rpc","laddr"):f"tcp://127.0.0.1:{rpc}",
@@ -347,5 +348,8 @@ if __name__ == "__main__":
             exercise(root,stack,args.gaiad.resolve(strict=True),args.hermes.resolve(strict=True))
         except Exception:
             for log in sorted(root.glob("*/**/*.log")):
-                print(log.relative_to(root), log.read_text(errors="replace")[-720:], flush=True)
+                contents = log.read_text(errors="replace")
+                errors = [line[:280] for line in contents.splitlines()
+                          if "Error:" in line or "panic:" in line or " ERR " in line]
+                print(log.relative_to(root),errors[-5:],contents[:380],contents[-500:],flush=True)
             raise

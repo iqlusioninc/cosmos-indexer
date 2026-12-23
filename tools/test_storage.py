@@ -1,3 +1,4 @@
+import hashlib
 import io
 import json
 import os
@@ -13,6 +14,28 @@ from storage import (Directory, MANIFEST, SizedWriter, canonical, map_bytes, max
 
 
 class Checkpoints(unittest.TestCase):
+    @patch.dict(os.environ, EDGE_BINARY="target/debug/cosmos-edge")
+    def test_republish_identical_payload_with_distinct_zstd_frames(self):
+        with tempfile.TemporaryDirectory() as d:
+            store = Directory(Path(d)/"blobs")
+            src = Path(d)/"payload"
+            raw = b"one page"
+            key = "history/"+hashlib.sha256(raw).hexdigest()+".pb.zst"
+            # Single-segment frame with one raw block, optionally followed
+            # by an empty final block to encode the same bytes differently.
+            prefix = bytes.fromhex("28b52ffd20")+bytes([len(raw)])
+            def frame(final):
+                return prefix+((len(raw)<<3)|final).to_bytes(3,"little")+raw
+            src.write_bytes(frame(1))
+            store.put(key,src,"")
+            src.write_bytes(frame(0)+bytes([1,0,0]))
+            store.put(key,src,"")
+            self.assertEqual((store.path/key).read_bytes(),frame(1))
+            src.write_bytes(frame(1)[:-1]+b"!")
+            with self.assertRaisesRegex(ValueError,"immutable"):
+                store.put(key,src,"")
+            self.assertEqual((store.path/key).read_bytes(),frame(1))
+
     def test_map_and_checkpoint_limits_agree(self):
         binary = "target/debug/cosmos-edge"
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ):

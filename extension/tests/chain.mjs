@@ -1,4 +1,4 @@
-// The isolated node lab supplies a real Protobuf API and a local archive.
+// The isolated node lab serves the API and archive over loopback HTTP.
 // This process watches only the newly-created recipient.
 import assert from "node:assert/strict";
 import {readFileSync,writeFileSync} from "node:fs";
@@ -7,10 +7,11 @@ import {Client} from "../src/client.ts";
 import {bonded,empty,rateId,reward} from "../src/portfolio.ts";
 import {hex,unhex,unsigned} from "../src/wire.ts";
 
-const [root,raw,maxFee] = process.argv.slice(2);
+const [root,raw,maxFee,port] = process.argv.slice(2);
 const {chains:[chain],dictionary:{entries:[asset]}}=JSON.parse(readFileSync(join(root,"registry.json")));
 const unit=10n**BigInt(asset.decimals);
-const api = "http://127.0.0.1:18080", cdn = "https://archive.invalid";
+assert.ok(["8080","18080"].includes(port));
+const api = "http://127.0.0.1:"+port;
 let current = empty({id:"lab",network:api,keys:[unhex(raw)],privateMode:false});
 const cache = {load:async()=>current, dictionary:async()=>null,
   commit:async state=>{current=state;return true;}};
@@ -18,13 +19,8 @@ const abort = new AbortController();
 const signal = AbortSignal.any([abort.signal,AbortSignal.timeout(90000)]);
 let paints=0,streams=0,phase=0,previousBalance=0n;
 const mark=name=>writeFileSync(join(root,name),String(Date.now()),{flag:"wx"});
-const client = new Client({api,cdn},cache,undefined,async (url,opts)=>{
-  if(url.startsWith(cdn)){
-    const name=url.slice(cdn.length);
-    assert.match(name,/^\/denoms\/v[1-9][0-9]*\.pb$/);
-    return new Response(readFileSync(join(root,"archive",name)));
-  }
-  assert.ok(url.startsWith(api+"/v1/"));
+const client = new Client({api,cdn:api},cache,undefined,async (url,opts)=>{
+  assert.ok(url.startsWith(api+"/v1/") || url.startsWith(api+"/denoms/"));
   const response=await fetch(url,opts);
   if(url.endsWith("/stream") && response.ok){
     streams++;
