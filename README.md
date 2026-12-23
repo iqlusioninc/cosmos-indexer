@@ -1,8 +1,23 @@
 # Cosmos Indexer
 
-Open source portfolio sync and self-service IBC relaying for Cosmos wallets. The edge API reads a regional LMDB replica. A Chrome MV3 client opens its last portfolio from IndexedDB, requests changes in a single Protobuf POST and subscribes to updates while visible.
+Open source portfolio sync, optional account-permission reads and self-service IBC relaying for Cosmos wallets. The edge API reads a regional LMDB replica. A Chrome MV3 client opens its last portfolio from IndexedDB, requests changes in a single Protobuf POST and subscribes to updates while visible.
 
 **Experimental · Apache-2.0.** The local demo uses synthetic accounts. Production chain profiles start disabled. There is no hosted service, signing key store or independently audited release in this repository.
+
+## Current status
+
+Core replication, storage, local chain labs, self-service IBC relaying, account permissions and packaging are implemented and exercised locally and in [CI](.github/workflows/check.yml). No live production fleet has been deployed yet; all 30 chain entries in [the registry](config/chains.json) start disabled (28 active candidates plus 2 historical-only entries for Stride and Sei).
+
+| Area | Implemented and locally / CI verified | Still open (release gates) |
+| --- | --- | --- |
+| Edge replica & recovery | [LMDB layout 4](docs/protocol.md#lmdb-and-immutable-objects) (64–512 GiB map, backward-compatible with layouts 2–3), single-request metadata (`include_denoms`), signed seekable checkpoints with parallel/direct restore, [grouped startup replay](docs/operations.md#startup-replay) (up to 128 frames/tx), optional [tmpfs readers](docs/operations.md#optional-memory-backed-readers) and private writer backups. On 5M varied accounts (125M balances, no history): 2.32 GB LMDB, 6.04 / 12.74 µs local p50/p99 reads, 50,000 loopback SSE streams held at 1,000 mutations/s (0.92 / 3.75 ms independent loopback HTTP POSTs), and [cold recovery](docs/benchmarks.md#checkpoint-plus-fifteen-minutes-of-replay) of a 1.13 GB checkpoint plus 5,100 frames in **7.00 s on tmpfs** (**37.80 s on disk**). With [recent history](docs/benchmarks.md#effect-of-recent-history) (122.5M summaries): 14.56 GB LMDB, 7.65 GB checkpoint, 12.57 / 21.03 µs reads and 7.64 s local file restore. [Seven-day accelerated synthetic replay](docs/benchmarks.md#replay-seven-days-of-synthetic-blocks) (3.43M frames, 604.8M balance mutations, 7 restores across 10,000 wallets) passed. | `< 15 s` R2-to-ready cold start over WAN + R2 (including disk and recent-history workloads); production 4 vCPU / 16 GiB sizing with history and live traffic. |
+| Chain ingestion & parity | End-to-end local validator labs with 10,000/10,000 gRPC bank parity, recovery and wallet sync on **Gaia v29.2.1** (plugin, CometBFT/gRPC fallback with downtime slash, and `--authority`), **Osmosis v33.0.0** (overlay), **dYdX v9.11.1** (overlay + `indexer-dump`), and **Injective v1.21.1** (height-pinned CometBFT KV, exchange deposits and ERC-20 lab). Read-only public block samples matched **112/112** bank checks across all [28 active candidate networks](docs/benchmarks.md#node-and-recovery-tests). | Mainnet ingestion on Hub, Osmosis and dYdX (`< 200 ms` consensus finality to commit), 10,000+ active-account mainnet parity per chain, and `< 0.001%` discrepancy bound across 25+ networks. |
+| Cross-chain & self-relay | Local Gaia↔Gaia and Gaia↔Osmosis labs (tx indexing off) verified packet discovery, ICS-23 proofs, witness client updates, local signing, signature-masked simulation, broadcast, receive/ack/timeout, browser WASM historical bank proofs and the optional Linux Chrome helper. Read-only mainnet replays checked Hub → Osmosis deliveries through JetStream + SDK and Base → Injective CCTP v2 mints across receipts, Iris V2 and bank heights. | Controlled live end-to-end Base → Injective → Osmosis/dYdX multi-hop transfer with real logs, Iris, IBC and bank state. |
+| Account keys & permissions | Opt-in `auth`, `authz`, `feegrant` and `withdraw` indexing ([docs/authority.md](docs/authority.md)), `POST /v1/authority` detail and historical `before`/`after` `tx_index` key lookups, `known_authority_seq` summary caching, MV3 **Access** tab, local Keplr-compatible ADR-036 verification/delegated signing with optional local receipts, and local Gaia `--authority` lab (plugin and fallback). | Draft ADR-034 key rotation is tested only on synthetic SDK-shaped fixtures; authority tables are not yet included in 5M-account benchmarks or cost estimates. |
+| Wallet, SDK & ingress | Zero-runtime-dependency ESM/TS SDK (`@iqlusion/cosmos-edge`), MV3 popup + shared side-panel stream, IndexedDB cache, prefix-bucket mode, regional read failover (~6.7 s loopback backup switch), and single-connection [HTTP/3 loopback lab](docs/benchmarks.md#tcp-and-browser-measurements) (1.66 / 3.17 ms warm sync p50/p99). Offline Chromium opens measured **36 ms p50 / 40 ms p95** to first holding paint (~299 ms from `chrome.action.openPopup()`). | `< 10 ms` cached holding paint and paired cross-wallet speedup benchmarks; multi-region latency (`< 35 / 60 ms` p50/p99 launch sync, `< 25 ms` history) and `< 10 s` regional drain (default 60 s Cloudflare monitor does not guarantee 10 s drain). |
+| Packaging & operations | Reproducible Linux x86-64 bundle (`indexer-linux-amd64`), standalone `self-relay-linux-amd64`, `wallet-sdk` tarball, MV3 zip, cost calculator, plus CI-validated Ansible playbooks, Cloudflare Terraform, Turnstile/HMAC issuer Worker and Prometheus/Grafana configs. | Wall-clock seven-day zero-gap soak on live infrastructure and independent security review. |
+
+See [benchmarks and launch gates](docs/benchmarks.md#release-criteria) for methodology, raw JSONL runs and full acceptance criteria.
 
 ## Try the wallet
 
@@ -52,9 +67,9 @@ The [wallet SDK](docs/sdk.md) works in Node and browser applications. It include
 
 ## Run against a local chain
 
-Use the [Linux operator bundle](docs/linux.md) from a Verify run with the `indexer-linux-amd64` artifact, or build it with `bash tools/build_linux.sh`. It includes the six server executables and three proof helpers. In the extracted directory, `./lab gaia /absolute/path/to/gaiad --serve` runs a disposable local validator through the plugin, three TLS brokers, ordered reducer, signed checkpoint, recovered reader and wallet. The API and history objects are on loopback port 8080. Paste the printed recipient into the demo extension to watch the account.
+Use the [Linux operator bundle](docs/linux.md) from a Verify run with the `indexer-linux-amd64` artifact, or build it locally with `bash tools/build_linux.sh` (set `WITH_DEMO_WALLET=1` to include the demo Chrome wallet and SDK example). It includes the six server executables and three proof helpers. In the extracted directory, `./lab gaia /absolute/path/to/gaiad --serve` runs a disposable local validator through the plugin, three TLS brokers, ordered reducer, signed checkpoint, recovered reader and wallet. The API and history objects are on loopback port 8080. Paste the printed recipient into the demo extension to watch the account.
 
-For the source checkout, `python3 tools/chain_lab.py --help` lists the four node profiles. The [operator guide](docs/operations.md#node-setup) covers the pinned Osmosis and dYdX builds and Injective's CometBFT capture mode. The lab always creates fresh accounts in a temporary directory.
+For the source checkout, `python3 tools/chain_lab.py --help` lists the four node profiles and modes (`--full-sample`, `--authority`, `--fallback`, `--downtime`, `--evm-lab`). The [operator guide](docs/operations.md#node-setup) covers the pinned Osmosis and dYdX builds and Injective's CometBFT capture mode, and [the authority guide](docs/authority.md) covers local permissions testing. The lab always creates fresh accounts in a temporary directory.
 
 ## Relay a packet yourself
 
@@ -87,18 +102,19 @@ flowchart LR
 
 | Area | Code and verification |
 | --- | --- |
-| Protocol and edge | [Wire schema](edge.proto), [storage](src/state.rs), [HTTP API](src/main.rs), [stream adapter](services/jetstream), [checkpoints](tools/storage.py) |
+| Protocol and edge | [Wire schema](edge.proto), [storage](src/state.rs), [layout 4 balances](src/state/balances.rs), [HTTP API](src/main.rs), [stream adapter](services/jetstream), [startup replay](src/replication/startup.rs), [seekable checkpoints](src/checkpoint.rs), [storage tools](tools/storage.py) |
 | State collection | [SDK plugin](services/adr038), [fallback and log listeners](src/source), [seed importer](tools/seed.py), [parity auditor](src/audit.rs) |
 | Cross-chain tracking | [Injective and dYdX](src/origin/project.rs), [IBC and CCTP reducer](src/origin/correlation.rs), [scenario tests](tests/origin.rs) |
+| Account keys and permissions | [ADR-034, authz, feegrant and ADR-036](docs/authority.md), [origin projection](src/origin/authority), [edge queries](src/state/authority), [local verifier](extension/src/adr36.ts), [tests](tests/authority.rs) |
 | Deployment | [Brokers and services](deploy/ansible), [Cloudflare](deploy/cloudflare), [access issuer](deploy/issuer), [monitoring](deploy/monitoring) |
 | Wallet | [TypeScript SDK and MV3 popup](extension), [side panel and shared stream](extension/src/views.ts), [relay planner](tools/packet.py), [browser test](extension/tests/browser.mjs) |
-| Expansion and verification | [28 candidate networks](config/chains.json), [46 ICS-20 channel pairs](config/routes.json), [proof engines](services/proofs), [soak monitor](tools/soak.py) |
+| Expansion and verification | [28 active candidate networks](config/chains.json) (30 entries; Stride and Sei historical), [46 ICS-20 channel pairs](config/routes.json), [proof engines](services/proofs), [cold recovery](tools/cold_recovery.py), [HTTP/3 lab](tools/http3lab), [soak monitor](tools/soak.py) |
 
-[Protocol and privacy](docs/protocol.md) · [Operator guide](docs/operations.md) · [Benchmarks and launch gates](docs/benchmarks.md) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md)
+[Protocol and privacy](docs/protocol.md) · [Account permissions](docs/authority.md) · [Operator guide](docs/operations.md) · [Benchmarks and launch gates](docs/benchmarks.md) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md)
 
 ## Estimate operating costs
 
-Budget about **$3,320/month** for 25 chains across four regions, or **$760/month** incremental if compatible pruned nodes are already running. A four-chain pilot is about **$1,540/month**. The five-million-wallet workload with recent history increases the estimate to **$3,650/month** with larger readers and a larger writer. These hardware and service estimates exclude labor and setup.
+Budget about **$3,320/month** for 25 chains across four regions, or **$760/month** incremental if compatible pruned nodes are already running. A four-chain pilot is about **$1,540/month**. The five-million-wallet workload with recent history increases the estimate to **$3,650/month** with larger readers and a larger writer. These hardware and service estimates exclude labor, setup and optional account-permission tables.
 
 Open [the calculator](docs/costs.html) locally, run `node tools/cost.mjs` to compare scenarios, or export a portable HTML file with `node tools/cost.mjs --html target/cosmos-indexer-costs.html` after building. [Rates and assumptions](docs/costs.md) include wallet traffic through 10 million monthly users, history growth, RPC usage and optional relay fee sponsorship. [Calibrate a quote](docs/costs.md#calibrate-from-a-running-replica) with aggregate counters from a running replica.
 
@@ -109,6 +125,6 @@ bash tools/check.sh
 python3 tools/smoke.py
 ```
 
-The first command also needs Go, Python 3.11+, OpenSSL 3, `protoc`, Clippy and rustfmt. Append `--offline` when the locked Rust dependencies are already cached. The second command opens a disposable loopback server. [CI](.github/workflows/check.yml) separates the core suites from checks requiring external modules, a TLS broker cluster, Chromium and infrastructure tooling.
+The first command also needs Go, Python 3.11+, OpenSSL 3, `protoc`, Clippy and rustfmt. Append `--offline` when the locked Rust dependencies are already cached. The second command opens a disposable loopback server. [CI](.github/workflows/check.yml) separates the core checks from jobs requiring external Go modules, a TLS broker cluster, Chromium, infrastructure validators and opt-in commit-marker suites (`[capacity]`, `[recovery]`, `[h3]`, `[chains]`, `[ibc]`, `[ibc-osmo]`, `[package]`, etc.).
 
-Local latency results apply to the [recorded workload](docs/benchmarks.md). A live rollout, global latency measurements, cross-wallet comparisons, mainnet parity and the seven-day soak are release gates. A registry entry alone does not establish chain compatibility.
+Local latency and recovery numbers apply to the [recorded workloads](docs/benchmarks.md). A registry entry alone does not establish chain compatibility; see [release criteria](docs/benchmarks.md#release-criteria) for remaining launch gates.
