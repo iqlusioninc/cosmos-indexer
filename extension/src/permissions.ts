@@ -189,6 +189,8 @@ export function permissions(client:Client,change:(enabled:boolean)=>Promise<void
     }
     $("access-pages").hidden=!a.truncated;
     const network=client.config.chains[id];
+    $("adr36-example").hidden=!(p.profile.demo && c.network==="hub-demo" && id===1 &&
+      client.config.api==="http://127.0.0.1:8080");
     $("signature-check").hidden=!c.seeded || c.partial || !c.modules.includes("auth") ||
       p.degraded.includes(id) || network?.network!==c.network || network.hrp!==c.hrp || network.coin!==c.coin_type;
     if($("signature-check").hidden)invalidate();
@@ -255,6 +257,21 @@ export function permissions(client:Client,change:(enabled:boolean)=>Promise<void
     }
   }
   $("access-toggle").onclick=()=>void change(!p?.profile.includeAuthority).catch(report);
+  $("adr36-example").onclick=()=>{
+    if($("adr36-example").hidden)return;
+    field("adr36-signer").value="cosmos1zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3pahzj0";
+    field("adr36-message").value="Cosmos Indexer demo only · block 100";
+    field("adr36-binary").checked=false;
+    field("adr36-signature").value=JSON.stringify({
+      pub_key:{type:"tendermint/PubKeySecp256k1",value:"Ak1LbNE2EDLKm9KuudkAqk1F2erYCslCM3TEUaclTQdm"},
+      signature:"4zXHQc8ETae+dBhDfRZ26akNeQlmPluYYXfDpzKwVfoQxobddS2EDHklSAYm21/yaIB124yzsO3sMaE+s6iy6g=="
+    });
+    field("adr36-save").checked=false;
+    field("adr36-height").value="100";
+    select("adr36-position").value="before";
+    field("adr36-index").value="2";
+    invalidate();
+  };
   chain.onchange=()=>{if(p)render(p);};
   $("authority-pages").onchange=clearPage;
   $("authority-pages").onsubmit=e=>{e.preventDefault();void page(false).catch(report);};

@@ -6,6 +6,8 @@ A wallet needs two different answers after recovery. Which public key can sign f
 
 Run `target/debug/cosmos-edge demo` or `./demo` from the Linux package. Open the MV3 extension, choose **Try demo accounts** and select **Access**. The Hub account has a send authorization, a restricted fee allowance and a separate reward destination. Two synthetic rotations surround a delegated send at block 100. The send consumes 250,000 of the 1,000,000 uatom allowance. The final key still controls the same account. The [input](../examples/authority.jsonl) is a synthetic SDK-shaped fixture with no valid network signatures.
 
+Open **Verify an ADR-036 signature**, select **Fill demo signature** and click **Verify locally**. The sample matches the key immediately before transaction 2 in block 100. Switch to **After transaction** and run the check again. The same message and signature now fail because transaction 2 replaced that key.
+
 In a regular profile turn on **Include account keys and permissions** during setup or choose **Enable** under **Access**. Changing the setting starts a fresh wallet snapshot and clears local receipts. Prefix mode provides balances only. Missing coverage, partial coverage, a delayed chain or a truncated summary can hide records. Check the affected network directly before concluding that a permission is absent.
 
 ## Turn on a chain
@@ -28,7 +30,7 @@ Store and signer layouts can vary. Compare the [SDK authz keys](https://github.c
 
 ## Read semantics
 
-Use `include_authority` on `SyncRequest`, or `includeAuthority: true` in the [SDK](sdk.md#inspect-account-permissions). For each nonempty sync status replace the entire summary, including deletions. An unchanged response retains the cached summary. Its coverage height is the height at which that summary was built. A current signing-key check always uses a new exact read. Older servers can omit the field. Never interpret an omitted module as an empty permissions list.
+Use `include_authority` on `SyncRequest`, or `includeAuthority: true` in the [SDK](sdk.md#inspect-account-permissions). Supply the cached summary's `global_seq` as `known_authority_seq` for those exact owners. Retain it on `UNCHANGED` or on a delta marked `authority_unchanged`. Otherwise replace the entire summary, including deletions. Its coverage height is the height at which that summary was built. A current signing-key check always uses a new exact read. Older servers can omit the field. Never interpret an omitted module as an empty permissions list.
 
 `POST /v1/authority` accepts a Protobuf `AuthorityRequest` with one 16-byte `addr_key`, a numeric `chain_id`, `view` and optional `minimum_seq`. It returns an uncacheable `Authority`. Use the same read authorization and regional failover as sync. No public object or prefix endpoint serves these records.
 
@@ -41,7 +43,7 @@ Use `include_authority` on `SyncRequest`, or `includeAuthority: true` in the [SD
 | `rotations` | Newest first, both key records, transaction hash and chain time. |
 | `actions` | Successful top-level permission operations and each immediate submessage of a delegated execution. An unsupported signer layout leaves the granter blank. |
 
-Detail pages return up to 64 rows and approximately 1 MiB. Use the returned `next_cursor` and `revision` together with the same owner, chain and view. Restart on 409. Bad requests return 400. Unsupported chain, module or history returns 404. A delayed or behind reader returns 503. A successful empty `key` result means there is no usable binding at this position. The summary caps rotations and actions at 16 each per watched address and other sections at 64 each, with a shared byte limit. Follow detail pages if `truncated` is set.
+Detail pages return up to 64 rows and approximately 1 MiB. Use the returned `next_cursor` and `revision` together with the same owner, chain and view. Restart on 409. Bad requests return 400. Unsupported chain, module or history returns 404. A delayed or behind reader returns 503. A successful empty `key` result means there is no usable binding at this position. When a key is first revealed in a transaction that also rotates it, `witnessed_before` identifies the old key immediately before that transaction. It establishes no earlier activation date. The summary caps rotations and actions at 16 each per watched address and other sections at 64 each, with a shared byte limit. Follow detail pages if `truncated` is set.
 
 ## Authority and history
 

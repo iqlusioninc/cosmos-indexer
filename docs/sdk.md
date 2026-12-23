@@ -100,7 +100,7 @@ while (page.truncated) {
 }
 ```
 
-The summary is replaced on every populated sync. Check `authority?.chains` for module scope, baseline and partial flags before displaying an empty list. An absent summary means unknown coverage. Use detail pages for truncated data. The available views are `key`, `controlled`, `granted`, `received`, `withdrawals`, `actions` and `rotations`. Key positions use a block height and zero-based transaction index. The default is the latest indexed end-of-block state. The server rejects requests before the baseline. A changed list requires restarting pagination.
+The reader reuses the cached summary until permissions change. Check `authority?.chains` for module scope, baseline and partial flags before displaying an empty list. An absent summary means unknown coverage. Use detail pages for truncated data. The available views are `key`, `controlled`, `granted`, `received`, `withdrawals`, `actions` and `rotations`. Key positions use a block height and zero-based transaction index. The default is the latest indexed end-of-block state. The server rejects requests before the baseline. A changed list requires restarting pagination.
 
 ## Check off-chain signatures
 

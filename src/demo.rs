@@ -455,6 +455,20 @@ async fn demo_roundtrip() -> Result<()> {
     let delta = state::sync(&d.app.db, &q)?;
     assert_eq!(delta.status, 1);
     assert_eq!(delta.chains.len(), 1);
+    opted.known_global_seq = snapshot.global_seq;
+    opted.known_denom_dict_ver = 1;
+    let legacy = state::sync(&d.app.db, &opted)?;
+    assert_eq!(legacy.authority.len(), 1);
+    opted.known_authority_seq = current.global_seq;
+    let reused = state::sync(&d.app.db, &opted)?;
+    assert!(reused.authority_unchanged && reused.authority.is_empty());
+    assert_eq!(reused.chains, delta.chains);
+    assert!(reused.encoded_len() < legacy.encoded_len());
+    eprintln!(
+        "Populated permissions delta {} bytes, unchanged permissions {} bytes",
+        legacy.encoded_len(),
+        reused.encoded_len()
+    );
     eprintln!("demo account {}", d.hub);
     Ok(())
 }

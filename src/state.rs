@@ -61,6 +61,8 @@ fn stake_kind(s: &str) -> Result<u8> {
 
 pub fn valid(q: &SyncRequest) -> bool {
     (1..=3).contains(&q.addr_keys.len())
+        && (q.known_authority_seq == 0
+            || q.include_authority && q.known_authority_seq <= q.known_global_seq)
         && q.known_denom_ids.len() <= crate::denoms::MAX_KNOWN
         && (q.known_denom_ids.is_empty() || (q.include_denoms && q.known_denom_dict_ver > 0))
         && !q.known_denom_ids.contains(&0)
@@ -550,15 +552,21 @@ fn sync_at(tx: &Tx<'_>, q: &SyncRequest) -> Result<SyncResponse> {
             if since != 0 && tx.number(&floor_key(key))? > since {
                 let mut full = q.clone();
                 full.known_global_seq = 0;
+                full.known_authority_seq = 0;
                 return sync_at(tx, &full);
             }
             updated = true;
             owners.push((key, meta));
         }
     }
-    if q.include_authority && !updated {
-        updated = authority::changed(tx, &q.addr_keys, since)?;
-    }
+    let permission_cursor = if q.known_authority_seq == 0 {
+        since
+    } else {
+        q.known_authority_seq
+    };
+    let refresh = q.include_authority
+        && (since == 0 || authority::changed(tx, &q.addr_keys, permission_cursor)?);
+    updated |= refresh;
     if !updated && tx.number(b"rate_seq")? <= since {
         return Ok(out);
     }
@@ -577,7 +585,9 @@ fn sync_at(tx: &Tx<'_>, q: &SyncRequest) -> Result<SyncResponse> {
         return Ok(out);
     }
     out.status = if since == 0 { 2 } else { 1 };
-    if q.include_authority {
+    if q.known_authority_seq != 0 && !refresh {
+        out.authority_unchanged = true;
+    } else if q.include_authority {
         out.authority
             .push(authority::summary(tx, &q.addr_keys, global_seq)?);
     }

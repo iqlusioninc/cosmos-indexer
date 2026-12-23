@@ -45,6 +45,8 @@ export function checkAuthority(a:Authority,owners:readonly Uint8Array[],q?:Autho
   const key=(k:AccountKey,reverse=false)=>{
     const c=covered(k.chain_id,"auth",k.height);
     check(!k.removed && k.addr_key.length===16 && (reverse || watched.has(hex(k.addr_key))) &&
+      (!k.witnessed_before || (q?.view==="key" && q.position==="before" &&
+        k.height===q.height && k.ordered && k.tx_index===q.tx_index)) &&
       k.address.startsWith(c.hrp+"1") && !!k.key_type===!!k.key_bytes.length,"Invalid account key");
   };
   for(const k of a.keys)key(k);
@@ -77,7 +79,7 @@ export function checkAuthority(a:Authority,owners:readonly Uint8Array[],q?:Autho
       check(!q.height || (c.since_height<=q.height && q.height<=c.height),"Key height outside coverage");
       check(a.keys.length<=1 && (!a.keys.length || !q.height || a.keys[0].height<=q.height),"Invalid signing key");
       const k=a.keys[0];
-      if(k && k.height===q.height && (q.position==="before" || q.position==="after"))
+      if(k && !k.witnessed_before && k.height===q.height && (q.position==="before" || q.position==="after"))
         check(k.ordered && (q.position==="before"?k.tx_index<q.tx_index:k.tx_index<=q.tx_index),"Ambiguous signing key");
     }
   }

@@ -113,6 +113,7 @@ export class Client {
     const known=inline && p.dictionary?[...p.metadata.keys()].sort((a,b)=>a-b):[];
     const request:SyncRequest={addr_keys:p.profile.keys,known_global_seq:p.seq,known_denom_dict_ver:p.dictionary,
       include_authority:!!p.profile.includeAuthority,
+      known_authority_seq:p.profile.includeAuthority?p.authority?.global_seq??0n:0n,
       include_history:true,include_journeys:true,include_tips:false,include_denoms:inline,known_denom_ids:known};
     return encode("SyncRequest",request);
   }
@@ -137,7 +138,7 @@ export class Client {
       const r=bucket.accounts[i];
       check(r.status===2 && r.global_seq===bucket.global_seq && r.chains.every(c=>hex(c.addr_key)===hex(key)),
         "Incorrect bucket owner");
-      check(!r.authority.length && !r.denoms_current && !r.denoms.length && !r.history.length && !r.active_journeys.length && !r.recent_journeys.length && !r.val_rates.length &&
+      check(!r.authority_unchanged && !r.authority.length && !r.denoms_current && !r.denoms.length && !r.history.length && !r.active_journeys.length && !r.recent_journeys.length && !r.val_rates.length &&
         r.chains.every(c=>!c.staking.length && !c.subaccounts.length),"Unexpected private response");
       return r;
     }));

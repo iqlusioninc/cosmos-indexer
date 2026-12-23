@@ -20,6 +20,8 @@ pub struct SyncRequest {
     pub known_denom_ids: Vec<u32>,
     #[prost(bool, tag = "9")]
     pub include_authority: bool,
+    #[prost(uint64, tag = "10")]
+    pub known_authority_seq: u64,
 }
 #[derive(Clone, PartialEq, prost::Message, serde::Serialize, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -50,6 +52,8 @@ pub struct SyncResponse {
     pub denoms_current: bool,
     #[prost(message, repeated, tag = "13")]
     pub authority: Vec<Authority>,
+    #[prost(bool, tag = "14")]
+    pub authority_unchanged: bool,
 }
 #[derive(Clone, PartialEq, prost::Message, serde::Serialize, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -350,6 +354,8 @@ pub struct AccountKey {
     pub ordered: bool,
     #[prost(bool, tag = "10")]
     pub removed: bool,
+    #[prost(bool, tag = "11")]
+    pub witnessed_before: bool,
 }
 #[derive(Clone, PartialEq, prost::Message, serde::Serialize, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]

@@ -43,11 +43,15 @@ export function adr36SignBytes(signer:string,data:Adr36Data):Uint8Array{
 }
 
 function indexedKey(binding:SigningKey){
-  const {key,scope,height}=binding;
+  const {key,scope,height,position,txIndex}=binding;
   check(scope.seeded && !scope.partial && scope.modules.includes("auth") &&
     key.chain_id===scope.chain_id && key.address.startsWith(scope.hrp+"1") &&
     height>=scope.since_height && height<=scope.height && key.height<=height &&
-    !key.removed,"No complete indexed key at this position");
+    !key.removed && (!key.witnessed_before || (position==="before" && height===key.height &&
+      txIndex===key.tx_index)),"No complete indexed key at this position");
+  if(position!=="end" && height===key.height && !key.witnessed_before)
+    check(key.ordered && txIndex!==undefined && (position==="before"?key.tx_index<txIndex:key.tx_index<=txIndex),
+      "Ambiguous signing key for transaction");
   const value=key.key_bytes;
   check(key.key_type==="/cosmos.crypto.secp256k1.PubKey" &&
     value.length===35 && value[0]===10 && value[1]===33 && (value[2]===2 || value[2]===3),

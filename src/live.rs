@@ -236,3 +236,71 @@ pub async fn stream(
         Sse::new(events),
     ))
 }
+
+#[tokio::test]
+async fn authority_expiry_only_notifies_both_opted_in_accounts() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let app = App {
+        db: Arc::new(Db::open(temp.path())?),
+        options: Default::default(),
+        feed: Default::default(),
+    };
+    let frame = |seq| BlockFrame {
+        global_seq: seq,
+        chain_id: 1,
+        height: seq,
+        time_ms: seq * 1000,
+        authority: vec![Authority {
+            chains: vec![AuthorityCoverage {
+                chain_id: 1,
+                network: "example".into(),
+                hrp: "cosmos".into(),
+                coin_type: 118,
+                height: seq,
+                time_ms: seq * 1000,
+                modules: vec!["authz".into()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let mut first = frame(1);
+    let label =
+        |byte| bech32::encode::<bech32::Bech32>(bech32::Hrp::parse("cosmos").unwrap(), &[byte; 20]);
+    first.authority[0].granted.push(Permission {
+        chain_id: 1,
+        height: 1,
+        kind: "authz".into(),
+        message_type: "/cosmos.gov.v1.MsgVote".into(),
+        authorization_type: "/cosmos.authz.v1beta1.GenericAuthorization".into(),
+        granter: label(1)?,
+        grantee: label(2)?,
+        expires_ms: 2000,
+        ..Default::default()
+    });
+    commit_frame(&app, first, 0)?;
+    app.feed.lock().unwrap().tip = Some((1, Instant::now()));
+    let mut subscriptions = Vec::new();
+    for (byte, include) in [(1, true), (2, true), (1, false), (3, true)] {
+        let q = SyncRequest {
+            addr_keys: vec![state::address(118, &[byte; 20])?],
+            known_global_seq: 1,
+            include_authority: include,
+            ..Default::default()
+        };
+        let mut sub = Subscription::new(app.clone(), q).unwrap();
+        assert_eq!(sub.refresh().await.unwrap(), 1);
+        subscriptions.push(sub);
+    }
+    commit_frame(&app, frame(2), 0)?;
+    for (i, sub) in subscriptions.iter_mut().enumerate() {
+        assert_eq!(sub.rx.has_changed()?, i < 2);
+        if i < 2 {
+            assert_eq!(sub.next_notice().unwrap().sequence, 2);
+        }
+    }
+    drop(subscriptions);
+    assert!(app.feed.lock().unwrap().listeners.is_empty());
+    Ok(())
+}

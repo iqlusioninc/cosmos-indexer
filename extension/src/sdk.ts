@@ -102,9 +102,10 @@ export async function openPortfolio(options:WalletOptions):Promise<PortfolioRead
     check(p && p.profile.id===id,"Wallet changed");
     return p;
   }
-  async function signingKey(query:KeyQuery,signal=new AbortController().signal){
+  async function signingKey(query:KeyQuery,signal=new AbortController().signal,minimum=0n){
     const q=structuredClone(query);
-    const binding=await client.signingKey(await current(),q,signal);
+    const p=await current();
+    const binding=await client.signingKey(p.seq>=minimum?p:{...p,seq:minimum},q,signal);
     await current();
     signal.throwIfAborted();
     return binding;
@@ -126,7 +127,7 @@ export async function openPortfolio(options:WalletOptions):Promise<PortfolioRead
       signature=await requestSignature(binding,data,sign);
       // A hardware wallet or approval prompt may have stayed open over
       // several blocks. Resolve again before accepting its response.
-      binding=await signingKey(q,signal);
+      binding=await signingKey(q,signal,binding.globalSeq);
     }
     if(!signature || !await verifyAdr36(binding,data,signature))return;
     signal?.throwIfAborted();

@@ -81,6 +81,7 @@ fn validate_key(c: &AuthorityCoverage, k: &AccountKey) -> Result<()> {
             && k.addr_key == key_for(c, &k.address)?
             && k.height == c.height
             && k.encoded_len() <= MAX_ROW
+            && !k.witnessed_before
             && (k.ordered || k.tx_index == 0)
             && (k.key_type.is_empty() == k.key_bytes.is_empty())
             && (!k.removed || k.key_type.is_empty())

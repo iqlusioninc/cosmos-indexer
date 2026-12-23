@@ -31,16 +31,19 @@ async function checkAccess(page,api){
   await page.click("[data-page=access]");
   await page.locator("#authority-summary .caution").first().waitFor();
   assert.match(await page.locator("#authority-summary").innerText(),/Key changed/);
-  assert.match(await page.locator("#authority-summary").innerText(),/Granted by you · 2/);
+  assert.match(await page.locator("#authority-summary").innerText(),/Granted by you · 2/i);
   await page.locator("#signature-check summary").click();
   assert.equal(await page.inputValue("#adr36-signer"),signer);
   await page.fill("#adr36-message",message);
   await page.fill("#adr36-signature",JSON.stringify(signature));
   await page.click("#adr36-verify");
   await page.locator("#adr36-result[data-ok=no]").waitFor();
-  await page.fill("#adr36-height","100");
-  await page.selectOption("#adr36-position","before");
-  await page.fill("#adr36-index","2");
+  await page.click("#adr36-example");
+  assert.equal(await page.inputValue("#adr36-height"),"100");
+  assert.equal(await page.inputValue("#adr36-index"),"2");
+  assert.equal(await page.inputValue("#adr36-position"),"before");
+  const demoMessage=await page.inputValue("#adr36-message");
+  const demoSignature=JSON.parse(await page.inputValue("#adr36-signature"));
   await page.check("#adr36-save");
   await page.click("#adr36-verify");
   await page.locator("#adr36-result[data-ok=yes]").waitFor();
@@ -53,7 +56,7 @@ async function checkAccess(page,api){
   page.off("request",observe);
   assert.equal(requests.filter(r=>r.method()==="POST" && r.url()===api+"/v1/authority").length,2);
   for(const req of requests){
-    for(const text of [signer,message,signature.signature]){
+    for(const text of [signer,message,signature.signature,demoMessage,demoSignature.signature]){
       assert.ok(!req.url().includes(text) && !req.postDataBuffer()?.includes(text));
     }
   }

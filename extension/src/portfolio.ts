@@ -45,6 +45,8 @@ export function patch(old:Portfolio,r:SyncResponse,dictionary:Map<number,DenomMe
   check(r.denom_dict_ver>=old.dictionary,"Dictionary regressed");
   check(r.status===2 || (old.seq>0n && (r.status===0 || r.status===1)),"Invalid snapshot status");
   const permissions=r.authority??[];
+  check(!r.authority_unchanged || (!permissions.length && r.status===1 && old.authority &&
+    old.profile.includeAuthority && !old.profile.privateMode),"Missing cached permissions");
   check(!permissions.length || (permissions.length===1 && r.status!==0 &&
     old.profile.includeAuthority && !old.profile.privateMode && permissions[0].global_seq===r.global_seq),
     "Unexpected permissions data");
@@ -58,7 +60,7 @@ export function patch(old:Portfolio,r:SyncResponse,dictionary:Map<number,DenomMe
   const base=r.status===2?empty(old.profile):old;
   const next={...base,...common,balances:new Map(base.balances),staking:new Map(base.staking),
     margin:new Map(base.margin),rates:new Map(base.rates),active:r.active_journeys,
-    recent:r.recent_journeys,history:r.history,authority:permissions[0]};
+    recent:r.recent_journeys,history:r.history,authority:r.authority_unchanged?old.authority:permissions[0]};
   const allowed=new Set(old.profile.keys.map(hex));
   for(const c of r.chains){
     const owner=hex(c.addr_key),chain=c.chain_id;

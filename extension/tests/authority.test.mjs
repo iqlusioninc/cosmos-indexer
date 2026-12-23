@@ -38,8 +38,9 @@ function setup(options={}){
       const seq=q.known_global_seq+1n;
       const a={global_seq:seq,chains:[scope],keys:[key(3)]};
       calls.push(q);
+      assert.equal(q.known_authority_seq,seq===1n?0n:1n);
       return new Response(encode("SyncResponse",{global_seq:seq,status:seq===1n?2:seq===2n?0:1,
-        authority:seq===2n?[]:[seq===3n?{...a,keys:[]}:a]}));
+        authority_unchanged:seq===3n,authority:seq===2n || seq===3n?[]:[seq===4n?{...a,keys:[]}:a]}));
     }
     assert.equal(url,api+"/v1/authority");
     const q=decode("AuthorityRequest",req.body);
@@ -59,6 +60,7 @@ test("opted-in permissions replace snapshots, preserve unchanged cache and never
   const reader=await openPortfolio(config);
   assert.equal((await reader.sync()).authority.keys.length,1);
   assert.equal((await reader.sync()).authority.keys[0].height,100n);
+  assert.equal((await reader.sync()).authority.global_seq,1n);
   assert.deepEqual((await reader.sync()).authority.keys,[]);
   await assert.rejects(openPortfolio({...config,includeAuthority:false}),/permissions/);
   await assert.rejects(openPortfolio({...config,privateMode:true}),/exact-key/);
@@ -67,9 +69,9 @@ test("opted-in permissions replace snapshots, preserve unchanged cache and never
   await assert.rejects(reader.authority({...query,view:"received",cursor:new Uint8Array(48)}),/cursor/);
   await assert.rejects(reader.signingKey({...query,position:"before"}),/position/);
   await assert.rejects(reader.signingKey({...query,owner:new Uint8Array(16)}),/Unwatched/);
-  assert.equal(calls.length,3);
+  assert.equal(calls.length,4);
   await reader.authority({...query,view:"key"});
-  assert.equal(calls.at(-1).minimum_seq,3n);
+  assert.equal(calls.at(-1).minimum_seq,4n);
 });
 
 test("ADR-036 stable account binding uses the key in force before or after each rotation",async()=>{
@@ -97,7 +99,7 @@ test("ADR-036 stable account binding uses the key in force before or after each 
 
 test("external ADR-036 signer is rechecked after approval, receipts require consent and never contain payloads",async()=>{
   let active=3;
-  const {config,cache}=setup({reply:()=>({keys:[key(active)]})});
+  const {config,cache,calls}=setup({reply:()=>({keys:[key(active)]})});
   const r=await openPortfolio(config);
   const data="off-chain signing request";
   const signed=await r.signAdr36(query,data,async(network,label,bytes)=>{
@@ -106,6 +108,7 @@ test("external ADR-036 signer is rechecked after approval, receipts require cons
     bytes.fill(0);
     return sig;
   },{remember:true,origin:"https://example.org"});
+  assert.equal(calls.at(-1).minimum_seq,9n);
   const log=await r.adr36Receipts();
   assert.equal(log.length,1);
   assert.equal(log[0].action,"signed");assert.equal(log[0].origin,"https://example.org");

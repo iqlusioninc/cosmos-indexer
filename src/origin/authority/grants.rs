@@ -19,9 +19,9 @@ struct Time {
 fn millis(t: Option<Time>) -> Result<u64> {
     let Some(t) = t else { return Ok(0) };
     ensure!((0..1_000_000_000).contains(&t.nanos));
-    // Millisecond precision throughout the replication log. Zero denotes
-    // no expiration, so keep an explicit date at/before the epoch expired.
-    let ms = i128::from(t.seconds) * 1000 + i128::from(t.nanos) / 1_000_000;
+    // A truncated block clock must never hide a still-active submillisecond
+    // deadline. Zero denotes no expiration, even for a pre-epoch timestamp.
+    let ms = i128::from(t.seconds) * 1000 + (i128::from(t.nanos) + 999_999) / 1_000_000;
     Ok(ms.max(1).try_into()?)
 }
 

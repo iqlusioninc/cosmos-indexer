@@ -150,6 +150,22 @@ fn historical(tx: &Tx<'_>, q: &AuthorityRequest, prefix: &[u8]) -> Result<Option
         }
         Ok(false)
     })?;
+    // A first signing transaction can simultaneously reveal a key in ante
+    // and replace it. The final KV row contains only the replacement. The
+    // old key in the event proves this exact pre-state, no earlier interval.
+    if q.position == "before" && result.as_ref().is_none_or(|k| k.key_type.is_empty()) {
+        let id = [prefix, &activation(q.height, u64::from(q.tx_index) + 1)].concat();
+        if let Some(data) = tx.get(Table::Rotations, &id)? {
+            let rotation = KeyRotation::decode(data.as_slice())?;
+            let mut old = rotation
+                .keys
+                .into_iter()
+                .next()
+                .context("missing old key")?;
+            old.witnessed_before = true;
+            return Ok(Some(old));
+        }
+    }
     Ok(result)
 }
 

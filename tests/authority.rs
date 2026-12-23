@@ -307,6 +307,17 @@ fn expiration_replacement_and_paginated_reverse_index_are_atomic() -> Result<()>
     let r = sync(&db, &grantee, 3, true)?;
     assert_eq!(r.status, 1);
     assert!(r.authority[0].received.is_empty());
+    let mut cached = SyncRequest {
+        addr_keys: vec![grantee.clone()],
+        known_global_seq: 3,
+        include_authority: true,
+        known_authority_seq: 2,
+        ..Default::default()
+    };
+    let expired = state::sync(&db, &cached)?;
+    assert!(!expired.authority_unchanged && expired.authority[0].received.is_empty());
+    cached.known_authority_seq = 4;
+    assert!(!state::valid(&cached));
     assert_eq!(sync(&db, &grantee, 3, false)?.status, 0);
     reverse.minimum_seq = 5;
     assert!(matches!(authority::query(&db, &reverse)?, Lookup::Behind));
@@ -325,5 +336,70 @@ fn expiration_replacement_and_paginated_reverse_index_are_atomic() -> Result<()>
     control.mark_healthy = vec![1];
     state::apply(&db, control)?;
     assert!(lookup(&db, &reverse)?.received.is_empty());
+    Ok(())
+}
+
+#[test]
+fn pre_rotation_evidence_never_backdates_a_first_reveal() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (r, mut initial, block) = inputs();
+    initial.changes.retain(|x| x.store != "acc");
+    let (o, db) = seed(dir.path(), r, initial)?;
+    let f = o.prepare(1, Input::Block(block))?.unwrap();
+    let witnessed = f.authority[0].rotations[0].keys[0].clone();
+    state::apply(&db, f)?;
+    let mut q = request(witnessed.addr_key.clone(), "key");
+    q.height = 99;
+    assert!(lookup(&db, &q)?.keys.is_empty());
+    q.height = 100;
+    q.position = "before".into();
+    let old = lookup(&db, &q)?.keys.remove(0);
+    assert!(old.witnessed_before);
+    assert_eq!(old.key_bytes, witnessed.key_bytes);
+    q.position = "after".into();
+    let new = lookup(&db, &q)?.keys.remove(0);
+    assert!(!new.witnessed_before);
+    assert_ne!(new.key_bytes, old.key_bytes);
+    Ok(())
+}
+
+#[test]
+fn legacy_change_event_uses_preceding_binding_and_signed_new_key() -> Result<()> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let dir = tempfile::tempdir()?;
+    let (r, initial, mut block) = inputs();
+    let (o, db) = seed(dir.path(), r, initial)?;
+    for index in [0, 2] {
+        let row = &mut block.authority_txs[index];
+        let mut raw = STANDARD.decode(&row.data)?;
+        let marker = b"MsgRotatePubKey";
+        let pos = raw.windows(marker.len()).position(|p| p == marker).unwrap();
+        raw[pos..pos + marker.len()].copy_from_slice(b"MsgChangePubKey");
+        row.data = STANDARD.encode(&raw);
+        let tx = &mut block.executions[index];
+        tx.hash = hex::encode(Sha256::digest(raw));
+        tx.events[0].attributes[0].value = "/cosmos.auth.v1beta1.MsgChangePubKey".into();
+        let e = &mut tx.events[1];
+        e.kind = "change_pubkey".into();
+        e.attributes.retain(|a| a.key.ends_with("address"));
+        for a in &mut e.attributes {
+            a.key = a.key.replace("pub_key", "pubkey");
+            a.value = serde_json::from_str(&a.value)?;
+        }
+    }
+    let f = o.prepare(1, Input::Block(block))?.unwrap();
+    let rotations = &f.authority[0].rotations;
+    assert_eq!(rotations.len(), 2);
+    assert_eq!(
+        rotations[0].keys[1].key_bytes,
+        rotations[1].keys[0].key_bytes
+    );
+    state::apply(&db, f)?;
+    assert_eq!(
+        lookup(&db, &request(state::address(118, &[17; 20])?, "rotations"))?
+            .rotations
+            .len(),
+        2
+    );
     Ok(())
 }
