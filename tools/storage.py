@@ -395,7 +395,7 @@ def follow_archive(store, root, *, workers=8, stop=None):
     stop = stop or Event()
 
     def watch(directory):
-        validated, previous, refresh = {}, None, 0
+        validated, previous, refresh, recheck = {}, None, 0, False
         path = root / directory
         try:
             while not stop.is_set():
@@ -403,12 +403,15 @@ def follow_archive(store, root, *, workers=8, stop=None):
                 if now >= refresh:
                     previous, refresh = None, now + 60
                 stamp = identity(path) if path.exists() else None
-                if stamp and stamp != previous:
+                # Two renames can share a directory timestamp. Repeat once
+                # after a quiet poll to catch a file added during the scan.
+                changed = stamp != previous
+                if stamp and (changed or recheck):
                     n = upload_archive(store, root, True, {directory}, workers=workers,
                                        validated=validated, stop=stop)
                     if n:
                         print(f"published {n} {directory} objects", flush=True)
-                previous = stamp
+                previous, recheck = stamp, changed
                 stop.wait(.1)
         finally:
             stop.set()

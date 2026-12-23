@@ -133,6 +133,21 @@ The supplied Noble badges use UTC calendar boundaries for the [January 12, 2027 
 
 On Linux the forwarder registers an inotify watch before its first scan. Hard links and renames wake it immediately. The sorted directory remains authoritative and is checked every 100 ms even if no event arrives. When the watcher is unavailable it polls every 20 ms. Keep producers and consumers on a local filesystem with atomic hard-link and rename support.
 
+The local Gaia lab also accepts `--fallback --downtime`. The test adds a second validator to its temporary genesis and deliberately leaves that validator offline. It checks both the on-chain penalty and the recovered reward data. Never reproduce this with a funded validator.
+
+### Replay a pair of committed blocks
+
+Choose a trusted CometBFT endpoint to check a candidate network. Supply a height below its current tip or omit the height to use tip minus two. This command works without a spool, a running indexer or an enabled production profile.
+
+```sh
+SOURCE_RPC=http://127.0.0.1:26657 SOURCE_GRPC=http://127.0.0.1:9090 \
+  cosmos-source audit-block config/chains.json 1
+```
+
+The check verifies the chain ID, parent link and both result heights, then decodes the blocks and attributes transactions. It selects up to two distinct owner and denomination pairs from the second block using its hash. For each pair it queries committed `x/bank` KV state at both heights. A temporary reducer and reader apply the frames, including any deletion. The wallet query must return the expected height, denomination metadata and amount. The report excludes addresses. Blocks without bank events yield zero comparisons.
+
+With `SOURCE_GRPC` the reference is `AllBalances` at the same height. Without it the check calls [the SDK Balance query](https://github.com/cosmos/cosmos-sdk/blob/v0.50.13/proto/cosmos/bank/v1beta1/query.proto) over ABCI on the selected RPC. Responses from one provider test decoding and consistency only. For old Comet forks, set `COMET_BASE64_EVENTS=1` to force base64 attributes or `0` to disable detection. This isolated run samples native bank keys even for fallback profiles. It skips contract reads and live subscriptions. It cannot replace a complete seed, the daily auditor or a light client.
+
 ### Audit a historical CCTP transfer
 
 Pick a completed Injective EVM transaction with a single USDC mint from Ethereum, Arbitrum, Base or Solana. Use the [EVM transaction hash](https://docs.injective.network/developers-evm/network-information) on chain 1776. A Cosmos transaction hash identifies a different envelope. The command accepts no signing material. It makes read requests and leaves the queue and databases untouched.

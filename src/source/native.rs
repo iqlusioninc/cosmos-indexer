@@ -198,6 +198,28 @@ fn staking_keys(
     Ok(())
 }
 
+/// Collect only bank keys for a read-only, limited block audit. The amount
+/// string identifies a denom, never the balance to write into the index.
+pub(super) fn audit_keys(chain: &Chain, block: &Block) -> Result<Vec<Vec<u8>>> {
+    let mut keys = Keys::new();
+    let events = block
+        .executions
+        .iter()
+        .flat_map(|tx| tx.events.iter())
+        .chain(&block.events);
+    for e in events {
+        match e.kind.as_str() {
+            "coin_received" => bank(chain, e, "receiver", &mut keys)?,
+            "coin_spent" => bank(chain, e, "spender", &mut keys)?,
+            "tx_log" | "ethereum_tx" | "ethereumTx" if chain.adapter == "injective" => {
+                mts(chain, e, &mut keys)?
+            }
+            _ => {}
+        }
+    }
+    Ok(keys.into_iter().map(|(_, key)| key).collect())
+}
+
 fn select(chain: &Chain, events: &[Event], keys: &mut Keys) -> Result<()> {
     let mut actors = None;
     for e in events {
@@ -298,7 +320,7 @@ fn decode(height: u64, store: &str, key: &[u8], result: &Value) -> Result<(Kv, O
     ))
 }
 
-async fn query(
+pub(super) async fn query(
     client: &reqwest::Client,
     url: &str,
     height: u64,

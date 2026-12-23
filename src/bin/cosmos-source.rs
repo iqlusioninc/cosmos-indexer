@@ -3,7 +3,7 @@ use anyhow::{Result, ensure};
 use cosmos_edge::{
     origin::registry::Registry,
     rpc::Node,
-    source::{Spool, comet, external},
+    source::{Spool, audit_block, comet, external},
 };
 use std::{
     env::{args, var},
@@ -13,6 +13,28 @@ use std::{
 #[tokio::main]
 async fn main() -> Result<()> {
     let mode = args().nth(1).unwrap_or_default();
+    if mode == "audit-block" {
+        ensure!(
+            (4..=5).contains(&args().len()),
+            "expected audit-block REGISTRY CHAIN_ID [HEIGHT]"
+        );
+        let registry = Registry::load(Path::new(&args().nth(2).unwrap()))?;
+        let grpc = var("SOURCE_GRPC")
+            .ok()
+            .map(|url| Node::new(&url))
+            .transpose()?;
+        let report = audit_block::check(
+            registry,
+            args().nth(3).unwrap().parse()?,
+            args().nth(4).map(|s| s.parse()).transpose()?,
+            &var("SOURCE_RPC")?,
+            grpc.as_ref(),
+            var("COMET_BASE64_EVENTS").ok().as_deref(),
+        )
+        .await?;
+        println!("{}", serde_json::to_string(&report)?);
+        return Ok(());
+    }
     if mode == "audit-cctp" {
         ensure!(
             args().len() == 3,
@@ -58,6 +80,6 @@ async fn main() -> Result<()> {
         }
         "evm" => external::evm(var("CCTP_DOMAIN")?.parse()?, &spool, start, &url, &ws).await,
         "solana" => external::solana(&spool, start, &url, &ws).await,
-        _ => anyhow::bail!("expected comet | evm | solana | iris | audit-cctp"),
+        _ => anyhow::bail!("expected comet | evm | solana | iris | audit-cctp | audit-block"),
     }
 }

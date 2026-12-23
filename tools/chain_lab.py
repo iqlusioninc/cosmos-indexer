@@ -421,6 +421,19 @@ def exercise(root, stack, chain, full_sample=False, serve=False):
             require(delay >= 0, "wallet update predates observation")
             print(chain.name, marker, "source observation to SDK update (ms)", delay, flush=True)
 
+    # Rebuild an independent two-block sample. The production reader and the
+    # ephemeral audit reader must both observe a real committed transfer.
+    for reference in ("abci_balance","grpc_all_balances"):
+        rpc_env = dict(PATH=os.environ["PATH"], HOME=str(root), SOURCE_RPC="http://127.0.0.1:26657",
+                       NO_PROXY="127.0.0.1,localhost")
+        if reference == "grpc_all_balances":
+            rpc_env["SOURCE_GRPC"] = "http://127.0.0.1:9090"
+        result = json.loads(subprocess.check_output([SOURCE, "audit-block", chain.registry,
+            str(chain.id), str(sent)], env=rpc_env, timeout=45))
+        require(result["height"] == sent and result["reference"] == reference
+                and result["balance_comparisons"] == 4, "two-height bank check failed")
+        print(chain.name, "isolated block audit", result, flush=True)
+
     startup = histogram(port)
     if full_sample:
         def current_day():

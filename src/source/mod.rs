@@ -1,5 +1,6 @@
 //! Durable private spool. WebSockets are latency hints. Recovery always polls
 //! the authoritative finalized height and resumes after the last fsynced file.
+pub mod audit_block;
 pub mod comet;
 pub mod external;
 mod native;

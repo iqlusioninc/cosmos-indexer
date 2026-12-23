@@ -6,7 +6,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from storage import Directory, follow_archive, receipt_path, upload_archive
+from storage import Directory, follow_archive, identity, receipt_path, upload_archive
 
 
 class ArchiveBacklog(unittest.TestCase):
@@ -69,7 +69,11 @@ class ArchiveBacklog(unittest.TestCase):
             result = executor.submit(follow_archive, self.store, self.root, workers=2, stop=stop)
             try:
                 self.assertTrue(uploading.wait(3))
-                (self.root / "denoms/v1.pb").write_bytes(b"verified metadata")
+                # Like archive::immutable, publish only after closing the
+                # fully written file. A watcher must reject in-place edits.
+                pending = self.root / "denoms/.pending"
+                pending.write_bytes(b"verified metadata")
+                pending.rename(self.root / "denoms/v1.pb")
                 receipt = receipt_path(self.store, self.root) / "denoms/v1.pb"
                 end = time.monotonic() + 3
                 while not receipt.is_file() and time.monotonic() < end:
@@ -81,6 +85,36 @@ class ArchiveBacklog(unittest.TestCase):
                 release.set()
                 stop.set()
                 result.result(timeout=5)
+
+    def test_recheck_observes_an_atomic_add_with_an_identical_directory_stamp(self):
+        directory = self.root / "denoms"
+        observed, stop = Event(), Event()
+        original = identity(directory)
+
+        def stamp(file):
+            return original if file == directory else identity(file)
+
+        def drain(*args, **kwargs):
+            count = upload_archive(*args, **kwargs)
+            if args[3] == {"denoms"}:
+                if not observed.is_set():
+                    pending = self.root / ".pending"
+                    pending.write_bytes(b"new")
+                    pending.rename(directory / "v1.pb")
+                    observed.set()
+                elif count == 1:
+                    stop.set()
+            return count
+
+        with patch("storage.identity", side_effect=stamp), patch("storage.upload_archive", side_effect=drain):
+            with concurrent.futures.ThreadPoolExecutor(1) as pool:
+                result = pool.submit(follow_archive, self.store, self.root, stop=stop)
+                try:
+                    self.assertTrue(stop.wait(3))
+                finally:
+                    stop.set()
+                    result.result(timeout=5)
+        self.assertEqual((self.store.path / "denoms/v1.pb").read_bytes(), b"new")
 
     def test_receipts_are_cached_only_while_both_files_are_unchanged(self):
         meta = self.root / "denoms/v1.pb"
