@@ -96,6 +96,8 @@ def stage(profile, config, output, retention, capture=None):
            "INDEXER_SPOOL=/var/lib/cosmos-indexer/spool"]
     if streaming:
         env.append("COSMOS_SDK_ABCI=/opt/cosmos-indexer/cosmos-adr038")
+        if profile["adapter"] == "injective":
+            env.append("INDEXER_EVM_RESULTS=1")
     output.mkdir(mode=0o700,parents=True,exist_ok=False)
     (output/"app.toml").write_text(app_out)
     (output/"config.toml").write_text(comet_out)

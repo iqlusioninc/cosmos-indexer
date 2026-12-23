@@ -27,6 +27,10 @@ type Execution struct {
 	Code   uint32  `json:"code"`
 	Events []Event `json:"events,omitempty"`
 }
+type SDKResult struct {
+	Index uint32 `json:"index"`
+	Data  []byte `json:"data"`
+}
 type Block struct {
 	Observed   int64       `json:"observed_ms,omitempty"`
 	Type       string      `json:"type"`
@@ -37,6 +41,7 @@ type Block struct {
 	Hash       string      `json:"hash"`
 	Events     []Event     `json:"events,omitempty"`
 	Executions []Execution `json:"executions,omitempty"`
+	SDKResults []SDKResult `json:"sdk_results,omitempty"`
 	Changes    []KV        `json:"changes,omitempty"`
 }
 

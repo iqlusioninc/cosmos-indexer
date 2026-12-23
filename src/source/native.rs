@@ -1,7 +1,7 @@
 //! Event-directed reads for a node that does not load ADR-038 plugins.
 //! Only committed KV values enter the reducer. Never apply event amount deltas.
 use super::*;
-use crate::origin::{Event, Kv, staking};
+use crate::origin::{Event, Kv, cctp, staking};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::collections::BTreeSet;
 
@@ -9,6 +9,13 @@ type Keys = BTreeSet<(&'static str, Vec<u8>)>;
 
 fn prefixed(address: &[u8]) -> Vec<u8> {
     [&[address.len() as u8][..], address].concat()
+}
+
+fn bank_key(owner: &[u8], denom: &str, keys: &mut Keys) {
+    keys.insert((
+        "bank",
+        [&[2][..], &prefixed(owner), denom.as_bytes()].concat(),
+    ));
 }
 
 fn bank(chain: &Chain, event: &Event, who: &str, keys: &mut Keys) -> Result<()> {
@@ -32,10 +39,36 @@ fn bank(chain: &Chain, event: &Event, who: &str, keys: &mut Keys) -> Result<()> 
                 && denom.bytes().all(|c| c.is_ascii_graphic()),
             "invalid bank coin"
         );
-        keys.insert((
-            "bank",
-            [&[2][..], &prefixed(&owner), denom.as_bytes()].concat(),
-        ));
+        bank_key(&owner, denom, keys);
+    }
+    Ok(())
+}
+
+fn mts(chain: &Chain, event: &Event, keys: &mut Keys) -> Result<()> {
+    // A token event can identify an owner even if the bank module emitted
+    // no separate coin_received. Its amount must never be applied as a delta.
+    for log in events::logs(event)? {
+        if log.removed
+            || log.topics.len() != 3
+            || log.topics[0] != cctp::topic(cctp::TRANSFER_EVENT)
+        {
+            continue;
+        }
+        let Some(contract) = chain
+            .mts
+            .iter()
+            .find(|a| a.eq_ignore_ascii_case(&log.address))
+        else {
+            continue;
+        };
+        let denom = format!("erc20:{contract}");
+        for topic in &log.topics[1..] {
+            let word = cctp::unhex(topic)?;
+            let owner = cctp::evm_address(&word)?;
+            if owner != [0; 20] && !chain.ignored(owner) {
+                bank_key(owner, &denom, keys);
+            }
+        }
     }
     Ok(())
 }
@@ -176,6 +209,9 @@ fn select(chain: &Chain, events: &[Event], keys: &mut Keys) -> Result<()> {
     let mut actors = None;
     for e in events {
         match e.kind.as_str() {
+            "tx_log" | "ethereum_tx" | "ethereumTx" if !chain.mts.is_empty() => {
+                mts(chain, e, keys)?
+            }
             "coin_received" => bank(chain, e, "receiver", keys)?,
             "coin_spent" => bank(chain, e, "spender", keys)?,
             "injective.exchange.v1beta1.EventBatchDepositUpdate"
@@ -368,6 +404,48 @@ mod tests {
             )
             .is_err()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn mts_uses_the_registered_case_and_never_double_counts() -> Result<()> {
+        let mut chain = chain();
+        let contract = "0xa00C59fF5a080D2b954d0c75e46E22a0c371235a";
+        chain.mts.push(contract.to_string());
+        let dest = [9; 20];
+        let log = cctp::Log {
+            address: contract.to_ascii_lowercase(),
+            topics: vec![
+                cctp::topic(cctp::TRANSFER_EVENT),
+                format!("0x{:064}", 0),
+                format!("0x{}", hex::encode([&[0; 12][..], &dest].concat())),
+            ],
+            data: "0x123456".into(),
+            ..Default::default()
+        };
+        let mut keys = Keys::new();
+        select(
+            &chain,
+            &[event("tx_log", &[("txLog", &serde_json::to_string(&log)?)])],
+            &mut keys,
+        )?;
+        let denom = format!("erc20:{contract}");
+        assert_eq!(
+            keys,
+            Keys::from([("bank", [&[2, 20][..], &dest, denom.as_bytes()].concat())])
+        );
+        select(
+            &chain,
+            &[event(
+                "coin_received",
+                &[
+                    ("receiver", &chain.label(&dest)?),
+                    ("amount", &format!("350{denom}")),
+                ],
+            )],
+            &mut keys,
+        )?;
+        assert_eq!(keys.len(), 1);
         Ok(())
     }
 

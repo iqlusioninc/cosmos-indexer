@@ -109,6 +109,9 @@ class Chain:
             if self.name == "osmosis":
                 app["txfees"]["basedenom"] = self.bond
             else:
+                # Use Injective setup.sh's local network limit. Its default
+                # lane rejects transactions above half of the block limit.
+                genesis["consensus"]["params"]["block"]["max_gas"] = "150000000"
                 for field in ("min_deposit", "expedited_min_deposit"):
                     app["gov"]["params"][field][0]["denom"] = self.bond
             path.write_bytes(canonical(genesis))

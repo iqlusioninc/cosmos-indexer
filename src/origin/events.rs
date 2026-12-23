@@ -12,7 +12,7 @@ use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use std::collections::BTreeSet;
 
-fn logs(event: &Event) -> Result<Vec<Log>> {
+pub(crate) fn logs(event: &Event) -> Result<Vec<Log>> {
     if !matches!(event.kind.as_str(), "tx_log" | "ethereum_tx" | "ethereumTx") {
         return Ok(vec![]);
     }

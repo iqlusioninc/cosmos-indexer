@@ -24,6 +24,7 @@ type listener struct {
 	network string
 	id      uint16
 	pending *Block
+	evm     bool
 }
 
 var _ store.ABCIListener = (*listener)(nil)
@@ -56,6 +57,9 @@ func (l *listener) ListenFinalizeBlock(_ context.Context, req abci.RequestFinali
 			return fmt.Errorf("missing result for transaction %d", i)
 		}
 		hash := sha256.Sum256(req.Txs[i])
+		if l.evm && result.Code == 0 && len(result.Data) > 0 {
+			b.SDKResults = append(b.SDKResults, SDKResult{Index: uint32(i), Data: append([]byte(nil), result.Data...)})
+		}
 		b.Executions = append(b.Executions, Execution{Hash: hex.EncodeToString(hash[:]), Code: result.Code, Events: events(result.Events)})
 	}
 	l.pending = b
@@ -92,7 +96,7 @@ func main() {
 	if err != nil || id == 0 || dir == "" || network == "" {
 		log.Fatal("set INDEXER_CHAIN_ID, INDEXER_NETWORK and INDEXER_SPOOL")
 	}
-	l := &listener{dir: dir, network: network, id: uint16(id)}
+	l := &listener{dir: dir, network: network, id: uint16(id), evm: os.Getenv("INDEXER_EVM_RESULTS") == "1"}
 	plugin.Serve(&plugin.ServeConfig{HandshakeConfig: streaming.Handshake,
 		Plugins:    map[string]plugin.Plugin{"abci": &streaming.ListenerGRPCPlugin{Impl: l}},
 		GRPCServer: plugin.DefaultGRPCServer})

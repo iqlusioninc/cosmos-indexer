@@ -216,6 +216,7 @@ fn track_base_to_osmosis(
     burn_input: Input,
     attestation_input: Input,
     received: Event,
+    typed_result: bool,
 ) -> Result<()> {
     let dir = tempfile::tempdir()?;
     let o = Origin::open(
@@ -256,6 +257,12 @@ fn track_base_to_osmosis(
         ..Default::default()
     });
     let mut b = with_events(4, vec![received, packet("send_packet", "42")?, transfer]);
+    if typed_result {
+        // The node supplies the results but no synthetic tx_log events.
+        let tx = &mut b.executions[0];
+        b.sdk_results.push(cctp_pipeline::sdk_result(&tx.events)?);
+        tx.events.retain(|event| event.kind != "tx_log");
+    }
     b.changes.push(bank(7, "erc20:demo", "100"));
     let frame = run(&o, b)?;
     assert_eq!(frame.changes[0].balances.len(), 1);

@@ -1,5 +1,5 @@
 use super::*;
-use crate::origin::{Event, Execution};
+use crate::origin::{Event, Execution, SdkResult};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
@@ -69,12 +69,25 @@ pub fn decode(
             None => 0,
             Some(v) => u32::try_from(v.as_u64().context("invalid transaction status")?)?,
         };
+        if chain.adapter == "injective"
+            && code == 0
+            && let Some(data) = fields.get("data").filter(|data| !data.is_null())
+        {
+            let data = data.as_str().context("invalid SDK result")?;
+            if !data.is_empty() {
+                out.sdk_results.push(SdkResult {
+                    index: out.executions.len().try_into()?,
+                    data: data.into(),
+                });
+            }
+        }
         out.executions.push(Execution {
             hash: hex::encode(Sha256::digest(tx)),
             code,
             events: parse_events(&receipt["events"], legacy)?,
         });
     }
+    crate::origin::injective::normalize(chain, &mut out)?;
     Ok(out)
 }
 

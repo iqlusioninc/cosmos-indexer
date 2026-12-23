@@ -3,6 +3,7 @@
 pub mod cctp;
 pub mod correlation;
 pub mod events;
+pub(crate) mod injective;
 pub mod project;
 pub mod registry;
 pub mod staking;
@@ -58,6 +59,14 @@ pub struct Execution {
     pub events: Vec<Event>,
 }
 
+/// Locally spooled SDK TxMsgData, normalized before publication.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct SdkResult {
+    pub index: u32,
+    pub data: String,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(deny_unknown_fields, default)]
 pub struct ContractBalance {
@@ -77,6 +86,8 @@ pub struct Block {
     pub hash: String,
     pub changes: Vec<Kv>,
     pub executions: Vec<Execution>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sdk_results: Vec<SdkResult>,
     pub events: Vec<Event>,
     /// Complete native balances, keyed by bech32 address. Only for fallback.
     pub bank: BTreeMap<String, BTreeMap<String, String>>,

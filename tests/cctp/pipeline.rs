@@ -74,6 +74,37 @@ fn fixture() -> Result<(cctp::Log, Value, Event)> {
     Ok((log, iris, received))
 }
 
+pub(super) fn sdk_result(events: &[Event]) -> Result<SdkResult> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    // Encode the wire fields independently of the production decoder.
+    fn bytes(dst: &mut Vec<u8>, number: u8, value: &[u8]) {
+        dst.push((number << 3) | 2);
+        prost::encoding::encode_varint(value.len() as u64, dst);
+        dst.extend(value);
+    }
+    let mut response = vec![];
+    bytes(&mut response, 1, hex0(&[27; 32]).as_bytes());
+    for event in events.iter().filter(|e| e.kind == "tx_log") {
+        let log: cctp::Log = serde_json::from_str(event.attr("txLog").unwrap())?;
+        let mut entry = vec![];
+        bytes(&mut entry, 1, log.address.as_bytes());
+        for topic in log.topics {
+            bytes(&mut entry, 2, topic.as_bytes());
+        }
+        bytes(&mut entry, 3, &cctp::unhex(&log.data)?);
+        bytes(&mut response, 2, &entry);
+    }
+    let mut any = vec![];
+    bytes(&mut any, 1, b"/injective.evm.v1.MsgEthereumTxResponse");
+    bytes(&mut any, 2, &response);
+    let mut msg = vec![];
+    bytes(&mut msg, 2, &any);
+    Ok(SdkResult {
+        index: 0,
+        data: STANDARD.encode(msg),
+    })
+}
+
 #[test]
 fn base_to_injective_to_osmosis() -> Result<()> {
     let (log, iris, received) = fixture()?;
@@ -81,11 +112,16 @@ fn base_to_injective_to_osmosis() -> Result<()> {
     let signal = burn.signal()?;
     let mut changes = listener::match_iris(&[burn], &iris)?.unwrap();
     assert_eq!(changes.len(), 1);
-    track_base_to_osmosis(
-        external(10, signal),
-        external(20, changes.pop().unwrap()),
-        received,
-    )
+    let attested = changes.pop().unwrap();
+    for typed in [true, false] {
+        track_base_to_osmosis(
+            external(10, signal.clone()),
+            external(20, attested.clone()),
+            received.clone(),
+            typed,
+        )?;
+    }
+    Ok(())
 }
 
 async fn until(future: impl Future<Output = Result<()>>, ready: impl Fn() -> bool) -> Result<()> {
@@ -206,5 +242,5 @@ async fn finalized_source_to_cosmos() -> Result<()> {
         .unwrap();
     let ready: Input = serde_json::from_slice(&std::fs::read(completed.path())?)?;
     server.abort();
-    track_base_to_osmosis(first, ready, received)
+    track_base_to_osmosis(first, ready, received, true)
 }

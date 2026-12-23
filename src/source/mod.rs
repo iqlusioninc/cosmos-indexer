@@ -142,6 +142,7 @@ pub async fn enrich(
     grpc: Option<&Node>,
     evm: Option<&str>,
 ) -> Result<()> {
+    crate::origin::injective::normalize(chain, b)?;
     let pending = events::contract_reads(chain, b)?;
     if pending.is_empty() {
         return Ok(());

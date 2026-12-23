@@ -50,6 +50,7 @@ class Setup(unittest.TestCase):
             self.assertEqual(app["streaming"]["abci"]["plugin"],"abci")
             self.assertIn("exchange",app["streaming"]["abci"]["keys"])
             self.assertIn("COSMOS_SDK_ABCI=", (out/"node.env").read_text())
+            self.assertIn("INDEXER_EVM_RESULTS=1", (out/"node.env").read_text())
             comet=tomllib.loads((out/"config.toml").read_text())
             self.assertEqual(comet["tx_index"]["indexer"],"null")
             self.assertEqual(comet["p2p"]["persistent_peers"],"keep")
@@ -62,6 +63,7 @@ class Setup(unittest.TestCase):
             app = tomllib.loads((alt/"app.toml").read_text())
             self.assertEqual(app["streaming"]["abci"]["plugin"], "")
             self.assertNotIn("COSMOS_SDK_ABCI", (alt/"node.env").read_text())
+            self.assertNotIn("INDEXER_EVM_RESULTS", (alt/"node.env").read_text())
             with self.assertRaisesRegex(ValueError, "capture method"):
                 stage(dict(registry["chains"][3],adapter="dydx"),root,root/"bad",100,capture="comet")
 

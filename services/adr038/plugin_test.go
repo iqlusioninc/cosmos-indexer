@@ -38,6 +38,28 @@ func TestPluginProcess(t *testing.T) {
 	}
 }
 
+func TestEVMResultCapture(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		sink := &listener{evm: enabled}
+		req := abci.RequestFinalizeBlock{Height: 11, Txs: [][]byte{{1}, {2}, {3}}}
+		response := abci.ResponseFinalizeBlock{TxResults: []*abci.ExecTxResult{
+			{}, {Data: []byte{42}}, {Data: []byte{43}, Code: 1},
+		}}
+		if err := sink.ListenFinalizeBlock(context.Background(), req, response); err != nil {
+			t.Fatal(err)
+		}
+		response.TxResults[1].Data[0] = 99
+		captured := sink.pending.SDKResults
+		if enabled {
+			if len(captured) != 1 || captured[0].Index != 1 || !bytes.Equal(captured[0].Data, []byte{42}) {
+				t.Fatal("expected one successful SDK result and stable index")
+			}
+		} else if len(captured) != 0 {
+			t.Fatal("unexpected response capture")
+		}
+	}
+}
+
 func TestPluginRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("INDEXER_ADR038_TEST_HELPER", "1")

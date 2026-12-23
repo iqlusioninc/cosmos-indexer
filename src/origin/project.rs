@@ -253,10 +253,15 @@ fn project(
     tx: &mut Tx<'_>,
     registry: &Registry,
     chain: &Chain,
-    b: Block,
+    mut b: Block,
     denoms: &mut Denoms,
     seed: bool,
 ) -> Result<BlockFrame> {
+    ensure!(
+        !seed || b.sdk_results.is_empty(),
+        "unexpected SDK results in seed"
+    );
+    super::injective::normalize(chain, &mut b)?;
     let mut out = Portfolio::new();
     let mut frame = BlockFrame {
         chain_id: chain.id,

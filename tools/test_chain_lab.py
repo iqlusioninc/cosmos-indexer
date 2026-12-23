@@ -1,4 +1,7 @@
 import unittest
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from address import decode
@@ -6,6 +9,20 @@ import chain_lab
 
 
 class Harness(unittest.TestCase):
+    def test_injective_genesis_supports_large_local_multisends(self):
+        chain = chain_lab.Chain.__new__(chain_lab.Chain)
+        chain.name,chain.bond = "injective","inj"
+        with TemporaryDirectory() as tmp:
+            config = Path(tmp)
+            path = config/"genesis.json"
+            path.write_text(json.dumps(dict(consensus=dict(params=dict(block={"max_gas":"-1"})),
+                app_state=dict(mint={"params":{}},staking={"params":{}},
+                    gov={"params":{"min_deposit":[{}],"expedited_min_deposit":[{}]}}))))
+            chain.genesis(config)
+            record=json.loads(path.read_bytes())
+            self.assertEqual(record["consensus"]["params"]["block"]["max_gas"],"150000000")
+            self.assertEqual(record["app_state"]["staking"]["params"]["bond_denom"],"inj")
+
     def test_gas_price_survives_multisend(self):
         chain = chain_lab.Chain.__new__(chain_lab.Chain)
         chain.fee,chain.bond,chain.network,chain.rpc_port = 500000,"stake","test",26657
