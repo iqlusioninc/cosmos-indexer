@@ -40,6 +40,9 @@ jobs:
       - run: npm ci --ignore-scripts --no-audit --no-fund
         working-directory: extension
       - run: bash tools/check.sh
+      - name: Route signed test bytes to two mTLS validator gateways and observe the committed receipt
+        timeout-minutes: 2
+        run: node extension/tests/routing-lab.mjs
       - name: Exercise one TLS HTTP/3 connection with wallet sync, history and SSE
         if: contains(github.event.head_commit.message, '[h3]')
         timeout-minutes: 4
@@ -283,6 +286,10 @@ jobs:
           echo "ba91427613508982fd1360b83f35192f68c9656669a5c1693ee5a540bba8a461  $GAIAD" | sha256sum -c -
           chmod 700 "$GAIAD"
           (cd services/adr038 && go build -trimpath -mod=readonly -o ../../target/debug/cosmos-adr038 .)
+      - name: Check direct routing with two Gaia validators and mempool gossip disabled
+        if: github.event_name == 'pull_request' || contains(github.event.head_commit.message, '[routing]')
+        timeout-minutes: 5
+        run: /usr/bin/python3 -u tools/routing_gaia.py "$RUNNER_TEMP/gaiad"
       - name: Prepare a Chromium profile for the paired network lab
         if: github.event_name == 'pull_request' || contains(github.event.head_commit.message, '[ibc]') || contains(github.event.head_commit.message, '[ibc-osmo]')
         timeout-minutes: 6
@@ -522,6 +529,7 @@ jobs:
           sha256sum --quiet -c SHA256SUMS
           grep -F "$GITHUB_SHA" BUILD.json
           test -x ./demo && test -s wallet/manifest.json
+          bin/cosmos-tx-gateway --help
           ./cosmos-self-relay --help
           INDEXER_PYTHON=/usr/bin/python3 ./lab gaia "$GAIAD" --full-sample
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6

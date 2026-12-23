@@ -1,0 +1,10 @@
+{
+  "listen": "127.0.0.1:9443",
+  "network": "cosmoshub-4",
+  "validator": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+  "comet": "http://127.0.0.1:26657",
+  "client_ca_pem": "/etc/cosmos-tx/router-ca.pem",
+  "server_pem": "/etc/cosmos-tx/server.pem",
+  "requests_per_second": 40,
+  "max_block_age_ms": 20000
+}

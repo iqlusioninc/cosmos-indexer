@@ -2,9 +2,9 @@
 // signer. The popup can also review a signed TxRaw returned as base64.
 import {Reader,variable,check,hex} from "./wire.ts";
 import {rawAddress} from "./key.ts";
-import type {Client} from "./client.ts";
+import type {Client,Delivery} from "./client.ts";
 import type {Portfolio} from "./portfolio.ts";
-import type {CrossChainJourney} from "./schema.ts";
+import type {CrossChainJourney,TxResult} from "./schema.ts";
 
 const text=new TextEncoder();
 const utf8=new TextDecoder("utf8",{fatal:true});
@@ -164,15 +164,17 @@ export async function transactionHash(tx:Uint8Array) {
 }
 export class RejectedTransaction extends Error {}
 export class Pending {
-  records=new Map<string,{chain:number;effects:Map<string,bigint>;until:number}>();
-  async broadcast(client:Client,chain:number,tx:Uint8Array,effects:Map<string,bigint>,signal:AbortSignal){
+  records=new Map<string,{chain:number;effects:Map<string,bigint>;until:number;receipt?:TxResult}>();
+  async broadcast(client:Client,chain:number,tx:Uint8Array,effects:Map<string,bigint>,signal:AbortSignal,delivery:Delivery="fast"){
     const hash=await transactionHash(tx);
     signal.throwIfAborted();
     check(!this.records.has(hash),"Already pending");
     this.records.set(hash,{chain,effects:new Map(effects),until:Date.now()+90000});
     try{
-      const result=await client.submit(chain,tx,false,signal);
+      const result=await client.submit(chain,tx,false,signal,delivery);
       if(result.code!==0)throw new RejectedTransaction("CheckTx rejected this transaction (code "+result.code+")");
+      const record=this.records.get(hash);
+      if(record)record.receipt=result;
       return hash;
     }catch(e){this.records.delete(hash);throw e;}
   }

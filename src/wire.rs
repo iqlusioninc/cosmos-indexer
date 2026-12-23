@@ -532,6 +532,8 @@ pub struct TxRequest {
     pub chain_id: u32,
     #[prost(bytes, tag = "2")]
     pub tx_bytes: Vec<u8>,
+    #[prost(uint32, tag = "3")]
+    pub delivery: u32,
 }
 #[derive(Clone, PartialEq, prost::Message, serde::Serialize, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -544,6 +546,44 @@ pub struct TxResult {
     pub gas_used: u64,
     #[prost(uint64, tag = "4")]
     pub gas_wanted: u64,
+    #[prost(string, tag = "5")]
+    pub accepted_by: String,
+    #[prost(uint64, tag = "6")]
+    pub target_height: u64,
+    #[prost(uint32, tag = "7")]
+    pub target_round: u32,
+    #[prost(bytes, tag = "8")]
+    pub validator: Vec<u8>,
+    #[prost(uint32, tag = "9")]
+    pub attempts: u32,
+    #[prost(uint32, tag = "10")]
+    pub elapsed_ms: u32,
+    #[prost(string, tag = "11")]
+    pub fallback: String,
+    #[prost(bool, tag = "12")]
+    pub reused: bool,
+}
+#[derive(Clone, PartialEq, prost::Message, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct GatewayRequest {
+    #[prost(string, tag = "1")]
+    pub network: String,
+    #[prost(bytes, tag = "2")]
+    pub validator: Vec<u8>,
+    #[prost(uint64, tag = "3")]
+    pub height: u64,
+    #[prost(uint32, tag = "4")]
+    pub round: u32,
+    #[prost(bytes, tag = "5")]
+    pub tx_bytes: Vec<u8>,
+}
+#[derive(Clone, PartialEq, prost::Message, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TxWatchRequest {
+    #[prost(uint32, tag = "1")]
+    pub chain_id: u32,
+    #[prost(bytes, tag = "2")]
+    pub tx_hash: Vec<u8>,
 }
 #[derive(Clone, PartialEq, prost::Message, serde::Serialize, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]

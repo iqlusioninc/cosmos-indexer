@@ -1,6 +1,6 @@
 import { check,decode,encode,hex } from "./wire.ts";
 import { patch,type Portfolio } from "./portfolio.ts";
-import { forSimulation } from "./relay.ts";
+import { forSimulation,fromBase64 } from "./relay.ts";
 import { Readers, StaleRead } from "./readers.ts";
 import {authorityRequest,checkAuthority,signingKey,type AuthorityQuery,type KeyQuery} from "./authority.ts";
 import type { Cache } from "./cache.ts";
@@ -17,6 +17,9 @@ export interface Config {
 }
 
 export type Authorize=(scope:"read"|"relay")=>Promise<Record<string,string>>;
+
+const deliveryModes={sentry:0,fast:1,reliable:2,proposer:3} as const;
+export type Delivery=keyof typeof deliveryModes;
 
 export async function bytes(response:Response,limit=8*1024*1024):Promise<Uint8Array>{
   check(response.ok && response.body,"HTTP "+response.status);
@@ -38,11 +41,11 @@ export async function bytes(response:Response,limit=8*1024*1024):Promise<Uint8Ar
   return output;
 }
 
-export async function* invalidations(response:Response,idleMs=6000):AsyncGenerator<bigint>{
+async function* events(response:Response,idleMs:number){
   check(response.ok && response.body && response.headers.get("content-type")?.startsWith("text/event-stream"),
     "Live updates unavailable");
   const reader=response.body.pipeThrough(new TextDecoderStream()).getReader();
-  let pending="",event="",last=0n;
+  let pending="",event="",data="";
   try{
     while(true){
       // Keep-alive comments also reset this timer. A half-open connection
@@ -59,18 +62,26 @@ export async function* invalidations(response:Response,idleMs=6000):AsyncGenerat
         const line=pending.slice(0,index).trimEnd();
         pending=pending.slice(index+1);
         if(!line){
-          if(event==="sync" && last>0n)yield last;
-          last=0n;event="";
-        }else if(line.startsWith("event:"))event=line.slice(6).trim();
+          if(event && data)yield {event,data};
+          data="";event="";
+        }else if(line.startsWith("event:")){check(line.length<64,"Invalid event");event=line.slice(6).trim();}
         else if(line.startsWith("data:")){
-          const digits=line.slice(5).trim();
-          check(/^\d{1,20}$/.test(digits),"Invalid stream cursor");
-          last=BigInt(digits);
+          check(!data && line.length<4096,"Invalid event data");
+          data=line.slice(5).trim();
         }
       }
       check(pending.length<4096,"Malformed SSE line");
     }
   }finally{await reader.cancel().catch(()=>{});}
+}
+
+export async function* invalidations(response:Response,idleMs=6000):AsyncGenerator<bigint>{
+  for await(const {event,data} of events(response,idleMs)){
+    if(event!=="sync")continue;
+    check(/^\d{1,20}$/.test(data),"Invalid stream cursor");
+    const seq=BigInt(data);
+    if(seq>0n)yield seq;
+  }
 }
 
 export function pause(ms:number,signal:AbortSignal):Promise<void>{
@@ -270,21 +281,55 @@ export class Client {
     return bucket;
   }
 
-  async submit(chain:number,tx:Uint8Array,simulate:boolean,signal:AbortSignal){
-    check(tx.length>0 && tx.length<=250000,"Invalid transaction size");
-    const request=encode("TxRequest",{chain_id:chain,tx_bytes:simulate?forSimulation(tx):tx});
+  async submit(chain:number,tx:Uint8Array,simulate:boolean,signal:AbortSignal,delivery:Delivery=simulate?"sentry":"fast"){
+    check(Number.isInteger(chain) && chain>0 && chain<=65535,"Invalid chain");
+    check(tx instanceof Uint8Array && tx.length>0 && tx.length<=250000,"Invalid transaction size");
+    check(typeof delivery==="string" && Object.hasOwn(deliveryModes,delivery) &&
+      (!simulate || delivery==="sentry"),"Invalid delivery mode");
+    const raw=Uint8Array.from(tx);
+    const request=encode("TxRequest",{chain_id:chain,tx_bytes:simulate?forSimulation(raw):raw,delivery:deliveryModes[delivery]});
     const headers=await this.auth("relay");
     signal.throwIfAborted();
-    const response=await this.request(this.config.api+(simulate?"/v1/simulate":"/v1/broadcast"),{
+    const endpoint=simulate?"/v1/simulate":delivery==="proposer"?"/v1/broadcast/direct":"/v1/broadcast";
+    const response=await this.request(this.config.api+endpoint,{
       method:"POST",body:Uint8Array.from(request),signal:AbortSignal.any([signal,AbortSignal.timeout(15000)]),
       cache:"no-store",credentials:"omit",redirect:"error",referrerPolicy:"no-referrer",
       headers:{"Content-Type":"application/x-protobuf",...headers}
     });
     const result=decode("TxResult",await bytes(response,4096));
     if(!simulate){
-      const digest=new Uint8Array(await crypto.subtle.digest("SHA-256",Uint8Array.from(tx)));
+      const digest=new Uint8Array(await crypto.subtle.digest("SHA-256",raw));
       check(hex(result.tx_hash)===hex(digest),"Unrecognized broadcast hash");
+      const direct=result.accepted_by==="proposer" || result.accepted_by==="following";
+      check(["","sentry","backup","proposer","following"].includes(result.accepted_by) &&
+        (direct?result.validator.length===20 && result.target_height>0n:result.code!==0 || result.validator.length===0),
+        "Unrecognized delivery receipt");
+      if(delivery==="proposer" && result.code===0)
+        check(result.accepted_by==="proposer" && result.attempts===1 && !result.fallback,"Missing proposer receipt");
     }
     return result;
+  }
+
+  /** One committed result from the admitting edge. Never resubmits a transaction. */
+  async inclusion(chain:number,hash:Uint8Array,signal:AbortSignal){
+    check(Number.isInteger(chain) && chain>0 && chain<=65535 && hash instanceof Uint8Array && hash.length===32,
+      "Invalid transaction locator");
+    const expected=hex(hash);
+    const body=Uint8Array.from(encode("TxWatchRequest",{chain_id:chain,tx_hash:hash}));
+    const headers=await this.auth("relay");
+    signal.throwIfAborted();
+    const response=await this.request(this.config.api+"/v1/tx/stream",{
+      method:"POST",body,signal:AbortSignal.any([signal,AbortSignal.timeout(120000)]),
+      cache:"no-store",credentials:"omit",redirect:"error",referrerPolicy:"no-referrer",
+      headers:{"Content-Type":"application/x-protobuf",Accept:"text/event-stream",...headers}
+    });
+    check(response.ok,"HTTP "+response.status);
+    for await(const {event,data} of events(response,6000)){
+      check(event==="included","Unexpected receipt event");
+      const tx=decode("TxSummary",fromBase64(data));
+      check(tx.chain_id===chain && tx.height>0n && hex(tx.tx_hash)===expected,"Mismatched transaction receipt");
+      return tx;
+    }
+    throw new Error("Inclusion unconfirmed");
   }
 }

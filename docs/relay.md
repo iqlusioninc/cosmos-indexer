@@ -185,7 +185,9 @@ Wallet integrators can use [signRelay](../extension/src/relay.ts) with a user-co
 
 **Broadcast signed transaction** sends the original signed bytes to the configured indexer. A party holding them may submit the transaction. Use a trusted service and check all details before choosing Broadcast. The demo and default read-only service cannot submit transactions.
 
-A successful CheckTx is pending acceptance. Wait for successful block inclusion and check the receipt, acknowledgement or source commitment before declaring success. Re-query after a network error. Avoid blindly signing a second transaction.
+After simulation choose a [delivery mode](routing.md#choose-delivery). Fast sends to the primary sentry and an eligible proposer. Reliable adds redundancy. Proposer only stops if no eligible gateway is available, and Sentry uses the primary sentry alone. Even a direct recipient can share the transaction publicly.
+
+A successful CheckTx means inclusion is pending. The popup watches for a committed result when the replica supports it. Wait for successful block execution and check the packet receipt, acknowledgement or source commitment before declaring success. Re-query after a network error. Avoid blindly signing a second transaction.
 
 ## If the counterparty client is behind
 

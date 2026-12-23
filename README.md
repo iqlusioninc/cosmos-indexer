@@ -1,6 +1,6 @@
 # Cosmos Indexer
 
-Open source portfolio sync, optional account-permission reads and self-service IBC relaying for Cosmos wallets. The edge API reads a regional LMDB replica. A Chrome MV3 client opens its last portfolio from IndexedDB, requests changes in a single Protobuf POST and subscribes to updates while visible.
+Open source portfolio sync, account-permission reads, self-service IBC relaying and optional [direct transaction delivery to validators](docs/routing.md) for Cosmos wallets. The edge API reads a regional LMDB replica. A Chrome MV3 client opens its last portfolio from IndexedDB, requests changes in a single Protobuf POST and subscribes to updates while visible.
 
 **Experimental · [Apache-2.0 OR MIT](LICENSE).** The local demo uses synthetic accounts. Production chain profiles start disabled. There is no hosted service, signing key store or independently audited release in this repository.
 
@@ -10,6 +10,7 @@ Core replication, storage, local chain labs, self-service IBC relaying, account 
 
 | Area | Implemented and locally / CI verified | Still open (release gates) |
 | --- | --- | --- |
+| Transaction delivery | The [proposer router](docs/routing.md) supports sentry, Fast, Reliable and proposer-only delivery. Two disposable Gaia validators with mempool gossip disabled included four direct transactions at the predicted heights with the expected proposers. | Enroll consenting validators, validate each chain's proposer rules and measure inclusion with production traffic and normal gossip. |
 | Edge replica & recovery | [LMDB layout 4](docs/protocol.md#lmdb-and-immutable-objects) (64–512 GiB map, backward-compatible with layouts 2–3), single-request metadata (`include_denoms`), signed seekable checkpoints with parallel/direct restore, [grouped startup replay](docs/operations.md#startup-replay) (up to 128 frames/tx), optional [tmpfs readers](docs/operations.md#optional-memory-backed-readers) and private writer backups. On 5M varied accounts (125M balances, no history): 2.32 GB LMDB, 6.04 / 12.74 µs local p50/p99 reads, 50,000 loopback SSE streams held at 1,000 mutations/s (0.92 / 3.75 ms independent loopback HTTP POSTs), and [cold recovery](docs/benchmarks.md#checkpoint-plus-fifteen-minutes-of-replay) of a 1.13 GB checkpoint plus 5,100 frames in **7.00 s on tmpfs** (**37.80 s on disk**). With [recent history](docs/benchmarks.md#effect-of-recent-history) (122.5M summaries): 14.56 GB LMDB, 7.65 GB checkpoint, 12.57 / 21.03 µs reads and 7.64 s local file restore. [Seven-day accelerated synthetic replay](docs/benchmarks.md#replay-seven-days-of-synthetic-blocks) (3.43M frames, 604.8M balance mutations, 7 restores across 10,000 wallets) passed. | `< 15 s` R2-to-ready cold start over WAN + R2 (including disk and recent-history workloads); production 4 vCPU / 16 GiB sizing with history and live traffic. |
 | Chain ingestion & parity | End-to-end local validator labs with 10,000/10,000 gRPC bank parity, recovery and wallet sync on **Gaia v29.2.1** (plugin, CometBFT/gRPC fallback with downtime slash, and `--authority`), **Osmosis v33.0.0** (overlay), **dYdX v9.11.1** (overlay + `indexer-dump`), and **Injective v1.21.1** (height-pinned CometBFT KV, exchange deposits and ERC-20 lab). Read-only public block samples matched **112/112** bank checks across all [28 active candidate networks](docs/benchmarks.md#node-and-recovery-tests). | Mainnet ingestion on Hub, Osmosis and dYdX (`< 200 ms` consensus finality to commit), 10,000+ active-account mainnet parity per chain, and `< 0.001%` discrepancy bound across 25+ networks. |
 | Cross-chain & self-relay | Local Gaia↔Gaia and Gaia↔Osmosis labs (tx indexing off) verified packet discovery, ICS-23 proofs, witness client updates, local signing, signature-masked simulation, broadcast, receive/ack/timeout, browser WASM historical bank proofs and the optional Linux Chrome helper. Read-only mainnet replays checked Hub → Osmosis deliveries through JetStream + SDK and Base → Injective CCTP v2 mints across receipts, Iris V2 and bank heights. | Controlled live end-to-end Base → Injective → Osmosis/dYdX multi-hop transfer with real logs, Iris, IBC and bank state. |
@@ -80,6 +81,12 @@ Save packet references in Transfers or use the [source chain, channel and sequen
 [Follow the self-relay guide](docs/relay.md) to prepare a receive, acknowledgement or unordered timeout with [one local command](tools/self_relay.py). The guide also covers updating a client. No server needs your seed phrase. The operator can disable transaction submission entirely.
 
 With the [optional Linux helper](docs/relay.md#optional-linux-helper-for-chrome), **Transfers → Prepare relay** checks a proof and creates an unsigned signing file locally. To see an already completed packet without sending funds, [replay a real delivery](docs/relay.md#check-a-completed-delivery) through three disposable brokers and the wallet SDK with `--state --wallet`.
+
+## Send to a validator
+
+The [wallet SDK](docs/sdk.md#route-a-signed-transaction) and IBC relay view can send signed bytes through a primary sentry, directly to a predicted proposer, or both. The edge returns a CheckTx receipt, then reports block inclusion separately. Proposer-only delivery never falls back to a sentry. Validators may still gossip the transaction.
+
+Operators can [enroll a validator](docs/routing.md#enroll-a-validator) using the bundled `cosmos-tx-gateway` and a private, mutually authenticated connection. Routing starts disabled. The demo accepts no submissions.
 
 ## Data flow
 

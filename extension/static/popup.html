@@ -171,6 +171,16 @@
         <button id="simulate" type="button" class="primary">Simulate without signature</button>
       </section>
       <div id="estimate" role="status"></div>
+      <div id="delivery-options" hidden>
+        <label for="delivery">Transaction delivery</label>
+        <select id="delivery" aria-describedby="delivery-hint">
+          <option value="fast">Fast · proposer and sentry</option>
+          <option value="reliable">Reliable · additional routes</option>
+          <option value="proposer">Proposer only · no fallback</option>
+          <option value="sentry">Standard · sentry only</option>
+        </select>
+        <p class="note" id="delivery-hint"></p>
+      </div>
       <button id="send" class="primary" hidden>Broadcast signed transaction</button>
       <div id="receipt" role="status"></div>
     </section>

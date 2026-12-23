@@ -48,3 +48,20 @@ groups:
         labels: { severity: warning }
         annotations:
           summary: "Replica commit p99 exceeds 50 ms"
+      - alert: CosmosProposerObserverUnavailable
+        expr: cosmos_edge_route_observer_ready == 0
+        for: 2m
+        labels: { severity: warning }
+        annotations:
+          summary: "No fresh proposer schedule for chain {{ $labels.chain }} at {{ $labels.instance }}"
+      - alert: CosmosProposerForecastMismatch
+        expr: increase(cosmos_edge_route_predictions_checked_total[10m]) - increase(cosmos_edge_route_predictions_matched_total[10m]) > 2
+        for: 1m
+        labels: { severity: warning }
+        annotations:
+          summary: "Review proposer predictions on chain {{ $labels.chain }} before extending coverage"
+      - alert: CosmosRoutingReceiptCapacity
+        expr: increase(cosmos_edge_route_untracked_total[5m]) > 0
+        labels: { severity: warning }
+        annotations:
+          summary: "Routing receipt capacity reached on {{ $labels.instance }} for chain {{ $labels.chain }}"

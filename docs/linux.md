@@ -2,6 +2,8 @@
 
 This experimental build contains the edge API, origin, source adapters, broker bridge, SDK plugin, auditor and three proof tools. The GitHub Actions bundle includes a loopback Chrome wallet under `wallet/`. `BUILD.json` records the source revision. Keep the build and its configuration together. Use Linux x86-64 compatible with Ubuntu 24.04 and install `liblmdb0`.
 
+For optional [proposer routing](routing.md), run `bin/cosmos-tx-gateway --help`. A validator operator can preflight the gateway with `--check` before allowing a replica to submit transactions. The demo needs no gateway or credentials.
+
 ## Try the API
 
 From the extracted directory, run the following commands.
@@ -18,7 +20,7 @@ cosmos1zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3pahzj0
 0x1111111111111111111111111111111111111111
 ```
 
-If you prefer a terminal, keep the demo running and use `node examples/portfolio.mjs --watch` in a second terminal with Node.js 26. This uses the [read-only wallet SDK](sdk.md) on the same accounts. Omit `--watch` for one snapshot.
+If you prefer a terminal, keep the demo running and use `node examples/portfolio.mjs --watch` in a second terminal with Node.js 26. This uses the [wallet SDK reader](sdk.md) on the same accounts. Omit `--watch` for one snapshot.
 
 Stop with Ctrl-C. Forget the test wallet before starting another lab. Each new database has its own sequence and asset IDs.
 

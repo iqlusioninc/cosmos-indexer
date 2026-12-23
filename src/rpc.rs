@@ -4,7 +4,7 @@ use crate::{origin::project::Coin, wire::TxResult};
 use anyhow::{Context, Result, ensure};
 use prost::Message;
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, time::Duration};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use tonic::{
     Request,
     codec::ProstCodec,
@@ -34,7 +34,10 @@ pub fn http() -> Result<reqwest::Client> {
 }
 
 #[derive(Clone)]
-pub struct Node(Channel);
+pub struct Node {
+    channel: Channel,
+    origin: Arc<reqwest::Url>,
+}
 impl Node {
     pub fn new(url: &str) -> Result<Self> {
         let u = checked_url(url)?;
@@ -47,7 +50,14 @@ impl Node {
         if u.scheme() == "https" {
             endpoint = endpoint.tls_config(ClientTlsConfig::new().with_native_roots())?;
         }
-        Ok(Self(endpoint.connect_lazy()))
+        Ok(Self {
+            channel: endpoint.connect_lazy(),
+            origin: Arc::new(u),
+        })
+    }
+
+    pub(crate) fn origin(&self) -> &reqwest::Url {
+        &self.origin
     }
 
     async fn unary<A, B>(&self, path: &'static str, req: A, height: Option<u64>) -> Result<B>
@@ -55,7 +65,7 @@ impl Node {
         A: Message + Default + 'static,
         B: Message + Default + 'static,
     {
-        let mut client = tonic::client::Grpc::new(self.0.clone());
+        let mut client = tonic::client::Grpc::new(self.channel.clone());
         client.ready().await?;
         let mut request = Request::new(req);
         if let Some(height) = height {

@@ -12,9 +12,14 @@ Each address key is the first 16 bytes of BLAKE3 over the literal UTF-8 bytes `c
 | `POST /v1/authority`, serialized `AuthorityRequest` | [Account keys and permissions](authority.md#read-semantics), Protobuf `Authority`, private and uncacheable |
 | `POST /v1/stream`, same body | SSE event `sync` with decimal sequence in `data`, private and uncacheable |
 | `GET /v1/bucket/{prefix}` | Optional `BucketResponse` for five lowercase hex digits. Only balances. Missing groups return 404. |
-| `POST /v1/simulate` and `/v1/broadcast` | Protobuf `TxRequest` to an allowlisted gRPC endpoint with a relay token |
+| `POST /v1/simulate` | Relay token, signature-masked `TxRequest` with delivery 0 to the primary gRPC sentry, `TxResult` gas estimate |
+| `POST /v1/broadcast` | Relay token, signed `TxRequest`, delivery 0 sentry, 1 Fast or 2 Reliable. Returns a `TxResult` CheckTx receipt. |
+| `POST /v1/broadcast/direct` | Relay token, signed `TxRequest` with delivery 3 only. One predicted proposer, no sentry fallback. |
+| `POST /v1/tx/stream` | Relay token, `TxWatchRequest` with numeric chain ID and 32-byte transaction hash. One SSE `included` event carries a base64 Protobuf `TxSummary` after commit. |
 | `GET /healthz` | 200 when ready, otherwise 503 |
 | `GET /metrics` | Prometheus text for a private collector on loopback |
+
+All transaction requests and responses are private and uncacheable. `tx_bytes` is limited to 250,000 bytes. The separate direct path prevents a legacy server from ignoring the new field and silently submitting to a sentry. See [target selection, failures and receipt lifetime](routing.md#interpret-receipts-and-failures).
 
 Send `application/x-protobuf`. Sync and stream bodies have a 1 KiB limit and require one to three distinct 16-byte keys. Transaction bodies have a 256 KiB limit. The extension uses streaming `fetch` because native EventSource cannot send the binary request body. HTTP/3 terminates at the proxy and depends on the client, edge configuration and network. Metadata and history can require separate object requests, particularly on a cold visit.
 

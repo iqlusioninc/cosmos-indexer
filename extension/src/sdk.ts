@@ -1,6 +1,6 @@
 /** Wallet reader with optional local ADR-036 verification and external signing. */
 import {openCache,memoryCache,type WalletCache} from "./cache.ts";
-import {Client} from "./client.ts";
+import {Client,type Delivery} from "./client.ts";
 import {hasher,rawAddress} from "./key.ts";
 import {empty,type Portfolio} from "./portfolio.ts";
 import {watchVisible} from "./views.ts";
@@ -18,6 +18,8 @@ export type {Adr36Data,Adr36Options,Adr36Receipt,Adr36Signature,SignArbitrary};
 export type {AuthorityQuery,KeyQuery,SigningKey};
 export type {AuthorityView,KeyPosition} from "./authority.ts";
 export type {Portfolio,WalletCache};
+export type {Delivery};
+export type {TxResult,TxSummary} from "./schema.ts";
 export type {CrossChainJourney,DenomMeta,HistoryBucket,Authority,AccountKey,KeyRotation,AuthorityCoverage,
   Permission,GrantLimit,GrantCoin,Withdrawal,AuthorityAction} from "./schema.ts";
 
@@ -76,6 +78,22 @@ async function keysFor(o:WalletOptions){
   const keys=o.accounts.map(a=>derive(a.coinType,rawAddress(a.address)));
   // Different human-readable prefixes can identify the same account.
   return [...new Map(keys.map(k=>[hex(k),k])).values()];
+}
+
+/** Explicit signed-transaction client. It has no access to keys or portfolio
+ * data, never uses a read backup, and never retries a broadcast. */
+export function openBroadcaster(options:{
+  api:string;authorize:()=>Promise<Record<string,string>>;request?:typeof fetch;
+}){
+  const api=origin(options.api);
+  check(typeof options.authorize==="function","Supply a relay authorization callback");
+  const client=new Client({api,cdn:api,auth:"",proofs:false,chains:{}},memoryCache(),options.authorize,options.request);
+  return {
+    simulate:(chain:number,tx:Uint8Array,signal=new AbortController().signal)=>client.submit(chain,tx,true,signal),
+    broadcast:(chain:number,tx:Uint8Array,delivery:Delivery="fast",signal=new AbortController().signal)=>
+      client.submit(chain,tx,false,signal,delivery),
+    inclusion:(chain:number,hash:Uint8Array,signal=new AbortController().signal)=>client.inclusion(chain,hash,signal),
+  };
 }
 
 export async function openPortfolio(options:WalletOptions):Promise<PortfolioReader>{

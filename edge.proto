@@ -301,12 +301,36 @@ message BucketResponse {
 message TxRequest {
   uint32 chain_id = 1;
   bytes tx_bytes = 2;
+  // 0 legacy sentry, 1 fast, 2 reliable, 3 proposer only (separate path).
+  // Simulation always uses 0 and the configured primary sentry.
+  uint32 delivery = 3;
 }
 message TxResult {
   bytes tx_hash = 1;
   uint32 code = 2;
   uint64 gas_used = 3;
   uint64 gas_wanted = 4;
+  // First successful CheckTx or primary rejection. Never a block receipt.
+  string accepted_by = 5;
+  uint64 target_height = 6;
+  uint32 target_round = 7;
+  bytes validator = 8; // 20-byte consensus address for a gateway admission
+  uint32 attempts = 9;
+  uint32 elapsed_ms = 10;
+  string fallback = 11;
+  bool reused = 12;
+}
+// Only between an authenticated router and an enrolled validator gateway.
+message GatewayRequest {
+  string network = 1;
+  bytes validator = 2;
+  uint64 height = 3;
+  uint32 round = 4;
+  bytes tx_bytes = 5;
+}
+message TxWatchRequest {
+  uint32 chain_id = 1;
+  bytes tx_hash = 2;
 }
 message RecentJourneys {
   repeated CrossChainJourney entries = 1;

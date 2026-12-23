@@ -11,7 +11,7 @@ stage="$(mktemp -d "$PWD/target/servers.XXXXXXXX")"
 trap 'rm -rf -- "$stage"' EXIT
 cargo build --locked --release --bins
 cargo build --locked --release --manifest-path services/jetstream/Cargo.toml
-cp target/release/cosmos-{edge,origin,source,audit} "$stage/"
+cp target/release/cosmos-{edge,origin,source,audit,tx-gateway} "$stage/"
 cp services/jetstream/target/release/cosmos-stream "$stage/"
 (
   cd services/adr038

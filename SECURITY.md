@@ -8,6 +8,8 @@ If enabled, use [GitHub private vulnerability reporting](https://github.com/iqlu
 
 ## Trust boundaries
 
+* Direct submission requires an explicitly enrolled validator, a private tunnel and dedicated TLS identities. Protect the gateway's client CA as a submission authorization boundary. Give the process no signing keys or node-home access. A recipient can forward or disclose signed bytes even in proposer-only mode. Verify block execution independently before relying on a CheckTx response.
+
 * Only the signer controls keys. No service needs a mnemonic. The popup is watch-only. Its simulation request replaces the signature with zeros. Anyone who receives the original signed transaction may broadcast it. Never submit a live signature to a simulation endpoint.
 * Portfolio state is an indexer assertion. Verify important transactions and specific balances using independent nodes and trusted headers. On-chain validation remains authoritative.
 * [Account keys and permissions](docs/authority.md) rely on trusted indexed state. Rotation can leave grants and withdrawal addresses intact. ADR-036 verifies an off-chain message against one key. It cannot establish when, where or why the signature was made. Keep local receipts optional and avoid logging signatures or messages.
