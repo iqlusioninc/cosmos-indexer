@@ -24,9 +24,7 @@
         "transfer/channel-1252": 26,
         "transfer/channel-569": 6,
         "transfer/channel-536": 11,
-        "transfer/channel-584": 23,
         "transfer/channel-1549": 18,
-        "transfer/channel-391": 8,
         "transfer/channel-339": 10
       }
     },
@@ -63,9 +61,7 @@
         "transfer/channel-4": 14,
         "transfer/channel-8": 27,
         "transfer/channel-75016": 31,
-        "transfer/channel-782": 23,
         "transfer/channel-2": 18,
-        "transfer/channel-326": 8,
         "transfer/channel-251": 10,
         "transfer/channel-89321": 29
       }
@@ -153,10 +149,7 @@
       "bond": "ustrd",
       "adapter": "adr038",
       "enabled": false,
-      "channels": {
-        "transfer/channel-0": 1,
-        "transfer/channel-5": 2
-      }
+      "channels": {}
     },
     {
       "id": 9,
@@ -333,10 +326,7 @@
       "bond": "usei",
       "adapter": "comet",
       "enabled": false,
-      "channels": {
-        "transfer/channel-1": 1,
-        "transfer/channel-0": 2
-      }
+      "channels": {}
     },
     {
       "id": 24,

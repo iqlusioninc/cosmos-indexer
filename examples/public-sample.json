@@ -2,7 +2,6 @@
   "2": {"rpc":"https://rpc.osmosis.zone"},
   "3": {"rpc":"https://dydx-rpc.publicnode.com"},
   "4": {"rpc":"https://injective-rpc.publicnode.com"},
-  "8": {"rpc":"https://stride-rpc.publicnode.com"},
   "11": {"rpc":"https://noble-rpc.polkachu.com"},
   "12": {"rpc":"https://juno-rpc.publicnode.com"},
   "13": {"rpc":"https://rpc.data.kava.io"},
@@ -10,6 +9,5 @@
   "16": {"rpc":"https://rpc-axelar.imperator.co"},
   "20": {"rpc":"https://rpc.chihuahua.wtf"},
   "22": {"rpc":"https://rpc.mainnet.archway.io"},
-  "23": {"rpc":"https://rpc.sei-apis.com"},
   "27": {"rpc":"https://rpc-regen.ecostake.com"}
 }

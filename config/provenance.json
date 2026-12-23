@@ -187,5 +187,17 @@
   "injective_deposits": "https://github.com/InjectiveLabs/sdk-go/blob/753a6aee5be6644e495a374ce2e5e6bdc943d84a/chain/exchange/types/key.go",
   "reserved_chain_ids": [
     21
+  ],
+  "historical_only": [
+    {
+      "id": 8,
+      "reason": "Stride chain wind-down",
+      "source": "https://github.com/Stride-Labs/stride/releases/tag/v35.0.0"
+    },
+    {
+      "id": 23,
+      "reason": "Sei IBC closed in both directions",
+      "source": "https://docs.sei.io/learn/sip-03-migration"
+    }
   ]
 }

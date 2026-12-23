@@ -7,7 +7,14 @@ class Routes(unittest.TestCase):
     def test_all_profiles_have_paired_channels(self):
         chains, routes = read_config()
         self.assertGreaterEqual(len(chains), 25)
-        self.assertEqual(set(chains), {chain for chain, _ in routes})
+        self.assertEqual(set(chains)-{8,23}, {chain for chain, _ in routes})
+        self.assertNotIn(21,chains)
+        for historical in (8,23):
+            self.assertFalse(chains[historical]["enabled"])
+            self.assertEqual(chains[historical]["channels"],{})
+        for route in [(1,"channel-584"),(2,"channel-782"),(1,"channel-391"),(2,"channel-326")]:
+            with self.assertRaises(ValueError):
+                select(chains,routes,*route)
         for chain in chains.values():
             for port in chain["channels"]:
                 self.assertIn((chain["id"], port.split("/")[1]), routes)

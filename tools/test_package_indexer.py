@@ -1,13 +1,36 @@
 from hashlib import sha256
 from pathlib import Path
+import shutil
+import subprocess
 import tarfile
 import tempfile
 import unittest
 
 from package_indexer import BINS, PREFIX, ROOT, pack
+import package_relay
 
 
 class Bundle(unittest.TestCase):
+    def test_relay_launcher_imports_only_from_its_package(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)
+            stage=path/"stage"
+            for name in package_relay.FILES:
+                (stage/name).parent.mkdir(parents=True,exist_ok=True)
+                shutil.copyfile(ROOT/name,stage/name)
+            tools=stage/"target"/"relay"
+            tools.mkdir(parents=True)
+            for name in package_relay.COMMANDS:
+                (tools/("cosmos-"+name)).write_bytes(bytes.fromhex("7f454c460201")+bytes(12)+b"\x3e\x00")
+            archive=path/"relay.tar.gz"
+            package_relay.pack(stage,archive)
+            with tarfile.open(archive) as bundle:
+                bundle.extractall(path/"unpacked",filter="data")
+            launcher=path/"unpacked"/package_relay.PREFIX/"cosmos-self-relay"
+            help_text=subprocess.check_output([launcher,"--help"],cwd=path,text=True)
+            self.assertIn("--packet",help_text)
+            self.assertIn("--journey",help_text)
+
     def test_exact_files_integrity_and_reproducible_header(self):
         with tempfile.TemporaryDirectory() as tmp:
             path=Path(tmp)

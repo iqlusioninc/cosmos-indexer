@@ -74,7 +74,7 @@ flowchart LR
 | Cross-chain tracking | [Injective and dYdX](src/origin/project.rs), [IBC and CCTP reducer](src/origin/correlation.rs), [scenario tests](tests/origin.rs) |
 | Deployment | [Brokers and services](deploy/ansible), [Cloudflare](deploy/cloudflare), [access issuer](deploy/issuer), [monitoring](deploy/monitoring) |
 | Wallet | [TypeScript SDK and MV3 popup](extension), [side panel and shared stream](extension/src/views.ts), [relay planner](tools/packet.py), [browser test](extension/tests/browser.mjs) |
-| Expansion and verification | [30 candidate networks](config/chains.json), [50 ICS-20 channel pairs](config/routes.json), [proof engines](services/proofs), [soak monitor](tools/soak.py) |
+| Expansion and verification | [28 candidate networks](config/chains.json), [46 ICS-20 channel pairs](config/routes.json), [proof engines](services/proofs), [soak monitor](tools/soak.py) |
 
 [Protocol and privacy](docs/protocol.md) · [Operator guide](docs/operations.md) · [Benchmarks and launch gates](docs/benchmarks.md) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md)
 

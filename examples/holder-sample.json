@@ -1,9 +1,7 @@
 {
   "2": {"rpc":"https://rpc.osmosis.zone"},
   "3": {"rpc":"https://dydx-rpc.publicnode.com"},
-  "8": {"rpc":"https://rpc.stride.citizenweb3.com"},
   "11": {"rpc":"https://noble-rpc.polkachu.com"},
   "13": {"rpc":"https://kava-rpc.polkachu.com"},
-  "16": {"rpc":"https://rpc.cosmos.directory/axelar"},
-  "23": {"rpc":"https://rpc.sei-apis.com"}
+  "16": {"rpc":"https://rpc.cosmos.directory/axelar"}
 }

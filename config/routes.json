@@ -416,22 +416,6 @@
     }
   },
   {
-    "file": "_IBC/cosmoshub-sei.json",
-    "sha": "6db57998ee900d0530e5e836b1bd8171a9d6fe17",
-    "chain_1": {
-      "id": 1,
-      "channel": "channel-584",
-      "client": "07-tendermint-1140",
-      "connection": "connection-827"
-    },
-    "chain_2": {
-      "id": 23,
-      "channel": "channel-1",
-      "client": "07-tendermint-3",
-      "connection": "connection-1"
-    }
-  },
-  {
     "file": "_IBC/cosmoshub-sentinel.json",
     "sha": "81265477c437d2561affd0c9dd5401078c648b49",
     "chain_1": {
@@ -445,22 +429,6 @@
       "channel": "channel-97",
       "client": "07-tendermint-58",
       "connection": "connection-33"
-    }
-  },
-  {
-    "file": "_IBC/cosmoshub-stride.json",
-    "sha": "e026d8e2cc3c2b1543c7fd2872d18525a4c1d690",
-    "chain_1": {
-      "id": 1,
-      "channel": "channel-391",
-      "client": "07-tendermint-913",
-      "connection": "connection-635"
-    },
-    "chain_2": {
-      "id": 8,
-      "channel": "channel-0",
-      "client": "07-tendermint-0",
-      "connection": "connection-0"
     }
   },
   {
@@ -720,22 +688,6 @@
     }
   },
   {
-    "file": "_IBC/osmosis-sei.json",
-    "sha": "3145e4a5513ea743db03d41593078c5ae565ed20",
-    "chain_1": {
-      "id": 2,
-      "channel": "channel-782",
-      "client": "07-tendermint-2790",
-      "connection": "connection-2288"
-    },
-    "chain_2": {
-      "id": 23,
-      "channel": "channel-0",
-      "client": "07-tendermint-2",
-      "connection": "connection-0"
-    }
-  },
-  {
     "file": "_IBC/osmosis-sentinel.json",
     "sha": "44d6690e7ad9dc61763c3b3eb122fe5a421e498c",
     "chain_1": {
@@ -749,22 +701,6 @@
       "channel": "channel-0",
       "client": "07-tendermint-0",
       "connection": "connection-0"
-    }
-  },
-  {
-    "file": "_IBC/osmosis-stride.json",
-    "sha": "c485121aa5dbd8643ae6f10f4469f20a2032213d",
-    "chain_1": {
-      "id": 2,
-      "channel": "channel-326",
-      "client": "07-tendermint-2119",
-      "connection": "connection-1657"
-    },
-    "chain_2": {
-      "id": 8,
-      "channel": "channel-5",
-      "client": "07-tendermint-1",
-      "connection": "connection-2"
     }
   },
   {

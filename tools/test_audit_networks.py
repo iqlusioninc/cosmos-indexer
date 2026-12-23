@@ -12,9 +12,9 @@ import audit_networks as audit
 class PublicSamples(unittest.TestCase):
     def test_targets_bind_stable_ids_independently_of_order(self):
         targets=audit.directory()
-        self.assertEqual(len(targets),30)
+        self.assertEqual(len(targets),28)
         self.assertEqual(targets[1]["rpc"],"https://rpc.cosmos.directory/cosmoshub")
-        self.assertNotIn(21,targets)
+        self.assertTrue(set(targets).isdisjoint({8,21,23}))
         self.assertEqual(targets[31]["rpc"],"https://rpc.cosmos.directory/seda")
         with tempfile.TemporaryDirectory() as root:
             path=Path(root)

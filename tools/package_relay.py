@@ -18,7 +18,7 @@ FILES = [
     "tools/package_relay.py", "tools/ibc_sim.sh", "services/relay-sim/index_test.go", "tools/sim_parity.py",
     "config/chains.json", "config/routes.json", "config/provenance.json",
     *[f"tools/{name}.py" for name in (
-        "address", "events", "packet", "proofs", "relay", "route", "self_relay",
+        "address", "events", "packet", "packet_state", "proofs", "relay", "route", "self_relay",
         "storage", "update_client",
     )],
 ]

@@ -21,7 +21,8 @@ COUNTS = ("chain_id", "height", "transactions", "block_events", "bank_keys_seen"
 
 def directory(config=CONFIG):
     profiles = json.loads((config/"chains.json").read_bytes())["chains"]
-    provenance = json.loads((config/"provenance.json").read_bytes())["chains"]
+    manifest = json.loads((config/"provenance.json").read_bytes())
+    provenance = manifest["chains"]
     targets = {}
     for entry in provenance:
         name, key = entry["name"], entry["id"]
@@ -30,6 +31,11 @@ def directory(config=CONFIG):
         targets[key] = {"rpc":"https://rpc.cosmos.directory/"+name}
     if set(targets) != {row["id"] for row in profiles}:
         raise ValueError("candidate and provenance IDs differ")
+    for historical in manifest.get("historical_only",[]):
+        key = historical["id"]
+        if key not in targets or any(row["id"]==key and (row["enabled"] or row["channels"]) for row in profiles):
+            raise ValueError("invalid historical chain record")
+        del targets[key]
     return targets
 
 
