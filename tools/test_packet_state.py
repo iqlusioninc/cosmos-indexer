@@ -1,4 +1,5 @@
 import hashlib
+import os
 import unittest
 from unittest.mock import patch
 
@@ -7,6 +8,14 @@ from proofs import b64
 
 
 class PacketState(unittest.TestCase):
+    def test_shared_rpc_audit_pacing_is_explicit_and_bounded(self):
+        with patch("events.time.sleep") as delay,patch.dict(os.environ,{"AUDIT_RPC_DELAY_MS":"1500"}):
+            state.events.pace()
+            delay.assert_called_once_with(1.5)
+            os.environ["AUDIT_RPC_DELAY_MS"]="99999"
+            with self.assertRaisesRegex(ValueError,"DELAY_MS"):
+                state.events.pace()
+
     def setUp(self):
         self.selected=dict(source=dict(network="a-1",id=1,hrp="a",channel="channel-4",rpc="a"),
                            destination=dict(network="b-1",id=2,hrp="b",channel="channel-9",rpc="b"))

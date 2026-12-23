@@ -137,6 +137,22 @@ struct Source<'a> {
 }
 
 impl Source<'_> {
+    // Optional courtesy pacing for one-off audits of shared public nodes.
+    // Live ingestion keeps its own client and has no per-request delay.
+    async fn pace(&self) -> Result<()> {
+        let delay = std::env::var("AUDIT_RPC_DELAY_MS")
+            .unwrap_or_else(|_| "0".into())
+            .parse::<u64>()?;
+        ensure!(delay <= 10_000, "invalid AUDIT_RPC_DELAY_MS");
+        if delay != 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+        }
+        Ok(())
+    }
+    async fn rpc(&self, method: &str, params: Value) -> Result<Value> {
+        self.pace().await?;
+        json_rpc(&self.http, self.url, method, params).await
+    }
     async fn holders(
         &self,
         chain: &Chain,
@@ -150,7 +166,7 @@ impl Source<'_> {
         };
         let params = json!({"path":"/cosmos.bank.v1beta1.Query/DenomOwners",
             "height":height.to_string(), "data":hex::encode_upper(request.encode_to_vec()), "prove":false});
-        let response = json_rpc(&self.http, self.url, "abci_query", params).await?;
+        let response = self.rpc("abci_query", params).await?;
         holder_keys(chain, &response["response"], height)
     }
     async fn balance(&self, address: String, denom: &str, height: u64) -> Result<Vec<u8>> {
@@ -164,14 +180,14 @@ impl Source<'_> {
         };
         let params = json!({"path":"/cosmos.bank.v1beta1.Query/Balance",
             "height":height.to_string(), "data":hex::encode_upper(request.encode_to_vec()), "prove":false});
-        let response = json_rpc(&self.http, self.url, "abci_query", params).await?;
+        let response = self.rpc("abci_query", params).await?;
         amount(&response["response"], height, denom)
     }
 
     async fn block(&self, chain: &Chain, height: u64, legacy: bool) -> Result<(Block, String)> {
         let params = json!({"height":height.to_string()});
-        let data = json_rpc(&self.http, self.url, "block", params.clone()).await?;
-        let results = json_rpc(&self.http, self.url, "block_results", params).await?;
+        let data = self.rpc("block", params.clone()).await?;
+        let results = self.rpc("block_results", params).await?;
         let parent = data["block"]["header"]["last_block_id"]["hash"]
             .as_str()
             .context("missing parent hash")?
@@ -194,6 +210,7 @@ struct Observation {
 impl Observation {
     async fn read(src: &Source<'_>, chain: &Chain, height: u64, key: &[u8]) -> Result<Self> {
         let (owner, denom) = project::bank_key(key)?;
+        src.pace().await?;
         let (change, _) = native::query(&src.http, src.url, height, "bank", key.to_owned()).await?;
         let expected = src.balance(chain.label(owner)?, denom, height).await?;
         Ok(Self {
@@ -365,7 +382,8 @@ fn busiest(result: &Value, chain: &Chain, last: u64) -> Option<u64> {
 async fn recent_block(source: &Source<'_>, chain: &Chain, tip: u64) -> u64 {
     let params =
         json!({"minHeight":tip.saturating_sub(19).max(2).to_string(), "maxHeight":tip.to_string()});
-    json_rpc(&source.http, source.url, "blockchain", params)
+    source
+        .rpc("blockchain", params)
         .await
         .ok()
         .and_then(|result| busiest(&result, chain, tip))
@@ -386,7 +404,7 @@ pub async fn check(
         url,
         grpc,
     };
-    let status = json_rpc(&source.http, url, "status", json!({})).await?;
+    let status = source.rpc("status", json!({})).await?;
     let requested = match target {
         None | Some("active" | "holders") => None,
         Some(h) => Some(

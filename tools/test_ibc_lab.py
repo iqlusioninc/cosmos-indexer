@@ -1,6 +1,8 @@
 import base64
 import hashlib
 import json
+from io import BytesIO
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -8,6 +10,13 @@ import ibc_lab
 
 
 class CommitRace(unittest.TestCase):
+    def test_browser_pipe_and_route_selector_are_independent(self):
+        wallet = ibc_lab.Wallet.__new__(ibc_lab.Wallet)
+        pipe=BytesIO(b'{"verified":2}\n')
+        wallet.browser=SimpleNamespace(stdin=BytesIO(),stdout=pipe)
+        with patch("select.select",return_value=([pipe],[],[])):
+            self.assertEqual(wallet("verify"),{"verified":2})
+
     def test_all_ports_avoid_linux_client_range(self):
         listeners = set()
         for index in range(4):

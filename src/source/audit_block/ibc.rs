@@ -261,9 +261,9 @@ pub async fn check(
         url: destination,
         grpc: None,
     };
-    let status = json_rpc(&http, source, "status", json!({})).await?;
+    let status = src.rpc("status", json!({})).await?;
     let (_, a) = select_height(&status, &from, Some(report.acknowledgement_height), None)?;
-    let status = json_rpc(&http, destination, "status", json!({})).await?;
+    let status = dst.rpc("status", json!({})).await?;
     let (h, b) = select_height(&status, &to, Some(report.receive_height), None)?;
 
     let mut replay = Replay::open(registry)?;

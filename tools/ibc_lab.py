@@ -22,7 +22,7 @@ from chain_lab import Chain, EDGE, ORIGIN, PORT, SOURCE, STREAM
 import node
 from packet import Endpoint, timestamp_ns, unsigned
 from packet_state import delivery, reference
-from route import read_config, select
+import route
 from proofs import seal_balance
 from replica import recover
 from storage import Directory, canonical, publish, require, run
@@ -323,8 +323,8 @@ class Wallet:
 
 
 def local_route(root, record):
-    return select(*read_config(root), record["source_id"], record["channel"],
-                  json.loads((root/"endpoints.json").read_bytes()))
+    return route.select(*route.read_config(root), record["source_id"], record["channel"],
+                        json.loads((root/"endpoints.json").read_bytes()))
 
 
 def relay(wallet, action, target, record):

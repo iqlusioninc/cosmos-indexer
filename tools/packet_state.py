@@ -20,6 +20,7 @@ class RpcError(Exception):
 
 
 def rpc(url,method,params):
+    events.pace()
     try:
         response = request(url,dict(jsonrpc="2.0",id=1,method=method,params=params))
     except HTTPError as exc:

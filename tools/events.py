@@ -2,7 +2,9 @@
 import argparse
 import hashlib
 import json
+import os
 import re
+import time
 
 from proofs import request, b64, un64, succeeded
 from storage import require
@@ -36,9 +38,17 @@ def from_event(event):
                 timeout_timestamp=attrs["packet_timeout_timestamp"])
 
 
+def pace():
+    delay = os.getenv("AUDIT_RPC_DELAY_MS","0")
+    require(re.fullmatch(r"[0-9]{1,5}",delay) and int(delay)<=10000, "invalid AUDIT_RPC_DELAY_MS")
+    if int(delay):
+        time.sleep(int(delay)/1000)
+
+
 def transactions(config, height):
     require(type(height) is int and height > 0, "expected a positive height")
     def call(method):
+        pace()
         return request(config["rpc"], dict(jsonrpc="2.0", id=1, method=method,
                        params={"height": str(height)}))["result"]
     block = call("block")["block"]
