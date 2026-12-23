@@ -102,7 +102,8 @@ async function submit(action){
   await page.click("#review .primary");
   await page.locator("#simulate").waitFor();
   const details=await page.locator("#details").innerText();
-  for(const text of [hash,plan.network,"Fee 3000000 stake","packet #"+plan.message.packet.sequence,
+  const bond=data("registry.json").chains.find(c=>c.id===plan.chain_id).bond;
+  for(const text of [hash,plan.network,"Fee 3000000 "+bond,"packet #"+plan.message.packet.sequence,
                      plan.message["@type"].split(".").at(-1)])assert.ok(details.includes(text),text);
   assert.ok(!await page.isVisible("#send"));
   assert.equal(calls.length,before);

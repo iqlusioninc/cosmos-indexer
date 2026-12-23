@@ -186,6 +186,8 @@ The [lab](../tools/ibc_lab.py) creates two private test networks with disposable
 
 When running from source instead, leave `INDEXER_BIN_DIR` unset. Build the debug server, plugin and broker bridge, place `cosmos-verify` and `cosmos-update` on PATH, and run the same Python command.
 
+Add `--osmosis /absolute/path/to/osmosisd` for a Gaia sender and an Osmosis receiver. The [pinned Osmosis build](operations.md#node-setup) is required for the receiver's streaming plugin. Both its validator and witness use fresh homes. The relayer on that side pays fees in `uosmo` while the recipient account starts with no funds. The voucher represents the sender's `stake`.
+
 To check the real popup in a source checkout with Zig 0.15.2 and Node.js 26, place `cosmos-header` on PATH and run `(cd extension && npm ci --ignore-scripts && ./node_modules/.bin/playwright install chromium --with-deps)`. Add `--browser` to the Python command. This compiles the proof engine for WebAssembly and installs an unpacked build in a temporary browser profile. The test supplies a local session for the two test chains. It clicks through packet downloads, imports the locally signed files, checks transaction details, simulates and broadcasts. The public identity service is outside this test.
 
 The browser exercise pins an early block hash from the lab's own node. It checks the later application header with a second node, then verifies the received voucher and the absence of a native balance at that same historical height. Finally the browser intercepts the downloaded proof, changes the claimed balance and requires the wallet to reject it. This test's witness runs on the same machine. Production deployments need independently trusted infrastructure.

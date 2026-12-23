@@ -46,6 +46,8 @@ python3 tools/ibc_lab.py /absolute/path/to/gaiad /absolute/path/to/hermes
 
 Hermes opens a channel and exits. The wallet and self-relay tools then send, receive and acknowledge a test transfer and recover an expired transfer. The lab uses two additional nodes as witnesses. Allow a few minutes on a free loopback interface and stop any earlier lab before starting it.
 
+The default uses Gaia on both sides. Pass `--osmosis /absolute/path/to/osmosisd` to run an Osmosis receiver and witness. Use the [instrumented build](operations.md#node-setup) on that side. The lab pays the receiver's fees in `uosmo` from a separate local account.
+
 ## Run your own infrastructure
 
 Review the source revision linked in `BUILD.json`, the operator guide in `docs/operations.md` and the deployment templates before enabling chains. Add the executables from `bin` to your deployment build's `target/fleet` directory. Supply your own approved node binaries, NATS server, cloudflared, storage credentials and pinned R2 dependencies. The package contains no cloud credentials, live registry, production endpoint or default signing key.

@@ -1,4 +1,4 @@
-"""Relay actual packets across two disposable Gaia networks, only on loopback.
+"""Relay packets from a disposable Gaia network to Gaia or Osmosis on loopback.
 
 Hermes creates the channel then exits. The indexer, wallet and self-relay tools
 take over for the transfer, receive, acknowledgement and timeout refund.
@@ -28,7 +28,6 @@ from replica import recover
 from storage import Directory, canonical, publish, require, run
 from update_client import prepare_update
 
-FEE = "3000000stake"
 GAS = 3000000
 CHANNEL = "channel-0"
 CLIENT = "07-tendermint-0"
@@ -52,10 +51,10 @@ def endpoint(port):
     return f"http://127.0.0.1:{port}"
 
 
-def configure(config, index, peer="", tx_index=False):
+def configure(config, index, bond, peer="", tx_index=False):
     rpc, grpc, rest = ports(index)
     changes = {
-        "app.toml": {("","minimum-gas-prices"):"0stake",
+        "app.toml": {("","minimum-gas-prices"):"0"+bond,
                      ("grpc","address"):f"127.0.0.1:{grpc}",
                      ("api","address"):f"tcp://127.0.0.1:{rest}",
                      ("api","enable"):True},
@@ -73,9 +72,9 @@ def configure(config, index, peer="", tx_index=False):
 
 
 class Local(Chain):
-    def __init__(self, root, stack, binary, index):
+    def __init__(self, root, stack, binary, index, name="gaia"):
         root.mkdir()
-        super().__init__(root, stack, "gaia", binary)
+        super().__init__(root, stack, name, binary)
         self.index = index
         self.id = index+101
         self.network = f"ibclab-{index+1}"
@@ -89,7 +88,7 @@ class Local(Chain):
 
     def bootstrap(self, hermes):
         self.init()
-        configure(self.home/"config",self.index,tx_index=True)
+        configure(self.home/"config",self.index,self.bond,tx_index=True)
         # The private material of this ephemeral handshake account exists
         # only under this test's temporary HOME. Suppress key command output.
         raw = self.cli("keys","add","relay","--keyring-backend","test","--output","json")
@@ -102,7 +101,8 @@ class Local(Chain):
             hermes("keys","add","--chain",self.network,"--mnemonic-file",str(mnemonic))
         finally:
             mnemonic.unlink(missing_ok=True)
-        self.cli("genesis","add-genesis-account",self.relayer,self.amount(10000))
+        prefix = ["genesis"] if self.name == "gaia" else []
+        self.cli(*prefix,"add-genesis-account",self.relayer,self.amount(10000))
         self.start()
 
     def add_witness(self):
@@ -120,15 +120,15 @@ class Local(Chain):
         for name in ("config.toml","app.toml"):
             (cfg/name).write_bytes((stage/name).read_bytes())
         peer = status(self.rpc_port)["node_info"]["id"]+f"@127.0.0.1:{self.rpc_port-1}"
-        configure(cfg, self.index+2, peer)
+        configure(cfg, self.index+2, self.bond, peer)
         log = self.stack.enter_context((root/"witness.log").open("ab"))
-        self.peer = subprocess.Popen([self.binary,"start","--home",home], env=env,cwd=root,
+        self.peer = subprocess.Popen([self.binary,"start","--home",home,*self.start_flags], env=env,cwd=root,
                                      stdout=log,stderr=log,start_new_session=True)
         self.stack.callback(stop,self.peer)
 
     def height(self, witness=False):
         proc = self.peer if witness else self.proc
-        require(proc.poll() is None, "Gaia node exited")
+        require(proc.poll() is None, self.name+" node exited")
         r = status(self.witness if witness else self.rpc_port)
         require(r["node_info"]["network"] == self.network,"network mismatch")
         return int(r["sync_info"]["latest_block_height"])
@@ -177,7 +177,7 @@ class Local(Chain):
         update = prepare_update(self.endpoint, proving.endpoint, CLIENT, height, self.relayer,
                                 endpoint(proving.witness))
         path = self.root/f"update-{height}.json"
-        path.write_bytes(canonical(unsigned(update,FEE,GAS)))
+        path.write_bytes(canonical(unsigned(update,self.amount(3),GAS)))
         signed = self.signed(path)
         start = self.height()+1
         res = json.loads(self.cli("tx","broadcast",str(signed),"--node",self.rpc,
@@ -186,8 +186,7 @@ class Local(Chain):
         self.included(res["txhash"].lower(),start)
         print("Updated",self.network,CLIENT,"to",proving.network,height,"with peer witness",flush=True)
 # Hermes never runs as a packet relayer. It just creates a fresh classic channel.
-def open_channel(root, binary, chains):
-    config = root/"hermes.toml"
+def hermes_config(chains):
     chains_config = "".join(f"""
 [[chains]]
 id = '{chain.network}'
@@ -197,13 +196,13 @@ grpc_addr = '{endpoint(chain.grpc)}'
 event_source = {{ mode = 'push', url = 'ws://127.0.0.1:{chain.rpc_port}/websocket', batch_delay = '100ms' }}
 rpc_timeout = '10s'
 trusted_node = false
-account_prefix = 'cosmos'
+account_prefix = '{chain.hrp}'
 key_name = 'relay'
 store_prefix = 'ibc'
 default_gas = 400000
 max_gas = 4000000
 gas_multiplier = 1.4
-gas_price = {{ price = 1.2, denom = 'stake' }}
+gas_price = {{ price = 1.2, denom = '{chain.bond}' }}
 max_msg_num = 20
 max_tx_size = 180000
 clock_drift = '5s'
@@ -211,7 +210,12 @@ max_block_time = '10s'
 trusting_period = '1days'
 trust_threshold = '1/3'
 """ for chain in chains)
-    config.write_text("[global]\nlog_level = 'warn'\n"+chains_config)
+    return "[global]\nlog_level = 'warn'\n"+chains_config
+
+
+def open_channel(root, binary, chains):
+    config = root/"hermes.toml"
+    config.write_text(hermes_config(chains))
     env = dict(HOME=str(root), PATH=os.environ["PATH"], NO_PROXY="127.0.0.1,localhost")
     def hermes(*args):
         res = subprocess.run([binary, "--config", config, *args], env=env, cwd=root,
@@ -238,10 +242,10 @@ def start_indexer(root,stack,chains):
         chain.anchor = json.loads((chain.spool/f"{4:020d}.json").read_bytes())["hash"]
         _, data = chain.seed_data()
         exports.append(data)
-        configure(chain.home/"config",chain.index)
+        configure(chain.home/"config",chain.index,chain.bond)
         chain.profile["channels"] = {"transfer/"+CHANNEL:chains[1-idx].id}
         entries.append(dict(denom_id=idx+1,chain_id=chain.id,raw_denom=chain.bond,
-                            symbol="STAKE",decimals=6,lifecycle="ACTIVE"))
+                            symbol=chain.bond.upper(),decimals=chain.decimals,lifecycle="ACTIVE"))
     # The mainnet route catalog and release registry are never touched.
     registry = dict(chains=[c.profile for c in chains],dictionary=dict(version=1,entries=entries))
     (root/"registry.json").write_bytes(canonical(registry))
@@ -339,7 +343,7 @@ def relay(wallet, action, target, record):
     how = (["--journey",path] if action == "timeout" else
            ["--packet",str(record["source_id"]),record["channel"],record["sequence"]])
     subprocess.run(["python3","tools/self_relay.py",action,*how,
-                    "--signer",target.relayer,"--fee",FEE,"--gas-limit",str(GAS),
+                    "--signer",target.relayer,"--fee",target.amount(3),"--gas-limit",str(GAS),
                     "--out",dest,"--config",root,"--endpoints",root/"endpoints.json"],
                    check=True,timeout=60)
     signed = target.signed(dest/"unsigned.json")
@@ -377,16 +381,18 @@ def verify_voucher(root, wallet, dest, received, bond):
     trace = f"transfer/{CHANNEL}/{bond}".encode()
     voucher = "ibc/"+hashlib.sha256(trace).hexdigest().upper()
     raw = decode(dest.owner,dest.hrp)
-    # The receiving account has only the voucher and no native STAKE.
+    # The receiving account has only the voucher and no native tokens.
     for denom, absent in [(voucher, False),(dest.bond, True)]:
         seal_balance(rpc,header,raw,denom,root/"archive",absent)
     (root/"proof-input.json").write_bytes(canonical(dict(header=header,voucher=voucher,bond=dest.bond)))
     require(wallet("verify")==dict(verified=2,rejected=1),"unexpected proof result")
 
 
-def exercise(root, stack, gaiad, hermes, browser=False):
-    chains = [Local(root/str(i),stack,gaiad,i) for i in range(2)]
+def exercise(root, stack, gaiad, hermes, browser=False, osmosis=None):
+    chains = [Local(root/"0",stack,gaiad,0),
+              Local(root/"1",stack,osmosis or gaiad,1,"osmosis" if osmosis else "gaia")]
     a,b = chains
+    print("Starting local IBC test from",a.name,"to",b.name,flush=True)
     open_channel(root,hermes,chains)
     start_indexer(root,stack,chains)
     wallet = Wallet(root,stack,browser)
@@ -444,13 +450,16 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("gaiad",type=Path)
     parser.add_argument("hermes",type=Path)
+    parser.add_argument("--osmosis",type=Path,metavar="OSMOSISD",
+                        help="use the instrumented Osmosis binary on the receiving side")
     parser.add_argument("--browser",action="store_true",
                         help="from a source checkout, run the MV3 UI in a temporary Chromium profile")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
         root = Path(tmp)
         try:
-            exercise(root,stack,args.gaiad.resolve(strict=True),args.hermes.resolve(strict=True),args.browser)
+            exercise(root,stack,args.gaiad.resolve(strict=True),args.hermes.resolve(strict=True),
+                     args.browser,args.osmosis)
         except Exception:
             for log in sorted(root.glob("*/**/*.log")):
                 contents = log.read_text(errors="replace")

@@ -213,6 +213,8 @@ To reproduce, run `./lab gaia /absolute/path/to/gaiad --full-sample` from the Li
 
 ## Cosmos SDK and IBC integration
 
+The [read-only Cosmos Hub to Osmosis audit](https://github.com/iqlusioninc/cosmos-indexer/actions/runs/51226273703/job/158228333868) located packet 5,048,984 on Hub `channel-141` from channel state. It replayed Hub heights 34,457,449–34,457,451 and Osmosis heights 78,809,152–78,809,153. All six wallet checks passed, including the exact recipient credit on Osmosis `channel-0`. This is one historical transfer sampled through public RPCs. No transaction was submitted. The [paired local test](https://github.com/iqlusioninc/cosmos-indexer/actions/runs/51226273703/job/158228333727) also found all three packet heights with transaction indexing disabled.
+
 The [independent packet replay](https://github.com/iqlusioninc/cosmos-indexer/actions/runs/51221169138/job/158211314365) used two local Gaia networks. It read 13 committed blocks from the nodes, including send at source height 66, receipt at destination height 63 and acknowledgement at source height 76. The reader passed six sender and receiver checks and the recipient balance rose by exactly seven base units. The same browser test relayed a separate three-unit timeout and checked the refund. The replay accepts explicit heights even with transaction indexing disabled.
 
 The [four-node run after enabling spool notifications](https://github.com/iqlusioninc/cosmos-indexer/actions/runs/51214919033) matched another 40,000 balances. From first observation to commit, 120/120 Gaia, 120/120 Osmosis, 119/120 dYdX and 115/117 Injective blocks landed within 200 ms. Average times were 25, 23, 35 and 59 ms respectively. These were independent local test networks.

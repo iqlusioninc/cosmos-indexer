@@ -1,6 +1,9 @@
 import base64
 import hashlib
 import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import tomllib
 from io import BytesIO
 from types import SimpleNamespace
 import unittest
@@ -10,6 +13,19 @@ import ibc_lab
 
 
 class CommitRace(unittest.TestCase):
+    def test_mixed_chain_hermes_and_relay_accounts(self):
+        with TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            chains=[ibc_lab.Local(root/name,None,Path(__file__),i,name)
+                    for i,name in enumerate(["gaia","osmosis"])]
+            config=tomllib.loads(ibc_lab.hermes_config(chains))["chains"]
+            self.assertEqual([c["account_prefix"] for c in config],["cosmos","osmo"])
+            self.assertEqual([c["gas_price"]["denom"] for c in config],["stake","uosmo"])
+            self.assertEqual([c.amount(3) for c in chains],["3000000stake","3000000uosmo"])
+            for i,c in enumerate(config):
+                self.assertEqual(c["rpc_addr"],chains[i].nodes["rpc"])
+                self.assertEqual(c["id"],chains[i].profile["network"])
+
     def test_browser_pipe_and_route_selector_are_independent(self):
         wallet = ibc_lab.Wallet.__new__(ibc_lab.Wallet)
         pipe=BytesIO(b'{"verified":2}\n')

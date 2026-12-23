@@ -32,7 +32,7 @@ if(mode==="submit"){
   assert.ok(["recv","ack","timeout"].includes(action));
   const plan=JSON.parse(read(action+"/plan.json")),tx=fromBase64(read(action+"/signed.b64"));
   const fee=reviewSigned(plan,tx);
-  assert.equal(fee.denom,"stake");
+  assert.equal(fee.denom,JSON.parse(read("registry.json")).chains.find(c=>c.id===plan.chain_id).bond);
   assert.equal(fee.amount,"3000000");
   const sim=await client.submit(plan.chain_id,tx,true,signal);
   assert.ok(sim.gas_used>0n && sim.gas_used<=fee.gas);
