@@ -13,6 +13,21 @@ use std::{
 #[tokio::main]
 async fn main() -> Result<()> {
     let mode = args().nth(1).unwrap_or_default();
+    if mode == "audit-cctp" {
+        ensure!(
+            args().len() == 3,
+            "expected audit-cctp INJECTIVE_EVM_TX_HASH"
+        );
+        let receipt = args().nth(2).unwrap();
+        let report = external::audit::check(
+            &var("EVM_RPC")?,
+            &receipt,
+            var("SOURCE_RPC").ok().as_deref(),
+        )
+        .await?;
+        println!("{}", serde_json::to_string(&report)?);
+        return Ok(());
+    }
     let spool = Spool::open(Path::new(&var("INDEXER_SPOOL")?))?;
     if mode == "iris" {
         return external::iris(&spool).await;
@@ -43,6 +58,6 @@ async fn main() -> Result<()> {
         }
         "evm" => external::evm(var("CCTP_DOMAIN")?.parse()?, &spool, start, &url, &ws).await,
         "solana" => external::solana(&spool, start, &url, &ws).await,
-        _ => anyhow::bail!("expected comet | evm | solana | iris"),
+        _ => anyhow::bail!("expected comet | evm | solana | iris | audit-cctp"),
     }
 }

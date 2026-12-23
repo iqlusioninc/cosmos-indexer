@@ -152,6 +152,7 @@ fn hex0(raw: &[u8]) -> String {
 fn mint(nonce: &str) -> Result<Event> {
     let mut body = vec![0; 228];
     body[3] = 1;
+    body[16..36].copy_from_slice(&cctp::unhex(cctp::evm_source(6)?.1)?);
     body[48..68].fill(7);
     body[99] = 100;
     received_log(nonce, body)

@@ -129,6 +129,21 @@ Use one dedicated spool per source, shared only with its matching forwarder and 
 
 The supplied Noble badges use UTC calendar boundaries for the [January 12, 2027 pause and January 13 manual redemption start](https://www.circle.com/fr/blog/circle-is-discontinuing-support-for-usdc-and-cctp-v1-on-noble). These are operator policy dates, with no guaranteed exact pause time. Eligibility depends on the issuer, account and custody state. IBC vouchers cannot establish eligibility. Recheck the policy before publishing or revising the dictionary.
 
+### Audit a historical CCTP transfer
+
+Pick a completed Injective EVM transaction with a single USDC mint from Ethereum, Arbitrum, Base or Solana. Use the [EVM transaction hash](https://docs.injective.network/developers-evm/network-information) on chain 1776. A Cosmos transaction hash identifies a different envelope. The command accepts no signing material. It makes read requests and leaves the queue and databases untouched.
+
+```sh
+EVM_RPC=https://sentry.evm-rpc.injective.network/ \
+  cosmos-source audit-cctp "$INJECTIVE_EVM_TX"
+```
+
+The command verifies receipt success and membership in the block reported by the provider. It checks the source token, destination USDC contract, recipient, fee and net amount across `MessageReceived` and `MintAndWithdraw`. It queries [Iris V2 by nonce](https://developers.circle.com/api-reference/cctp/all/get-messages-v2) and compares the executed finality and entire burn body. The report omits addresses, hashes and amounts. Your providers still see the lookup.
+
+For a second observation, set `SOURCE_RPC` to an archival RPC for the returned source domain and run the command again. A successful report must now include `"source_receipt_checked":true`. On EVM it checks chain ID, block membership and finality. On Solana it checks the genesis hash and uses a finalized transaction. Either path requires one matching burn with the same token, participants, amount, fee cap, hook, caller and requested finality. Duplicate indistinguishable deposits are ambiguous. Use a different sample.
+
+This consistency check trusts the selected providers and the HTTPS response from Circle. It does not verify the attestation signature independently, prove a bank balance or establish that the mint continued through IBC. A new attestation with a different expiration can also cause a historical mismatch.
+
 ### Archives and signed checkpoints
 
 Keep `cosmos-edge` on the archive service's `PATH`, or set `EDGE_BINARY` to its absolute path. History names hash the decoded Protobuf. If a retry encounters a different Zstandard encoding, the publisher checks both decoded payloads against that name and accepts only equal bytes. The originally published object remains in place. Dictionary and checkpoint comparisons remain byte-exact. Only a local test server should set `EDGE_LOCAL_OBJECTS=1` to serve the public dictionary and sealed history from `EDGE_ARCHIVE`.

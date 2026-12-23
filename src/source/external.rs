@@ -2,13 +2,14 @@
 //! an unconfirmed subscription notification. Pending burns survive a restart.
 use super::*;
 use crate::origin::{
-    cctp::{self, Burn, Log, SOL_MESSENGER},
+    cctp::{self, Burn, Log, SOL_MESSENGER, SOL_USDC},
     correlation::{BurnId, Signal},
 };
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
-const SOL_USDC: &str = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+pub mod audit;
+
 const SOL_GENESIS: &str = "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d";
 const IRIS: &str = "https://iris-api.circle.com/v2/messages";
 
@@ -127,12 +128,7 @@ fn finalized_burns(
 }
 
 pub async fn evm(domain: u32, spool: &Spool, start: u64, url: &str, ws: &str) -> Result<()> {
-    let (network, token) = match domain {
-        0 => (1, "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48"),
-        3 => (42161, "0xaf88d065e77c8cC2239327C5EDb3A432268e5831"),
-        6 => (8453, "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"),
-        _ => anyhow::bail!("unsupported CCTP source"),
-    };
+    let (network, token) = cctp::evm_source(domain)?;
     let http = rpc::http()?;
     ensure!(
         hex_u64(&json_rpc(&http, url, "eth_chainId", json!([])).await?)? == network,
@@ -422,7 +418,7 @@ mod tests {
     fn hex0(b: &[u8]) -> String {
         format!("0x{}", hex::encode(b))
     }
-    fn burn_log(owner: u8, index: u32) -> Result<(Burn, Vec<u8>)> {
+    pub(super) fn burn_log(owner: u8, index: u32) -> Result<(Burn, Vec<u8>)> {
         let token = word(&[3; 20]);
         let recipient = word(&[8; 20]);
         let messenger = word(&cctp::unhex(cctp::MESSENGER)?);

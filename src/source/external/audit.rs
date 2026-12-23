@@ -1,0 +1,327 @@
+//! Read-only cross-check of a completed CCTP transfer. The full source
+//! receipt is optional. No spool, credentials, signature or replay is needed.
+use super::*;
+use reqwest::Client;
+use serde::Serialize;
+
+#[derive(Serialize)]
+pub struct Report {
+    pub injective_height: u64,
+    pub source_domain: u32,
+    pub destination_domain: u32,
+    pub finality: u32,
+    pub matching_withdrawal: bool,
+    pub iris_message_matches: bool,
+    pub source_receipt_checked: bool,
+}
+
+fn hash(s: &str) -> Result<String> {
+    ensure!(
+        s.len() == 66 && cctp::unhex(s)?.len() == 32,
+        "invalid EVM transaction hash"
+    );
+    Ok(s.to_ascii_lowercase())
+}
+
+fn logs(receipt: &Value, tx: &str) -> Result<(u64, Vec<Log>)> {
+    ensure!(
+        receipt["transactionHash"]
+            .as_str()
+            .is_some_and(|x| x.eq_ignore_ascii_case(tx))
+            && hex_u64(&receipt["status"])? == 1,
+        "missing or unsuccessful receipt"
+    );
+    let height = hex_u64(&receipt["blockNumber"])?;
+    ensure!(height > 0, "unmined transaction");
+    let block = hash(
+        receipt["blockHash"]
+            .as_str()
+            .context("missing block hash")?,
+    )?;
+    let mut items = vec![];
+    let mut positions = std::collections::BTreeSet::new();
+    for row in receipt["logs"].as_array().context("missing receipt logs")? {
+        let log: Log = serde_json::from_value(row.clone())?;
+        ensure!(
+            !log.removed
+                && log.transaction_hash.eq_ignore_ascii_case(tx)
+                && hex_u64(&row["blockNumber"])? == height
+                && row["blockHash"]
+                    .as_str()
+                    .is_some_and(|s| s.eq_ignore_ascii_case(&block))
+                && positions.insert(hex_u64(&row["logIndex"])?),
+            "inconsistent receipt logs"
+        );
+        items.push(log);
+    }
+    Ok((height, items))
+}
+
+async fn receipt(http: &Client, url: &str, network: u64, tx: &str) -> Result<(u64, Vec<Log>)> {
+    let tx = hash(tx)?;
+    let chain = json_rpc(http, url, "eth_chainId", json!([])).await?;
+    ensure!(
+        hex_u64(&chain)? == network,
+        "unexpected EVM network, expected {network}"
+    );
+    let r = json_rpc(http, url, "eth_getTransactionReceipt", json!([tx])).await?;
+    let (height, events) = logs(&r, &tx)?;
+    let canonical = json_rpc(
+        http,
+        url,
+        "eth_getBlockByNumber",
+        json!([r["blockNumber"], false]),
+    )
+    .await?;
+    ensure!(
+        hex_u64(&canonical["number"])? == height
+            && canonical["hash"] == r["blockHash"]
+            && canonical["transactions"].as_array().is_some_and(|rows| rows
+                .iter()
+                .any(|t| t.as_str().is_some_and(|s| s.eq_ignore_ascii_case(&tx)))),
+        "receipt does not belong to the canonical block"
+    );
+    Ok((height, events))
+}
+
+fn destination(logs: &[Log]) -> Result<cctp::Mint> {
+    let mut mints = logs.iter().filter_map(|log| cctp::mint(log).transpose());
+    let mint = mints
+        .next()
+        .context("no supported USDC mint at domain 29")??;
+    ensure!(mints.next().is_none(), "expected a single USDC mint");
+    let mut withdrawals = 0;
+    for event in logs {
+        withdrawals += usize::from(mint.matches_withdraw(event)?);
+    }
+    ensure!(
+        withdrawals == 1,
+        "expected exactly one matching USDC mint and fee"
+    );
+    Ok(mint)
+}
+
+fn attested(mint: &cctp::Mint, iris: &Value) -> Result<Burn> {
+    let tx = iris["sourceTxHash"]
+        .as_str()
+        .context("Iris omitted source transaction")?;
+    let tx = if mint.domain == 5 {
+        tx.to_string()
+    } else {
+        hash(tx)?
+    };
+    let mut found = None;
+    for row in iris["messages"]
+        .as_array()
+        .context("missing Iris messages")?
+    {
+        if row["status"] != "complete" {
+            continue;
+        }
+        let data = cctp::unhex(row["message"].as_str().context("missing message")?)?;
+        if !mint.matches_message(&data)? {
+            continue;
+        }
+        ensure!(found.is_none(), "ambiguous Iris messages");
+        let attestation = cctp::unhex(row["attestation"].as_str().context("missing attestation")?)?;
+        ensure!(
+            !attestation.is_empty() && attestation.len().is_multiple_of(65),
+            "incomplete Iris attestation"
+        );
+        // Iris does not determine the source log position. The independently
+        // fetched receipt supplies it, if requested. Never publish this ID.
+        let id = BurnId {
+            domain: mint.domain,
+            tx: tx.clone(),
+            index: 0,
+        };
+        id.id()?;
+        found = Some(cctp::message_burn(id, &data)?);
+    }
+    found.context("no completed Iris message matches the destination")
+}
+
+async fn burns(http: &Client, url: &str, burn: &Burn) -> Result<Vec<Burn>> {
+    let tx = &burn.id.tx;
+    if burn.id.domain == 5 {
+        ensure!(
+            json_rpc(http, url, "getGenesisHash", json!([])).await? == SOL_GENESIS,
+            "wrong Solana network"
+        );
+        let r = json_rpc(
+            http,
+            url,
+            "getTransaction",
+            json!([tx, {"encoding":"json",
+            "commitment":"finalized","maxSupportedTransactionVersion":0}]),
+        )
+        .await?;
+        ensure!(
+            r["slot"].as_u64().is_some_and(|s| s > 0),
+            "missing finalized slot"
+        );
+        return sol_transaction(tx, &r);
+    }
+    let (network, token) = cctp::evm_source(burn.id.domain)?;
+    let (height, logs) = receipt(http, url, network, tx).await?;
+    let tip = json_rpc(
+        http,
+        url,
+        "eth_getBlockByNumber",
+        json!(["finalized", false]),
+    )
+    .await?;
+    ensure!(hex_u64(&tip["number"])? >= height, "burn is not finalized");
+    logs.iter()
+        .filter_map(|l| cctp::burn(burn.id.domain, l, token).transpose())
+        .collect()
+}
+
+fn verify_burn(mut expected: Burn, observed: &[Burn]) -> Result<()> {
+    let matches = observed
+        .iter()
+        .filter(|item| {
+            expected.id.index = item.id.index;
+            &expected == *item
+        })
+        .count();
+    ensure!(
+        matches == 1,
+        "expected exactly one matching finalized source burn"
+    );
+    Ok(())
+}
+
+pub async fn check(evm: &str, tx: &str, source: Option<&str>) -> Result<Report> {
+    let http = rpc::http()?;
+    let (height, events) = receipt(&http, evm, 1776, tx)
+        .await
+        .context("Injective receipt check")?;
+    let mint = destination(&events)?;
+    let domain = mint.domain;
+    let response = http
+        .get(format!("{IRIS}/{domain}"))
+        .query(&[("nonce", &mint.nonce)])
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)?
+        .error_for_status()
+        .map_err(reqwest::Error::without_url)
+        .with_context(|| format!("Iris nonce lookup for domain {domain}"))?;
+    let iris: Value = response.json().await.map_err(reqwest::Error::without_url)?;
+    let expected = attested(&mint, &iris)?;
+    if let Some(source) = source {
+        let observed = burns(&http, source, &expected)
+            .await
+            .with_context(|| format!("source receipt check for domain {domain}"))?;
+        verify_burn(expected, &observed)?;
+    }
+    Ok(Report {
+        injective_height: height,
+        source_domain: domain,
+        destination_domain: cctp::HUB,
+        finality: mint.finality,
+        matching_withdrawal: true,
+        iris_message_matches: true,
+        source_receipt_checked: source.is_some(),
+    })
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hex0(bytes: &[u8]) -> String {
+        format!("0x{}", hex::encode(bytes))
+    }
+    fn word(data: &[u8]) -> Vec<u8> {
+        [vec![0; 32 - data.len()], data.to_vec()].concat()
+    }
+
+    #[test]
+    fn receipt_requires_success_same_block_and_distinct_logs() -> Result<()> {
+        let tx = hex0(&[4; 32]);
+        let block = hex0(&[8; 32]);
+        let mut row = json!({"address":cctp::TRANSMITTER,"topics":[],"data":"0x","logIndex":"0x4",
+            "blockNumber":"0x27","blockHash":block,"transactionHash":tx});
+        let mut r = json!({"status":"0x1","transactionHash":tx,"blockNumber":"0x27",
+            "blockHash":block,"logs":[row]});
+        assert_eq!(logs(&r, &tx)?.0, 39);
+        assert!(logs(&r, &hex0(&[5; 32])).is_err());
+        r["status"] = json!("0x0");
+        assert!(logs(&r, &tx).is_err());
+        r["status"] = json!("0x1");
+        r["logs"] = json!([row, row]);
+        assert!(logs(&r, &tx).is_err());
+        row["blockHash"] = json!(hex0(&[3; 32]));
+        r["logs"] = json!([row]);
+        assert!(logs(&r, &tx).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn cross_checks_issuer_receipt_iris_and_burn() -> Result<()> {
+        let (mut burn, mut msg) = super::super::tests::burn_log(7, 19)?;
+        let finality = 1000u32.to_be_bytes();
+        msg[144..148].copy_from_slice(&finality);
+        msg[343] = 1;
+        let receive = |m: &[u8]| Log {
+            topics: vec![
+                cctp::topic(cctp::RECEIVE_EVENT),
+                hex0(&[0; 32]),
+                hex0(&m[12..44]),
+                hex0(&word(&finality)),
+            ],
+            data: hex0(
+                &[
+                    word(&[6]),
+                    m[44..76].to_vec(),
+                    word(&[96]),
+                    word(&[228]),
+                    m[148..].to_vec(),
+                    vec![0; 28],
+                ]
+                .concat(),
+            ),
+            address: cctp::TRANSMITTER.into(),
+            ..Default::default()
+        };
+        // Identical messenger and recipient with an unrelated asset.
+        assert!(cctp::mint(&receive(&msg))?.is_none());
+        burn.token = word(&cctp::unhex(cctp::evm_source(6)?.1)?);
+        msg[152..184].copy_from_slice(&burn.token);
+        let event = receive(&msg);
+        let out = Log {
+            topics: vec![
+                cctp::topic(cctp::WITHDRAW_EVENT),
+                hex0(&word(&[8; 20])),
+                hex0(&word(&cctp::unhex(cctp::INJ_USDC)?)),
+            ],
+            data: hex0(&[word(&[99]), word(&[1])].concat()),
+            address: cctp::MESSENGER.into(),
+            ..Default::default()
+        };
+        let mint = destination(&[out.clone(), event.clone()])?;
+        assert_eq!((mint.net, mint.fee), (99, 1));
+        assert!(destination(std::slice::from_ref(&event)).is_err());
+        assert!(destination(&[out.clone(), out.clone(), event.clone()]).is_err());
+        let wrong = Log {
+            data: hex0(&[word(&[100]), word(&[0])].concat()),
+            ..out
+        };
+        assert!(destination(&[wrong, event]).is_err());
+        let mut iris = json!({"sourceTxHash":burn.id.tx,"messages":[{"status":"complete",
+            "message":hex0(&msg),"attestation":hex0(&[7;130])}]});
+        let proof = attested(&mint, &iris)?;
+        verify_burn(proof.clone(), std::slice::from_ref(&burn))?;
+        assert!(verify_burn(proof.clone(), &[burn.clone(), burn.clone()]).is_err());
+        burn.amount = "103".into();
+        assert!(verify_burn(proof, &[burn]).is_err());
+        for i in [11, 12, 75, 144, 180, 343, 375] {
+            msg[i] ^= 1;
+            iris["messages"][0]["message"] = json!(hex0(&msg));
+            assert!(attested(&mint, &iris).is_err());
+            msg[i] ^= 1;
+        }
+        Ok(())
+    }
+}
