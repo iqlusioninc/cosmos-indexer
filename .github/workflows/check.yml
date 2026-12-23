@@ -125,6 +125,8 @@ jobs:
           grep MemTotal /proc/meminfo
           df -h "$RUNNER_TEMP"
           export TMPDIR="$RUNNER_TEMP"
+          cargo test --release --locked --bin cosmos-edge direct_restore_checks -- --ignored
+          export BENCH_CHECKPOINT=1 EDGE_CHECKPOINT_DIRECT=1
           export ACCOUNTS=5000000 BENCH_PROFILE=varied BENCH_LIVE=1 CONNECTIONS=50000 HOLD_SECONDS=60
           /usr/bin/time -v cargo test --release --locked --bin cosmos-edge lookup_benchmark -- --ignored --nocapture
 

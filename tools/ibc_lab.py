@@ -39,7 +39,9 @@ def status(port):
 
 
 def ports(index):
-    offset = index * 10000
+    # Keep all 16 listeners below Linux's ephemeral range. A previous node
+    # can otherwise borrow a future witness's P2P port as a client socket.
+    offset = index * 1000
     return 26657+offset, 9090+offset, 1317+offset
 
 

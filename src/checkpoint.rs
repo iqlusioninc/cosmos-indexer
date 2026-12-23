@@ -225,15 +225,33 @@ struct Block {
     output: Vec<u8>,
 }
 
+const ALIGN: usize = 4096;
+
 /// A signed SHA-256 digest authenticates the per-frame BLAKE3 checksums
 /// followed by a verbatim copy of the Zstandard seek table. Until the final
 /// check passes, target is an unlinked or private staging file.
 pub(super) fn stream(
+    source: impl Read,
+    digest: &str,
+    index: impl Read,
+    index_digest: &str,
+    target: &File,
+) -> Result<()> {
+    let direct = match std::env::var("EDGE_CHECKPOINT_DIRECT").as_deref() {
+        Ok("1") => true,
+        Ok("0") | Err(std::env::VarError::NotPresent) => false,
+        _ => anyhow::bail!("set EDGE_CHECKPOINT_DIRECT to 0 or 1"),
+    };
+    stream_with_io(source, digest, index, index_digest, target, direct)
+}
+
+fn stream_with_io(
     mut source: impl Read,
     digest: &str,
     index: impl Read,
     index_digest: &str,
     target: &File,
+    direct: bool,
 ) -> Result<()> {
     let limit = map_size()?;
     let index_limit = limit / BLOCK * 40 + HEADER + FOOTER;
@@ -258,33 +276,55 @@ pub(super) fn stream(
     ensure!((8192..=limit).contains(&size), "invalid LMDB size");
     target.set_len(size as u64)?;
     let count = workers(n)?;
+    #[cfg(target_os = "linux")]
+    let flags = if direct && size.is_multiple_of(ALIGN) {
+        use rustix::fs::{FallocateFlags, OFlags, fallocate, fcntl_getfl, fcntl_setfl};
+        // Allocate the private staging file before parallel positioned writes.
+        // Leave the file usable with buffered I/O after the workers exit.
+        let previous = fcntl_getfl(target)?;
+        fallocate(target, FallocateFlags::empty(), 0, size as u64)
+            .context("preallocate checkpoint for direct I/O")?;
+        fcntl_setfl(target, previous | OFlags::DIRECT).context("enable checkpoint direct I/O")?;
+        Some(previous)
+    } else {
+        None
+    };
+    #[cfg(target_os = "linux")]
+    let direct = flags.is_some();
+    #[cfg(not(target_os = "linux"))]
+    ensure!(!direct, "checkpoint direct I/O requires Linux");
     let mut hash = Sha256::new();
-    thread::scope(|scope| -> Result<()> {
+    let result = thread::scope(|scope| -> Result<()> {
         let mut handles = Vec::new();
         let mut lanes = Vec::new();
-        // Keep a single positioned writer so multiple decoder threads don't
-        // compete for the inode lock. Limit outstanding work at every stage.
+        // Serialize buffered writes to avoid contention on the inode lock.
+        // Direct I/O uses disjoint aligned writes from the decoders.
         let (recycle, free) = sync_channel(3 * count + 2);
         for _ in 0..(3 * count + 2) {
             recycle.send(Block {
                 i: 0,
                 compressed: vec![0; zstd::compress_bound(BLOCK.min(size))],
-                output: vec![0; BLOCK.min(size)],
+                output: vec![0; BLOCK.min(size) + if direct { ALIGN - 1 } else { 0 }],
             })?;
         }
         let frames = &frames;
         let (save, pending) = sync_channel::<Block>(count);
-        handles.push(scope.spawn(move || -> Result<()> {
-            for buf in pending {
-                target.write_all_at(&buf.output[..frames[buf.i].raw], (buf.i * BLOCK) as u64)?;
-                recycle.send(buf)?;
-            }
-            Ok(())
-        }));
+        if !direct {
+            let written = recycle.clone();
+            handles.push(scope.spawn(move || -> Result<()> {
+                for buf in pending {
+                    target
+                        .write_all_at(&buf.output[..frames[buf.i].raw], (buf.i * BLOCK) as u64)?;
+                    written.send(buf)?;
+                }
+                Ok(())
+            }));
+        }
         for _ in 0..count {
             let (tx, rx) = sync_channel::<Block>(1);
             lanes.push(tx);
             let save = save.clone();
+            let recycle = recycle.clone();
             handles.push(scope.spawn(move || -> Result<()> {
                 let mut codec = zstd::bulk::Decompressor::new()?;
                 for mut buf in rx {
@@ -294,13 +334,27 @@ pub(super) fn stream(
                         blake3::hash(bytes).as_bytes()[..] == hashes[i * 32..(i + 1) * 32],
                         "checkpoint frame {i} digest mismatch"
                     );
-                    unpack_block(&mut codec, bytes, &mut buf.output[..frames[i].raw])?;
-                    save.send(buf)?;
+                    let offset = if direct {
+                        let offset = buf.output.as_ptr().align_offset(ALIGN);
+                        ensure!(offset < ALIGN, "cannot align checkpoint buffer");
+                        offset
+                    } else {
+                        0
+                    };
+                    let output = &mut buf.output[offset..offset + frames[i].raw];
+                    unpack_block(&mut codec, bytes, output)?;
+                    if direct {
+                        target.write_all_at(output, (i * BLOCK) as u64)?;
+                        recycle.send(buf)?;
+                    } else {
+                        save.send(buf)?;
+                    }
                 }
                 Ok(())
             }));
         }
         drop(save);
+        drop(recycle);
         // Each worker can have at most one waiting frame. A slow disk also
         // backpressures the HTTP range fetcher through the input pipe.
         let result = (|| -> Result<()> {
@@ -330,7 +384,12 @@ pub(super) fn stream(
                 .map_err(|_| anyhow::anyhow!("checkpoint worker failed"))??;
         }
         result
-    })?;
+    });
+    #[cfg(target_os = "linux")]
+    if let Some(flags) = flags {
+        rustix::fs::fcntl_setfl(target, flags)?;
+    }
+    result?;
     target.sync_all()?;
     Ok(())
 }
@@ -368,6 +427,37 @@ pub(super) fn unpack(mut source: &File, digest: &str, mut target: &File) -> Resu
 mod tests {
     use super::*;
     use tempfile::tempfile;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires Linux and a filesystem supporting O_DIRECT"]
+    fn direct_restore_checks_each_frame_and_resets_file_flags() -> Result<()> {
+        let source = tempfile()?;
+        let data: Vec<u8> = (0..BLOCK * 2 + ALIGN).map(|n| (n % 251) as u8).collect();
+        source.write_all_at(&data, 0)?;
+        let mut file = tempfile()?;
+        let (digest, index) = pack(&source, &mut file)?;
+        let mut bytes = vec![0; file.metadata()?.len() as usize];
+        file.read_exact_at(&mut bytes, 0)?;
+        let idx = hex::encode(Sha256::digest(&index));
+        let out = tempfile()?;
+        let flags = rustix::fs::fcntl_getfl(&out)?;
+        stream_with_io(&bytes[..], &digest, &index[..], &idx, &out, true)?;
+        assert_eq!(rustix::fs::fcntl_getfl(&out)?, flags);
+        let mut read = vec![0; data.len()];
+        out.read_exact_at(&mut read, 0)?;
+        assert_eq!(read, data);
+
+        let frame = &seek_table(&file, bytes.len())?.unwrap()[1];
+        bytes[frame.offset as usize] ^= 1;
+        let changed = hex::encode(Sha256::digest(&bytes));
+        let rejected = tempfile()?;
+        let err =
+            stream_with_io(&bytes[..], &changed, &index[..], &idx, &rejected, true).unwrap_err();
+        assert!(err.to_string().contains("frame 1 digest mismatch"));
+        assert_eq!(rustix::fs::fcntl_getfl(&rejected)?, flags);
+        Ok(())
+    }
 
     #[test]
     fn seekable_and_streaming_compatibility() -> Result<()> {

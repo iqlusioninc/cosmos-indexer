@@ -8,6 +8,14 @@ import ibc_lab
 
 
 class CommitRace(unittest.TestCase):
+    def test_all_ports_avoid_linux_client_range(self):
+        listeners = set()
+        for index in range(4):
+            rpc, grpc, rest = ibc_lab.ports(index)
+            listeners.update((rpc-1, rpc, grpc, rest))
+        self.assertEqual(len(listeners), 16)
+        self.assertTrue(all(1024 <= port < 32768 for port in listeners))
+
     def test_receipt_can_follow_block(self):
         node=ibc_lab.Local.__new__(ibc_lab.Local)
         node.rpc_port=26657

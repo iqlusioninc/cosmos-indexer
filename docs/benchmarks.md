@@ -54,6 +54,8 @@ I also replayed the 8,588,944,276-byte object above with a 108,057-byte authenti
 
 A clean five-million-wallet rebuild using the new index took 365.96 s. Full lookup p50/p99 was 13.528/22.016 µs, unchanged lookup 0.991/1.169 µs, compact checkpoint generation 52.09 s and the local streaming decode and install 14.96 s. This benchmark supplies the index digest directly and excludes the supervisor.
 
+On a repeat Linux build with the same 8,588,944,276-byte object, I pinned the signed restore and decoder together to four logical CPUs on the shared host. Buffered output took **14.89 s**. With [direct I/O](operations.md#archives-and-signed-checkpoints) and four workers it took **11.37 s** and **11.27 s**. Six and eight workers took 11.55 s and 11.61 s. Each run used a new staging directory on ext4, a local object directory and an Ed25519-signed manifest. Each recovered sequence 25,000 and the same compact file length. The input could be in the page cache. The machine had more than 16 GiB of RAM. The times include signature verification and durable installation, and exclude the network and broker tail.
+
 To time the authenticated streaming decoder on files retained by the current benchmark, substitute the saved `seq`, `digest` and `file` values. Keep the generated index next to the file. This measures the decoder and installation only. Use the operator's [signed restore](operations.md#archives-and-signed-checkpoints) for an actual deployment.
 
 ```sh
@@ -75,7 +77,9 @@ ACCOUNTS=5000000 BENCH_PROFILE=varied BENCH_LIVE=1 CONNECTIONS=50000 HOLD_SECOND
   cargo test --locked --release --bin cosmos-edge lookup_benchmark -- --ignored --nocapture
 ```
 
-Use `ACCOUNTS=10000 CONNECTIONS=500 HOLD_SECONDS=8` for a short run. The uniform and varied profiles contain no history. Select `BENCH_PROFILE=wallet` to include recent summaries. The TCP test needs one Linux loopback interface with the 127.0.0.0/8 range, file descriptor capacity in both processes and at least 14 GiB free disk after compilation for the varied profile.
+Use `ACCOUNTS=10000 CONNECTIONS=500 HOLD_SECONDS=8` for a short run. The uniform and varied profiles contain no history. Select `BENCH_PROFILE=wallet` to include recent summaries. The TCP test needs one Linux loopback interface with the 127.0.0.0/8 range, file descriptor capacity in both processes and at least 14 GiB free disk after compilation for the varied profile alone. Reserve 40 GiB for that profile with `BENCH_CHECKPOINT=1`.
+
+The [combined test on four vCPUs and 16 GB RAM](https://github.com/iqlusioninc/cosmos-indexer/actions/runs/51209055569/job/158170792017) loaded five million varied accounts and 125 million balances into a 10,425,212,928-byte database. It opened 50,000 TCP subscriptions in 26.34 s, held them for a minute and saw no unexpected closes. All 500 subscribers following the shared account received updates. During that minute the writer committed 600 frames of 100 balance changes each. The 28,377 complete local reads measured **13.656 µs p50 and 34.504 µs p99**. The 100 loopback HTTP syncs measured **3.91 ms p50 and 15.83 ms p99**. This test omits history, TLS and external transport.
 
 The [mixed load run](https://github.com/iqlusioninc/cosmos-indexer/actions/runs/51188682212/job/158101813135) opened 50,000 real TCP streams in 60.36 s. All were still open after a 30 s hold. Five hundred subscribed to the same changing demo account and all 500 saw a notification. During the hold the client timed 100 full portfolio POSTs at intervals of roughly 300 ms. Their round trips measured **3.53 ms p50** and **17.32 ms p99** on loopback. This exercises a shared hot account and mostly idle subscriptions. It excludes TLS, Cloudflare, intercontinental links and a large resident portfolio dataset.
 
@@ -151,6 +155,8 @@ Commit timings cover live blocks after the initial three transactions, including
 To reproduce, run `./lab gaia /absolute/path/to/gaiad --full-sample` from the Linux package or `python3 tools/chain_lab.py gaia /absolute/path/to/gaiad --full-sample` from a checkout with debug builds of the server, plugin and broker bridge. Use the [operator instructions](operations.md#node-setup) for the Osmosis and dYdX overlays. The workflow pins the versions and dependencies. The registry's mainnet profiles remain disabled.
 
 ## Cosmos SDK and IBC integration
+
+The [Chromium self-relay run](https://github.com/iqlusioninc/cosmos-indexer/actions/runs/51209859222/job/158173514989) used the MV3 popup with local test credentials and the two-network setup below. The browser exported packet references and reviewed three signed files from a disposable CLI signer. It simulated, broadcast and confirmed the receive, acknowledgement and timeout. The last step reloaded the wallet offline and checked the seven-token credit, three-token refund and both terminal transfer states.
 
 The [two-network test](https://github.com/iqlusioninc/cosmos-indexer/actions/runs/51204193072/job/158154459839) ran Gaia v29.2.1 on four local nodes, including one peer witness for each chain. Hermes exited after setting up the channel. The wallet identified both ICS-20 packets through the indexer. The relay tool prepared proofs, and the test reviewed, simulated and broadcast the same signed transactions via the edge. The receive committed at destination height 50 and the acknowledgement at source height 63. Delivery credited the recipient exactly once with seven test tokens. A second packet expired. Its proof of non-receipt produced a refund of three test tokens at source height 80. [Run this test](relay.md#relay-between-running-gaia-networks).
 

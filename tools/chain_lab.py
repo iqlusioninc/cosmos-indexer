@@ -197,15 +197,26 @@ class Chain:
             return int(result["sync_info"]["latest_block_height"]) >= 4
         eventually(ready, 45)
 
+    def committed_height(self):
+        # Comet may expose H through /status while the app is still at H-1.
+        # Pin the *committed* version only after the plugin has synced its file.
+        status, raw = call(self.rpc_port, "/abci_info")
+        require(status == 200, "could not read the application's commitment")
+        app = json.loads(raw)["result"]["response"]
+        height = int(app["last_block_height"])
+        if height < 4 or not (self.spool / f"{height:020d}.json").is_file():
+            return None
+        if (self.spool / f"{height+1:020d}.json").exists():
+            return None
+        digest = app["last_block_app_hash"]
+        if len(digest) != 64:
+            digest = base64.b64decode(digest,validate=True).hex()
+        require(len(bytes.fromhex(digest)) == 32, "invalid application hash")
+        return height, digest
+
     def seed_data(self):
         if self.name == "dydx":
-            status, raw = call(self.rpc_port, "/abci_info")
-            require(status == 200, "could not read the application's commitment")
-            app = json.loads(raw)["result"]["response"]
-            digest = app["last_block_app_hash"]
-            if len(digest) != 64:
-                digest = base64.b64decode(digest,validate=True).hex()
-            require(len(bytes.fromhex(digest)) == 32, "invalid application hash")
+            height, digest = eventually(self.committed_height)
         if self.capture == "comet":
             status, raw = call(self.rpc_port, "/status")
             require(status == 200, "could not get committed tip")
@@ -225,7 +236,7 @@ class Chain:
             require(not blocks, "unexpected second capture source")
         export = self.root / "state.json"
         if self.name == "dydx":
-            require(int(app["last_block_height"]) == tip["height"], "stopped at a different height")
+            require(height == tip["height"], f"stopped at {tip['height']} after reading commitment {height}")
             # Upstream explicitly disables genesis export. The separate CLI
             # checks the stopped DB against the preceding ABCI commitment.
             self.cli("indexer-dump", str(tip["height"]), digest, str(export))

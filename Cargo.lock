@@ -274,6 +274,7 @@ dependencies = [
  "num-bigint",
  "prost",
  "reqwest",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",

@@ -9,6 +9,27 @@ import chain_lab
 
 
 class Harness(unittest.TestCase):
+    def test_dydx_waits_for_commit_and_durable_spool_at_same_height(self):
+        chain = chain_lab.Chain.__new__(chain_lab.Chain)
+        chain.rpc_port = 26657
+        with TemporaryDirectory() as tmp:
+            chain.spool = Path(tmp)
+            def observe(height, digest="aa"*32):
+                app = dict(last_block_height=str(height),last_block_app_hash=digest)
+                with patch("chain_lab.call",return_value=(200,json.dumps({"result":{"response":app}}))):
+                    return chain.committed_height()
+
+            (chain.spool/f"{3:020d}.json").touch()
+            self.assertIsNone(observe(3))
+            self.assertIsNone(observe(4))
+            (chain.spool/f"{4:020d}.json").touch()
+            self.assertEqual(observe(4),(4,"aa"*32))
+            (chain.spool/f"{5:020d}.json").touch()
+            self.assertIsNone(observe(4))
+            self.assertEqual(observe(5,"A"*43+"="),(5,"00"*32))
+            with self.assertRaises(ValueError):
+                observe(5,"0"*63)
+
     def test_injective_genesis_supports_large_local_multisends(self):
         chain = chain_lab.Chain.__new__(chain_lab.Chain)
         chain.name,chain.bond,chain.evm_lab = "injective","inj",Path("test.mjs")
