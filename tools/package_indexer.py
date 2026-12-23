@@ -22,7 +22,7 @@ BINS = ["cosmos-"+b for b in ("edge","origin","source","audit","stream","adr038"
 FILES = [
     "LICENSE","SECURITY.md","edge.proto","Cargo.toml","Cargo.lock","services/jetstream/Cargo.lock",
     "services/adr038/go.mod","services/adr038/go.sum","services/proofs/go.mod","services/proofs/go.sum",
-    "docs/linux.md","docs/operations.md","docs/protocol.md","docs/relay.md","docs/benchmarks.md",
+    "docs/linux.md","docs/operations.md","docs/protocol.md","docs/relay.md","docs/benchmarks.md","docs/sdk.md",
     "examples/registry.json","examples/blocks.jsonl","examples/route.json","examples/public-sample.json",
     "examples/holder-sample.json",
     "config/chains.json","config/routes.json","config/provenance.json",
@@ -30,7 +30,7 @@ FILES = [
     *[f"tools/{i}.py" for i in (
         "address","audit_networks","broker_smoke","build_daemon","cctp_sample","chain_lab","events","ibc_lab","ibc_sample","node","packet","proofs",
         "packet_state","relay","relay_host","replica","route","seed","self_relay","soak","storage","update_client","writer_backup")],
-    *[f"extension/src/{i}.ts" for i in ("cache","client","key","portfolio","readers","relay","schema","wire")],
+    *[f"extension/src/{i}.ts" for i in ("cache","client","key","portfolio","readers","relay","schema","sdk","views","wire")],
     *[f"extension/tests/{i}.mjs" for i in ("chain","ibc-lab","ibc-sample","cctp-sample","sample","history-lab","evm-lab")],
     "deploy/jetstream/BLOCKS.json","deploy/jetstream/OBSERVATIONS.json",
     "deploy/ansible/hosts.example.yml","deploy/ansible/nodes.yml","deploy/ansible/site.yml",
@@ -110,13 +110,14 @@ def pack(root, tools, revision, output, with_wallet=False):
             add("BUILD.json",canonical(dict(version=version,commit=revision,platform="linux-amd64",
                       source="https://github.com/iqlusioninc/cosmos-indexer/tree/"+revision))+b"\n")
             guide = content(root,"docs/linux.md")
-            for doc in (b"relay.md", b"operations.md"):
+            for doc in (b"relay.md", b"operations.md", b"sdk.md"):
                 guide = guide.replace(b"]("+doc, b"](docs/"+doc)
             add("README.md",guide)
             add("lab",LAUNCH,True)
             add("demo",DEMO,True)
             add("cosmos-self-relay",launcher("bin"),True)
             if with_wallet:
+                add("examples/portfolio.mjs",content(root,"extension/examples/portfolio.mjs").replace(b"../dist/",b"../wallet/"))
                 for name in demo_files(root, tools):
                     add("wallet/"+name,content(tools,"wallet/"+name))
             for file in sorted(FILES):

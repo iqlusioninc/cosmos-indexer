@@ -84,6 +84,10 @@ jobs:
           server=$!
           trap 'kill "$server" 2>/dev/null || true' EXIT
           curl -fsS --retry 12 --retry-delay 1 --retry-connrefused "http://127.0.0.1:$EDGE_PORT/healthz"
+          (cd target && sha256sum -c cosmos-indexer-sdk.tgz.sha256)
+          mkdir "$RUNNER_TEMP/wallet-sdk"
+          tar -xzf target/cosmos-indexer-sdk.tgz -C "$RUNNER_TEMP/wallet-sdk"
+          node "$RUNNER_TEMP/wallet-sdk/package/examples/portfolio.mjs"
           python3 tools/sample_budget.py --port "$EDGE_PORT" --chains 1 --duration 6 --interval 1 \
             --min-summaries 1 > "$RUNNER_TEMP/sample.local.json"
           node tools/cost.mjs launch base "$RUNNER_TEMP/sample.local.json" > "$RUNNER_TEMP/sample-quote.json"
@@ -104,6 +108,14 @@ jobs:
           else
             node tests/browser.mjs
           fi
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: wallet-sdk
+          path: |
+            target/cosmos-indexer-sdk.tgz
+            target/cosmos-indexer-sdk.tgz.sha256
+          if-no-files-found: error
+          retention-days: 14
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: local-demo-and-budget

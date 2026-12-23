@@ -8,6 +8,48 @@ export interface Cache {
   dictionary(network:string,version:number):Promise<Map<number,DenomMeta>|undefined>;
 }
 
+export interface WalletCache extends Cache {
+  // Only initialize an empty slot. A concurrent open must see the same
+  // profile ID, and opening the wrong slot must never overwrite its owner.
+  claim(initial:Portfolio):Promise<Portfolio>;
+  close():void;
+}
+
+function canCommit(old:Portfolio|undefined,snapshot:Portfolio){
+  if(!old || old.profile.id!==snapshot.profile.id || old.seq>snapshot.seq ||
+    old.dictionary>snapshot.dictionary)return false;
+  if(old.prefixSeq){
+    for(const [key,seq] of old.prefixSeq){
+      if((snapshot.prefixSeq?.get(key)??0n)<seq)return false;
+    }
+  }
+  return true;
+}
+
+// Default for the read-only SDK. Match IndexedDB's snapshot isolation so
+// edits a UI makes to a returned object cannot affect the next delta.
+export function memoryCache():WalletCache{
+  let state:Portfolio|undefined,metadata:Map<number,DenomMeta>|undefined;
+  return {
+    async load(){return structuredClone(state);},
+    async claim(initial){
+      state??=structuredClone(initial);
+      return structuredClone(state);
+    },
+    async reset(wallet){state=structuredClone(wallet);metadata=undefined;},
+    async commit(snapshot,full){
+      if(!canCommit(state,snapshot))return false;
+      if(state?.dictionary!==snapshot.dictionary)metadata=structuredClone(full);
+      state=structuredClone(snapshot);
+      return true;
+    },
+    async dictionary(network,version){
+      if(state?.profile.network===network && state.dictionary===version)return structuredClone(metadata);
+    },
+    close(){state=undefined;metadata=undefined;}
+  };
+}
+
 function get<T>(r:IDBRequest<T>):Promise<T>{
   return new Promise((resolve,reject)=>{
     r.onerror=()=>reject(r.error);
@@ -21,8 +63,10 @@ function done(t:IDBTransaction):Promise<void>{
   });
 }
 
-export async function openCache():Promise<Cache>{
-  const db=indexedDB.open("cosmos-indexer-v2",1);
+export async function openCache(slot?:string):Promise<WalletCache>{
+  if(slot!==undefined && (typeof slot!=="string" || !/^[A-Za-z0-9_-]{1,64}$/.test(slot)))
+    throw new Error("Use an opaque cache name of 1–64 letters, digits, underscores or dashes");
+  const db=indexedDB.open(slot===undefined?"cosmos-indexer-v2":"cosmos-indexer-sdk-v1:"+slot,1);
   db.onupgradeneeded=()=>{
     db.result.createObjectStore("wallet");
     db.result.createObjectStore("denoms");
@@ -30,6 +74,19 @@ export async function openCache():Promise<Cache>{
   const connection=await get(db);
   connection.onversionchange=()=>connection.close();
   return {
+    close(){connection.close();},
+    async claim(initial){
+      const t=connection.transaction(["wallet","denoms"],"readwrite");
+      const wallet=t.objectStore("wallet");
+      const current=wallet.get("current");
+      current.onsuccess=()=>{
+        if(current.result!==undefined)return;
+        t.objectStore("denoms").clear();
+        wallet.add(initial,"current");
+      };
+      await done(t);
+      return current.result??initial;
+    },
     load(){
       return get(connection.transaction("wallet").objectStore("wallet").get("current"));
     },
@@ -48,13 +105,7 @@ export async function openCache():Promise<Cache>{
       let saved=false;
       current.onsuccess=()=>{
         const old:Portfolio|undefined=current.result;
-        if(!old || old.profile.id!==snapshot.profile.id || old.seq>snapshot.seq ||
-          old.dictionary>snapshot.dictionary)return;
-        if(old.prefixSeq){
-          for(const [key,seq] of old.prefixSeq){
-            if((snapshot.prefixSeq?.get(key)??0n)<seq)return;
-          }
-        }
+        if(!old || !canCommit(old,snapshot))return;
         if(old.dictionary!==snapshot.dictionary){
           denoms.clear();
           if(full)denoms.put(full,[snapshot.profile.network,snapshot.dictionary]);

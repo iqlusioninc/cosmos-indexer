@@ -8,6 +8,7 @@ export interface Profile {
   privateMode:boolean;
   network:string;
   demo?:boolean;
+  epoch?:string;
 }
 export interface Holding<T>{owner:string; chain:number; value:T;}
 export type Portfolio={

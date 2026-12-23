@@ -45,6 +45,10 @@ EDGE_DB="$work/replica" target/debug/cosmos-edge replay "$work/frames.jsonl"
 EDGE_DB="$work/replica" target/debug/cosmos-edge inspect
 ```
 
+## Read a portfolio from your own wallet
+
+The [read-only SDK](docs/sdk.md) works in Node and browser applications. It includes Protobuf, the WebAssembly address hasher, IndexedDB caching, live updates, history and IBC packet references. It has no runtime npm dependencies. With the demo running, try `node extension/examples/portfolio.mjs --watch` from a built checkout. The `wallet-sdk` artifact contains an installable tarball for other projects.
+
 ## Run against a local chain
 
 Use the [Linux operator bundle](docs/linux.md) from a Verify run with the `indexer-linux-amd64` artifact, or build it with `bash tools/build_linux.sh`. It includes the six server executables and three proof helpers. In the extracted directory, `./lab gaia /absolute/path/to/gaiad --serve` runs a disposable local validator through the plugin, three TLS brokers, ordered reducer, signed checkpoint, recovered reader and wallet. The API and history objects are on loopback port 8080. Paste the printed recipient into the demo extension to watch the account.

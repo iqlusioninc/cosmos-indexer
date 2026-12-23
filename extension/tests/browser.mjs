@@ -57,6 +57,22 @@ try{
     await page.locator("#notice").innerText());
   assert.match(await page.locator("#list").innerText(),/Exchange collateral/i);
   assert.match(await page.locator("#network").innerText(),/^Demo · /);
+  // A separate integrator has two views opening a new slot at the same time.
+  // Both should see one committed snapshot without touching the popup's cache.
+  const sdk=await page.evaluate(async api=>{
+    const {openPortfolio,openWalletCache}=await import(chrome.runtime.getURL("sdk.js"));
+    const slots=await Promise.all([1,2].map(()=>openWalletCache("integrator")));
+    const accounts=[{coinType:118,address:"cosmos1zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3pahzj0"},
+                    {coinType:60,address:"0x"+"11".repeat(20)}];
+    try{
+      const [a,b]=await Promise.all(slots.map(cache=>openPortfolio({api,accounts,cache})));
+      const live=await a.sync(),saved=await b.cached();
+      await slots[0].reset();
+      return [live.balances.size,live.seq===saved?.seq,saved?.profile.id===live.profile.id,
+              await slots[1].load()===undefined];
+    }finally{for(const cache of slots)cache.close();}
+  },api);
+  assert.deepEqual(sdk,[5,true,true,true]);
   // The demo gives each tick a unique ATOM value and stamps its summary
   // before projection. Match the visible row to that timestamp, even if
   // the page is refreshed by some unrelated request in the meantime.

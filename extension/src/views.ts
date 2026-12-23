@@ -9,7 +9,7 @@ export async function watchVisible(
   paint:(state:Portfolio)=>void, offline:(reason:string)=>void
 ):Promise<void>{
   if(signal.aborted)return;
-  if(!navigator.locks||typeof BroadcastChannel==="undefined"){
+  if(typeof navigator==="undefined"||!navigator.locks||typeof BroadcastChannel==="undefined"){
     return client.watch(initial,signal,paint,offline);
   }
   // A profile ID is a random local generation. A replacement wallet can

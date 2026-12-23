@@ -18,6 +18,8 @@ cosmos1zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3pahzj0
 0x1111111111111111111111111111111111111111
 ```
 
+If you prefer a terminal, keep the demo running and use `node examples/portfolio.mjs --watch` in a second terminal with Node.js 26. This uses the [read-only wallet SDK](sdk.md) on the same accounts. Omit `--watch` for one snapshot.
+
 Stop with Ctrl-C. Forget the test wallet before starting another lab. Each new database has its own sequence and asset IDs.
 
 Run `./cosmos-self-relay --help` to prepare a packet from a wallet export or packet ID using Python 3.11 or newer. It uses the bundled verifier and writes unsigned files for review. Follow the [self-relay guide](relay.md) for trusted endpoints, client updates and signing. The included demo does not submit transactions.
