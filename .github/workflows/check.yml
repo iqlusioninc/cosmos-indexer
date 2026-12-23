@@ -529,6 +529,7 @@ jobs:
           sha256sum --quiet -c SHA256SUMS
           grep -F "$GITHUB_SHA" BUILD.json
           test -x ./demo && test -s wallet/manifest.json
+          bin/cosmos-tx-gateway --help
           ./cosmos-self-relay --help
           INDEXER_PYTHON=/usr/bin/python3 ./lab gaia "$GAIAD" --full-sample
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6

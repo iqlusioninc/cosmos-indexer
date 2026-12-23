@@ -22,7 +22,8 @@ BINS = ["cosmos-"+b for b in ("edge","origin","source","audit","stream","adr038"
 FILES = [
     "LICENSE","LICENSE-APACHE","LICENSE-MIT","SECURITY.md","edge.proto","Cargo.toml","Cargo.lock","services/jetstream/Cargo.lock",
     "services/adr038/go.mod","services/adr038/go.sum","services/proofs/go.mod","services/proofs/go.sum",
-    "docs/linux.md","docs/operations.md","docs/protocol.md","docs/relay.md","docs/benchmarks.md","docs/sdk.md",
+    "docs/linux.md","docs/operations.md","docs/protocol.md","docs/relay.md","docs/benchmarks.md","docs/sdk.md","docs/routing.md",
+    "deploy/routing/cosmos-tx-gateway.service","deploy/routing/gateway.json.example","deploy/routing/routes.json.example",
     "examples/registry.json","examples/blocks.jsonl","examples/route.json","examples/public-sample.json",
     "examples/holder-sample.json","examples/authority.jsonl","docs/authority.md",
     "config/chains.json","config/routes.json","config/provenance.json",
@@ -111,7 +112,7 @@ def pack(root, tools, revision, output, with_wallet=False):
             add("BUILD.json",canonical(dict(version=version,commit=revision,platform="linux-amd64",
                       source="https://github.com/iqlusioninc/cosmos-indexer/tree/"+revision))+b"\n")
             guide = content(root,"docs/linux.md")
-            for doc in (b"relay.md", b"operations.md", b"sdk.md"):
+            for doc in (b"relay.md", b"operations.md", b"sdk.md", b"routing.md"):
                 guide = guide.replace(b"]("+doc, b"](docs/"+doc)
             add("README.md",guide)
             add("lab",LAUNCH,True)

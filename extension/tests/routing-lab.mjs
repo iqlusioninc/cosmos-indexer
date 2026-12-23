@@ -5,7 +5,7 @@ import {spawn,execFile,execFileSync} from "node:child_process";
 import {promisify} from "node:util";
 import {randomBytes,createHash,createHmac} from "node:crypto";
 import {once} from "node:events";
-import {mkdtempSync,writeFileSync,readFileSync,rmSync} from "node:fs";
+import {mkdtempSync,writeFileSync,readFileSync,renameSync,rmSync} from "node:fs";
 import {createServer as httpServer} from "node:http";
 import {createServer as h2} from "node:http2";
 import {get as tlsGet} from "node:https";
@@ -72,7 +72,7 @@ function auth(scope="relay"){
   const claims=["v1",scope,Math.floor(Date.now()/1000)+120,randomBytes(16).toString("hex")].join(".");
   return {Authorization:"Bearer "+claims+"."+createHmac("sha256",key).update(claims).digest("hex")};
 }
-async function setup({network,nodes,sentry,backup,ws}){
+async function setup({network,nodes,sentry,backup,ws,replica}){
   certs();
   const gateways=[];
   for(const [i,{address,rpc}] of nodes.entries()){
@@ -96,15 +96,28 @@ async function setup({network,nodes,sentry,backup,ws}){
     cutoff_margin_ms:ws?350:25,deadline_ms:1200,gateways,backup_sentries:backup?[backup]:[]
   }]});
   const port=await freePort(),api=local(port);
-  const edge=processFor("edge",["serve"],{EDGE_PORT:String(port),EDGE_DB:file("db"),EDGE_TX_ROUTES:routes,
-    EDGE_TOKEN_KEY_FILE:save("token",key.toString("hex")),EDGE_SENTRIES:json("sentries.json",{1:sentry})});
-  const started=await Promise.race([once(edge.stdout,"data"),once(edge,"close").then(()=>[])]);
-  assert.equal(String(started[0]).trim(),"0");
-  let seq=0n;
-  function heartbeat(){
-    const buf=Buffer.alloc(12);buf.writeBigUInt64BE(seq,4);edge.stdin.write(buf);
+  const options={EDGE_PORT:String(port),EDGE_TX_ROUTES:routes,EDGE_TOKEN_KEY_FILE:save("token",key.toString("hex")),
+    EDGE_SENTRIES:json("sentries.json",{1:sentry})};
+  let edge,seq=0n;
+  if(replica){
+    // Python supervises the real source, three brokers, writer and replica.
+    writeFileSync(replica+".tmp",JSON.stringify(options),{flag:"wx",mode:0o600});
+    renameSync(replica+".tmp",replica);
+    await until(async()=>fetch(api+"/healthz").then(r=>r.ok,()=>false),"replica did not sync",20000);
+  }else{
+    const invalid=JSON.parse(readFileSync(routes,"utf8"));
+    invalid.chains[0].backup_sentries=[sentry+"/"];
+    await assert.rejects(promisify(execFile)("target/debug/cosmos-edge",["serve"],{timeout:4000,
+      env:{PATH:process.env.PATH,...options,TOKIO_WORKER_THREADS:"2",EDGE_DB:file("invalid-db"),
+        EDGE_TX_ROUTES:json("duplicate.json",invalid)}}),/duplicate backup endpoint/);
+    edge=processFor("edge",["serve"],{...options,EDGE_DB:file("db")});
+    const started=await Promise.race([once(edge.stdout,"data"),once(edge,"close").then(()=>[])]);
+    assert.equal(String(started[0]).trim(),"0");
+    function heartbeat(){
+      const buf=Buffer.alloc(12);buf.writeBigUInt64BE(seq,4);edge.stdin.write(buf);
+    }
+    heartbeat();pulse=setInterval(heartbeat,600);
   }
-  heartbeat();pulse=setInterval(heartbeat,600);
   const metrics=async()=>await (await fetch(api+"/metrics")).text();
   const ready=(k,v=1)=>async()=> (await metrics()).includes('cosmos_edge_route_'+k+'{chain="1"} '+v+"\n");
   const stats=async()=>Object.fromEntries((await metrics()).split("\n").filter(line=>line.startsWith("cosmos_edge_route_")).map(l=>l.split(" ")));
@@ -256,7 +269,8 @@ async function gaia(){
   assert.equal(signed.length,6);
   const rpc=nodes[0].rpc;
   assert.equal(rpc,"http://127.0.0.1:26657");
-  const {client,stats}=await setup({network,nodes,sentry,ws:"ws://127.0.0.1:26657/websocket"});
+  assert.ok(process.argv[3],"run through tools/routing_gaia.py");
+  const {client,stats}=await setup({network,nodes,sentry,ws:"ws://127.0.0.1:26657/websocket",replica:process.argv[3]});
   const get=async path=>{
     const res=await fetch(rpc+path,{redirect:"error",signal:AbortSignal.timeout(3000)});
     if(!res.ok)return;
@@ -293,7 +307,9 @@ async function gaia(){
     }else if(mode==="fast")assert.equal(result.attempts,2);
     else assert.equal(result.accepted_by,"sentry");
     let h=opportunity.height;
-    const landed=await until(async()=>{
+    const included=client.inclusion(1,result.tx_hash,AbortSignal.timeout(15000))
+      .then(receipt=>({receipt,elapsed:performance.now()-start}));
+    const blockCheck=until(async()=>{
       const block=(await get("/block?height="+h))?.block;
       if(!block)return;
       const txs=block.data.txs??[];
@@ -302,19 +318,23 @@ async function gaia(){
       const results=await get("/block_results?height="+h);
       if(!results?.txs_results?.[index])return;
       assert.equal(Number(results.txs_results[index].code??0),0);
-      return {height:h,proposer:block.header.proposer_address.toLowerCase()};
+      return {height:h,index,proposer:block.header.proposer_address.toLowerCase()};
     },"receipt not found in finalized Gaia blocks",12000);
+    const [landed,{receipt,elapsed}]=await Promise.all([blockCheck,included]);
+    assert.equal(receipt.height,BigInt(landed.height));
+    assert.equal(receipt.index,landed.index);
+    assert.equal(receipt.code,0);
     if(mode==="proposer"){
       assert.equal(landed.height,Number(result.target_height));
       assert.equal(landed.proposer,hex(result.validator));
     }
     console.log("Gaia route",JSON.stringify({mode,late,requested:opportunity.height,target:Number(result.target_height),
-      included:landed.height,checkMs:+ms.toFixed(1),observedMs:+(performance.now()-start).toFixed(1)}));
+      included:landed.height,checkMs:+ms.toFixed(1),walletMs:+elapsed.toFixed(1)}));
   }
   assert.equal(targets.size,2);
   const m=await stats(),n=number(m,"predictions_checked_total");
   assert.ok(n>=4);assert.equal(number(m,"predictions_matched_total"),n);
-  console.log("Gaia with mempool gossip disabled: both validators, four exact proposer and height matches, six successful transactions,",n,"correct forecasts");
+  console.log("Gaia with mempool gossip disabled: both validators, four exact proposer and height matches, six successful transactions, six indexed wallet receipts,",n,"correct forecasts");
 }
 
 try {

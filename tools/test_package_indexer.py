@@ -55,6 +55,11 @@ class Bundle(unittest.TestCase):
                 self.assertEqual(names["lab"].mode,0o755)
                 self.assertEqual(names["demo"].mode,0o755)
                 self.assertEqual(names["cosmos-self-relay"].mode,0o755)
+                self.assertEqual(names["bin/cosmos-tx-gateway"].mode,0o755)
+                self.assertIn(b"](docs/routing.md)",bundle.extractfile(names["README.md"]).read())
+                for name in ("docs/routing.md","deploy/routing/cosmos-tx-gateway.service",
+                             "deploy/routing/gateway.json.example","deploy/routing/routes.json.example"):
+                    self.assertEqual(bundle.extractfile(names[name]).read(),(ROOT/name).read_bytes())
                 self.assertIn(b'$root/bin:',bundle.extractfile(names["cosmos-self-relay"]).read())
                 self.assertTrue(all(f.isfile() for f in names.values()))
                 manifest=bundle.extractfile(names.pop("SHA256SUMS")).read().decode()

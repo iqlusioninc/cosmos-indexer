@@ -120,7 +120,7 @@ impl TxRouter {
                 "invalid gateway or backup count"
             );
             let mut peers = HashMap::new();
-            let mut urls = HashSet::new();
+            let mut urls = HashSet::from([primary.origin().clone()]);
             let deadline = Duration::from_millis(c.deadline_ms);
             for g in c.gateways {
                 ensure!(

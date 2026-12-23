@@ -304,6 +304,8 @@ Configure [the challenge Worker](../deploy/issuer) using `wrangler.example.toml`
 
 Use `ALLOW_RELAY=false` and omit `EDGE_SENTRIES` until transaction handling has passed review. To opt in, supply a local file mapping numeric IDs to pinned gRPC origins such as `{"1":"http://127.0.0.1:9090"}`, permit relay tokens at the issuer and install protected private tunnels to the right sentries. A relay token enables generic signed transaction forwarding for configured networks. Keep independent admission controls at sentries.
 
+For [direct delivery to enrolled validators](routing.md), set `EDGE_TX_ROUTES` to a separate private router config after verifying the sentry mapping. Keep both transaction POST paths, simulation and the receipt stream out of caches and access-body logs. Disable automatic POST retries. Keep receipt streams on the admitting replica when possible. The portfolio remains readable without the router or gateways.
+
 ```sh
 ansible-playbook -i "$INVENTORY" deploy/ansible/site.yml --limit aggregators
 ansible-playbook -i "$INVENTORY" deploy/ansible/site.yml --limit replicas

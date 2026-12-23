@@ -112,6 +112,35 @@ Pass `{remember: true}` as the last argument of the reader's signature methods t
 
 ADR-036 supports Cosmos secp256k1 and `sign/MsgSignData` here. The signature itself contains no trusted network, origin or timestamp. Independently validate the challenge, expiry and expected application. Key bindings rely on the indexer's account state. The verifier never sends a signature or message to the indexer.
 
+## Route a signed transaction
+
+Use `openBroadcaster` separately from the reader. Supply the trusted API origin and a short-lived relay token. The caller signs locally, reviews the exact bytes and approves each broadcast. This example assumes a single 64- or 65-byte signature. Simulation replaces it with zeros before contacting the primary sentry. The transaction contents, public key and fee are still visible.
+
+```js
+import {openBroadcaster, hex} from "@iqlusion/cosmos-edge"
+
+const tx = openBroadcaster({
+  api,
+  authorize: async () => ({Authorization: "Bearer " + await getRelayToken()})
+})
+
+async function send(chainId, signedBytes, approve, signal) {
+  const raw = Uint8Array.from(signedBytes)
+  const estimate = await tx.simulate(chainId, raw, signal)
+  const hash = hex(new Uint8Array(await crypto.subtle.digest("SHA-256", raw)))
+  if (!await approve({chainId, hash, estimate, delivery: "fast"})) return
+  // Keep the hash available to the user even if a network request fails.
+  const receipt = await tx.broadcast(chainId, raw, "fast", signal)
+  if (receipt.code !== 0) throw new Error("CheckTx rejected with code " + receipt.code)
+  const result = await tx.inclusion(chainId, receipt.tx_hash, signal)
+  return {hash, receipt, height: result.height, executionCode: result.code}
+}
+```
+
+`fast` sends to the primary sentry and an eligible proposer. `reliable` can also send to a following validator and backup sentries. `sentry` uses only the primary. `proposer` requires direct delivery to one enrolled validator and fails without a sentry fallback. Any recipient can gossip signed bytes. The SDK never automatically retries a submission or sends it to the read backup.
+
+The receipt identifies the first accepting path. Wait for `executionCode === 0` before reporting successful execution. The inclusion stream depends on the admitting replica tracking and indexing the transaction. An unavailable stream, timeout or disconnect leaves the result unknown. Look up the original hash in history or at an independent node before considering a retry. Aborting a request cannot recall a signed transaction.
+
 ## Interpret the data
 
 * Preserve cursors, heights and monetary values as integers. `unsigned` converts the unsigned amount bytes to a `bigint`. `formatUnits` is for display. Keep bank assets and exchange collateral separate.
