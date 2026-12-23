@@ -1,7 +1,8 @@
 // Real edge, real mTLS gateways. By default all consensus and transaction
 // handlers are synthetic. tools/routing_gaia.py supplies disposable Gaia nodes.
 import assert from "node:assert/strict";
-import {spawn,execFileSync} from "node:child_process";
+import {spawn,execFile,execFileSync} from "node:child_process";
+import {promisify} from "node:util";
 import {randomBytes,createHash,createHmac} from "node:crypto";
 import {once} from "node:events";
 import {mkdtempSync,writeFileSync,readFileSync,rmSync} from "node:fs";
@@ -79,6 +80,13 @@ async function setup({network,nodes,sentry,backup,ws}){
     const port=await freePort();
     const config=json("gateway"+i+".json",{network,listen:"127.0.0.1:"+port,validator:address,comet:rpc,
       client_ca_pem:file("ca.pem"),server_pem:file("server.pem"),requests_per_second:50,max_block_age_ms:20000});
+    const check=path=>promisify(execFile)("target/debug/cosmos-tx-gateway",["--check",path],{
+      env:{PATH:process.env.PATH,TOKIO_WORKER_THREADS:"2"},timeout:5000});
+    assert.match((await check(config)).stdout,/Active validator verified at height [1-9]/);
+    if(i===0){
+      const incorrect=json("wrong-id.json",{...JSON.parse(readFileSync(config,"utf8")),validator:nodes[1].address});
+      await assert.rejects(check(incorrect),/expected active local validator/);
+    }
     processFor("tx-gateway",[config],{});
     gateways.push({validator:address,origin:"https://127.0.0.1:"+port,ca_pem:file("ca.pem")});
   }

@@ -26,16 +26,29 @@ export async function checkRelay(page,api){
     fee:{amount:"1999",denom:"uatom",gas_limit:"500000"}};
   const signed=await signRelay(plan,auth(),7n,async()=>new Uint8Array(64).fill(8));
   const digest=createHash("sha256").update(signed).digest();
-  const calls=[];
+  const calls=[],modes=[];
   const reply=async route=>{
     const r=route.request(),kind=new URL(r.url()).pathname;
     const tx=decode("TxRequest",r.postDataBuffer());
+    modes.push(tx.delivery);
     calls.push([kind,tx.chain_id,Buffer.from(tx.tx_bytes).toString("base64")]);
-    const result=encode("TxResult",{gas_used:250000n,tx_hash:digest});
+    const result=encode("TxResult",{gas_used:250000n,tx_hash:digest,...(tx.delivery===3?
+      {accepted_by:"proposer",validator:new Uint8Array(20).fill(34),target_height:99n,attempts:1}:{})});
     await route.fulfill({contentType:"application/x-protobuf",body:Buffer.from(result)});
   };
   await page.route(api+"/v1/simulate",reply);
   await page.route(api+"/v1/broadcast",reply);
+  await page.route(api+"/v1/broadcast/direct",reply);
+  let included;
+  const gate=new Promise(resolve=>{included=resolve;});
+  await page.route(api+"/v1/tx/stream",async route=>{
+    const locator=decode("TxWatchRequest",route.request().postDataBuffer());
+    assert.equal(locator.chain_id,1);
+    assert.deepEqual(Buffer.from(locator.tx_hash),digest);
+    await gate;
+    const info=encode("TxSummary",{chain_id:1,height:99n,tx_hash:digest});
+    await route.fulfill({contentType:"text/event-stream",body:"event: included\ndata: "+Buffer.from(info).toString("base64")+"\n\n"});
+  });
   await page.click("[data-page=relay]");
   assert.equal(await page.getAttribute("#open-tab","href"),"popup.html#relay");
   const planText=JSON.stringify(plan);
@@ -54,6 +67,7 @@ export async function checkRelay(page,api){
   assert.deepEqual(calls,[]);
   await page.click("#simulate");
   await page.locator("#send").waitFor({timeout:5000});
+  assert.equal(await page.inputValue("#delivery"),"fast");
   assert.deepEqual(calls,[["/v1/simulate",1,Buffer.from(forSimulation(signed)).toString("base64")]]);
   await page.fill("#plan",JSON.stringify({...plan,fee:{...plan.fee,amount:"2"}}));
   assert.equal(await page.isVisible("#send"),false);
@@ -63,13 +77,21 @@ export async function checkRelay(page,api){
   await page.fill("#plan",planText);
   await page.click("#review .primary");
   await page.click("#simulate");
+  await page.selectOption("#delivery","proposer");
+  assert.match(await page.locator("#delivery-hint").innerText(),/share your transaction publicly/);
   await page.click("#send");
   await page.getByText(/inclusion pending/).waitFor({timeout:3000});
+  assert.match(await page.locator("#receipt").innerText(),/proposer .*height 99/);
+  included();
+  await page.getByText(/Transaction included at height 99/).waitFor({timeout:3000});
   assert.equal(calls.length,3);
-  assert.deepEqual(calls[2],["/v1/broadcast",1,txText]);
+  assert.deepEqual(calls[2],["/v1/broadcast/direct",1,txText]);
+  assert.deepEqual(modes,[0,0,3]);
   assert.equal(await page.inputValue("#signed"),"");
   assert.equal(await page.isVisible("#send"),false);
   await page.unroute(api+"/v1/simulate",reply);
   await page.unroute(api+"/v1/broadcast",reply);
+  await page.unroute(api+"/v1/broadcast/direct",reply);
+  await page.unroute(api+"/v1/tx/stream");
   console.log("Local relay review, fee mismatch, masked simulation and explicit synthetic broadcast passed");
 }

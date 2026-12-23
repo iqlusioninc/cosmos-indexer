@@ -1,0 +1,24 @@
+{
+  "client_pem": "/etc/cosmos-indexer/router.pem",
+  "chains": [
+    {
+      "chain_id": 1,
+      "network": "cosmoshub-4",
+      "comet": "http://127.0.0.1:26657",
+      "websocket": "ws://127.0.0.1:26657/websocket",
+      "poll_ms": 200,
+      "freshness_ms": 1000,
+      "max_block_age_ms": 20000,
+      "cutoff_margin_ms": 125,
+      "deadline_ms": 1000,
+      "gateways": [
+        {
+          "validator": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "origin": "https://127.0.0.1:19443",
+          "ca_pem": "/etc/cosmos-indexer/validator-a-ca.pem"
+        }
+      ],
+      "backup_sentries": ["http://127.0.0.1:19090"]
+    }
+  ]
+}

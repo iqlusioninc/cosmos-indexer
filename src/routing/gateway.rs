@@ -66,16 +66,17 @@ struct Gateway {
     validator: Address,
     rpc: Rpc,
     budget: Mutex<(Instant, u32)>,
+    probes: Mutex<(Instant, u32)>,
     admissions: Arc<Admissions>,
 }
 
 impl Gateway {
-    fn permit(&self) -> bool {
-        let mut budget = self.budget.lock().unwrap();
+    fn permit(window: &Mutex<(Instant, u32)>, limit: u32) -> bool {
+        let mut budget = window.lock().unwrap();
         if budget.0.elapsed() >= Duration::from_secs(1) {
             *budget = (Instant::now(), 0);
         }
-        if budget.1 >= self.config.requests_per_second {
+        if budget.1 >= limit {
             return false;
         }
         budget.1 += 1;
@@ -129,6 +130,9 @@ impl Gateway {
 }
 
 async fn ready(State(g): State<Arc<Gateway>>) -> Result<Json<Ready>, StatusCode> {
+    if !Gateway::permit(&g.probes, 128) {
+        return Err(StatusCode::TOO_MANY_REQUESTS);
+    }
     let height = g.tip().await.map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     Ok(Json(Ready {
         network: g.config.network.clone(),
@@ -141,7 +145,7 @@ async fn submit(
     State(g): State<Arc<Gateway>>,
     raw: Bytes,
 ) -> Result<impl IntoResponse, StatusCode> {
-    if !g.permit() {
+    if !Gateway::permit(&g.budget, g.config.requests_per_second) {
         return Err(StatusCode::TOO_MANY_REQUESTS);
     }
     let request = GatewayRequest::decode(raw).map_err(|_| StatusCode::BAD_REQUEST)?;
@@ -202,7 +206,7 @@ fn identity(config: &Config) -> Result<TlsAcceptor> {
     Ok(TlsAcceptor::from(Arc::new(server)))
 }
 
-pub async fn serve(config: Config) -> Result<()> {
+fn prepare(config: Config) -> Result<(Arc<Gateway>, TlsAcceptor)> {
     let comet = comet::endpoint(&config.comet)?;
     ensure!(
         matches!(comet.host_str(), Some("127.0.0.1" | "[::1]")),
@@ -221,14 +225,27 @@ pub async fn serve(config: Config) -> Result<()> {
     let validator = comet::address(&config.validator)?;
     let rpc = Rpc::new(&config.comet, Duration::from_millis(1500))?;
     let tls = identity(&config)?;
-    let socket = TcpListener::bind(config.listen).await?;
     let gateway = Arc::new(Gateway {
         config,
         rpc,
         validator,
         budget: Mutex::new((Instant::now(), 0)),
+        probes: Mutex::new((Instant::now(), 0)),
         admissions: Admissions::new(64),
     });
+    Ok((gateway, tls))
+}
+
+/// Read-only startup check for the gateway identity and local RPC. Never
+/// binds a port, opens a keyring or submits a transaction.
+pub async fn check(config: Config) -> Result<u64> {
+    let (gateway, _) = prepare(config)?;
+    gateway.tip().await
+}
+
+pub async fn serve(config: Config) -> Result<()> {
+    let (gateway, tls) = prepare(config)?;
+    let socket = TcpListener::bind(gateway.config.listen).await?;
     let app = Router::new()
         .route("/v1/ready", get(ready))
         .route("/v1/tx", post(submit))

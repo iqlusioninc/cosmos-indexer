@@ -323,6 +323,7 @@ export class Client {
       cache:"no-store",credentials:"omit",redirect:"error",referrerPolicy:"no-referrer",
       headers:{"Content-Type":"application/x-protobuf",Accept:"text/event-stream",...headers}
     });
+    check(response.ok,"HTTP "+response.status);
     for await(const {event,data} of events(response,6000)){
       check(event==="included","Unexpected receipt event");
       const tx=decode("TxSummary",fromBase64(data));
