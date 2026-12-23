@@ -50,34 +50,6 @@ jobs:
         run: cargo test --locked --bin cosmos-edge accelerated_chain_time -- --ignored --nocapture
       - name: Track a raw finalized Base burn through Iris, Injective and Osmosis over loopback
         run: cargo test --locked --test origin finalized_source_to_cosmos -- --ignored
-      - name: Check a finalized Base burn against Circle Iris and Injective mainnet
-        if: contains(github.event.head_commit.message, '[cctp]')
-        timeout-minutes: 2
-        env:
-          EVM_RPC: https://sentry.evm-rpc.injective.network/
-          SOURCE_RPC: https://mainnet.base.org
-        run: target/debug/cosmos-source audit-cctp 0x7c4fcfa775779551731ddfc339aed5de995904daced4041f5e6b5c6318f65cb1
-      - name: Replay two public Cosmos Hub blocks and compare bank state
-        if: contains(github.event.head_commit.message, '[blocks]')
-        timeout-minutes: 3
-        env:
-          SOURCE_RPC: https://rpc.cosmos.directory/cosmoshub
-        run: target/debug/cosmos-source audit-block config/chains.json 1
-      - name: Report public block coverage across the candidate networks
-        if: contains(github.event.head_commit.message, '[networks]')
-        timeout-minutes: 30
-        run: python3 tools/audit_networks.py --directory --report-only
-      - name: Check recent bank activity with selected Chain Registry endpoints
-        if: contains(github.event.head_commit.message, '[resample]')
-        timeout-minutes: 15
-        run: python3 tools/audit_networks.py --endpoints examples/public-sample.json --active --report-only
-      - name: Reconcile a recent public Hub to Osmosis packet against committed balances
-        if: contains(github.event.head_commit.message, '[ibc-mainnet]')
-        timeout-minutes: 5
-        env:
-          SOURCE_RPC: https://rpc.cosmoshub-main.ccvalidators.com
-          DESTINATION_RPC: https://rpc.osmosis.zone
-        run: python3 tools/ibc_sample.py 1 channel-141
       - name: Read full portfolios during writes and active SSE subscriptions
         run: |
           ulimit -Sn 4096
@@ -126,6 +98,40 @@ jobs:
             target/cosmos-indexer-costs.html
           if-no-files-found: error
           retention-days: 14
+      # Public endpoints may be unavailable. Run optional read-only checks
+      # after all deterministic tests and demo packaging have completed.
+      - name: Check a finalized Base burn against Circle Iris and Injective mainnet
+        if: contains(github.event.head_commit.message, '[cctp]')
+        timeout-minutes: 2
+        env:
+          EVM_RPC: https://sentry.evm-rpc.injective.network/
+          SOURCE_RPC: https://mainnet.base.org
+        run: target/debug/cosmos-source audit-cctp 0x7c4fcfa775779551731ddfc339aed5de995904daced4041f5e6b5c6318f65cb1
+      - name: Replay two public Cosmos Hub blocks and compare bank state
+        if: contains(github.event.head_commit.message, '[blocks]')
+        timeout-minutes: 3
+        env:
+          SOURCE_RPC: https://rpc.cosmos.directory/cosmoshub
+        run: target/debug/cosmos-source audit-block config/chains.json 1
+      - name: Report public block coverage across the candidate networks
+        if: contains(github.event.head_commit.message, '[networks]')
+        timeout-minutes: 30
+        run: python3 tools/audit_networks.py --directory --report-only
+      - name: Check recent bank activity with selected Chain Registry endpoints
+        if: contains(github.event.head_commit.message, '[resample]')
+        timeout-minutes: 15
+        run: python3 tools/audit_networks.py --endpoints examples/public-sample.json --active --report-only
+      - name: Check quieter networks using funded accounts if needed
+        if: contains(github.event.head_commit.message, '[holders]')
+        timeout-minutes: 8
+        run: python3 tools/audit_networks.py --endpoints examples/holder-sample.json --with-holders --report-only
+      - name: Reconcile a recent public Hub to Osmosis packet against committed balances
+        if: contains(github.event.head_commit.message, '[ibc-mainnet]')
+        timeout-minutes: 5
+        env:
+          SOURCE_RPC: https://rpc.cosmoshub-main.ccvalidators.com
+          DESTINATION_RPC: https://rpc.osmosis.zone
+        run: python3 tools/ibc_sample.py 1 channel-141
 
   capacity:
     if: contains(github.event.head_commit.message, '[capacity]')

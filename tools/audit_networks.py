@@ -36,6 +36,7 @@ def directory(config=CONFIG):
 def classify(message):
     for text, cause in (
         ("wallet and bank disagree", "balance_mismatch"),
+        ("holder and bank disagree", "balance_mismatch"),
         ("unexpected RPC network", "wrong_network"),
         ("node is catching up", "catching_up"),
         ("noncontiguous blocks", "parent_mismatch"),
@@ -48,6 +49,12 @@ def classify(message):
         ("error sending request", "transport_error"),
         ("failed to lookup address", "transport_error"),
         ("error decoding response body", "invalid_response"),
+        ("holder query failed", "holder_query_failed"),
+        ("block decoding failed", "block_decode_failed"),
+        ("bank event decoding failed", "bank_event_failed"),
+        ("bank observation failed", "bank_observation_failed"),
+        ("wallet replay failed", "replay_failed"),
+        ("missing parent hash", "missing_parent"),
     ):
         if text in message:
             return cause
@@ -77,12 +84,16 @@ def sample(binary, config, chain, endpoint):
     if result.returncode:
         return {"chain_id":chain,"status":classify(result.stderr.decode(errors="replace"))}
     fields = json.loads(result.stdout)
-    if (fields.get("chain_id") != chain or any(type(fields.get(k)) is not int or fields[k]<0 for k in COUNTS)
+    selection = fields.get("selection","events")
+    if (selection not in ("events","holders") or selection=="holders" and endpoint.get("height")!="holders"
+            or fields.get("chain_id") != chain or any(type(fields.get(k)) is not int or fields[k]<0 for k in COUNTS)
             or fields["bank_keys_sampled"] != min(fields["bank_keys_seen"],2)
             or fields["balance_comparisons"] != fields["bank_keys_sampled"] * 2):
         raise ValueError("unexpected audit result")
-    return {**{k:fields[k] for k in COUNTS},
-            "status":"matched" if fields["balance_comparisons"] else "no_bank_events"}
+    status = "matched" if fields["balance_comparisons"] else "no_bank_events"
+    if selection=="holders":
+        status = "matched_holders" if fields["balance_comparisons"] else "no_holders"
+    return {**{k:fields[k] for k in COUNTS}, "status":status}
 
 
 def main():
@@ -93,7 +104,9 @@ def main():
     cli.add_argument("--config",type=Path,default=CONFIG)
     cli.add_argument("--bin",type=Path,default=ROOT/"target/debug/cosmos-source")
     cli.add_argument("--report-only",action="store_true",help="allow unavailable networks and blocks with no bank events")
-    cli.add_argument("--active",action="store_true",help="prefer a recent block with indexed bank activity")
+    pick = cli.add_mutually_exclusive_group()
+    pick.add_argument("--active",action="store_true",help="prefer the busiest of 20 recent confirmed blocks")
+    pick.add_argument("--with-holders",action="store_true",help="as --active, also check holders when there are no bank events")
     cli.add_argument("ids",type=int,nargs="*",help="subset of IDs, default all configured targets")
     args = cli.parse_args()
     targets = (directory(args.config) if args.directory else
@@ -107,14 +120,15 @@ def main():
         if i and args.directory:
             time.sleep(2)
         endpoint = dict(targets[chain])
-        if args.active:
-            endpoint.setdefault("height","active")
+        if args.active or args.with_holders:
+            endpoint.setdefault("height","holders" if args.with_holders else "active")
         report = sample(args.bin,args.config,chain,endpoint)
         counts[report["status"]] += 1
         total += report.get("balance_comparisons",0)
         print(json.dumps(report,sort_keys=True),flush=True)
     print(json.dumps({"selected":len(ids),"balance_comparisons":total,"results":dict(counts)},sort_keys=True))
-    if counts["matched"]!=len(ids) and (not args.report_only or not counts["matched"] or
+    matched = counts["matched"] + counts["matched_holders"]
+    if matched!=len(ids) and (not args.report_only or not matched or
             any(counts[k] for k in ("balance_mismatch","parent_mismatch","height_mismatch"))):
         raise SystemExit(1)
 

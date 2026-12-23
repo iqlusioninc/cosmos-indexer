@@ -31,7 +31,7 @@ async fn main() -> Result<()> {
     if mode == "audit-block" {
         ensure!(
             (4..=5).contains(&args().len()),
-            "expected audit-block REGISTRY CHAIN_ID [HEIGHT | active]"
+            "expected audit-block REGISTRY CHAIN_ID [HEIGHT | active | holders]"
         );
         let registry = Registry::load(Path::new(&args().nth(2).unwrap()))?;
         let grpc = var("SOURCE_GRPC")

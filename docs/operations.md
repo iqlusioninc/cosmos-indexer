@@ -152,7 +152,13 @@ For a fleet, run `python3 tools/audit_networks.py --endpoints targets.local.json
 
 For a small public sample, `python3 tools/audit_networks.py --directory 1 2` selects the Hub and Osmosis through [Cosmos Directory](https://github.com/eco-stake/cosmos-directory). Omitting the IDs requests each candidate sequentially. The proxy may select different nodes for different calls. Use `--report-only` to collect partial coverage. Balance, parent and height mismatches still fail, as does a run with no matched balances. Check the per-chain status and repeat failed probes on trusted infrastructure before enabling a profile.
 
-Use `--active` on the fleet command or `active` in place of the height on `audit-block` to prefer a recent block with a successful bank event. The lookup limits its search to 1,000 heights. If the node has no transaction index, the check uses the confirmed tip sample. An explicit height in an endpoint file takes precedence. The [public sample file](../examples/public-sample.json) lists alternative RPCs from the [Chain Registry](https://github.com/cosmos/chain-registry). Check endpoint availability and usage policies before running it. Do not rely on these nodes for a production seed.
+Use `--active` on the fleet command or `active` in place of the height on `audit-block` to prefer the busiest of 20 confirmed blocks. This uses a single [CometBFT header page](https://github.com/cometbft/cometbft/blob/v0.38.19/rpc/core/blocks.go) and works without a transaction index. When metadata is unavailable, it keeps the normal confirmed tip sample. An explicit height in an endpoint file takes precedence. The [public sample file](../examples/public-sample.json) lists alternative RPCs from the [Chain Registry](https://github.com/cosmos/chain-registry). Check endpoint availability and usage policies before running it. Do not rely on these nodes for a production seed.
+
+For a quiet network use `--with-holders` or `holders`. If that block contains no bank keys, the checker asks the [SDK bank service](https://github.com/cosmos/cosmos-sdk/blob/v0.50.13/proto/cosmos/bank/v1beta1/query.proto) for up to two holders of the configured bond denom at the same height. Each must have a positive balance matching the reference query. Both heights still go through the raw KV, reducer and wallet checks. The report distinguishes `matched_holders` from event-selected `matched` samples. The first page is biased by address order. Holders may include modules, and no balance change is required.
+
+```sh
+python3 tools/audit_networks.py --endpoints examples/holder-sample.json --with-holders --report-only
+```
 
 ### Audit a historical CCTP transfer
 

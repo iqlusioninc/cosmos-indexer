@@ -53,3 +53,10 @@ class PublicSamples(unittest.TestCase):
         fields.update(bank_keys_sampled=2,balance_comparisons=4)
         run.return_value=CompletedProcess([],0,json.dumps(fields),b"")
         self.assertEqual(audit.sample("source",audit.CONFIG,1,endpoint)["status"],"matched")
+        fields.update(selection="holders")
+        run.return_value=CompletedProcess([],0,json.dumps(fields),b"")
+        with self.assertRaises(ValueError):
+            audit.sample("source",audit.CONFIG,1,endpoint)
+        endpoint["height"]="holders"
+        self.assertEqual(audit.sample("source",audit.CONFIG,1,endpoint)["status"],"matched_holders")
+        self.assertEqual(audit.classify("wallet replay failed: holder and bank disagree"),"balance_mismatch")

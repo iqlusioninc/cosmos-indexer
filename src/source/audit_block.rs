@@ -27,6 +27,7 @@ pub struct Report {
     pub journey_updates: usize,
     pub block_events: usize,
     pub bank_keys_seen: usize,
+    pub selection: &'static str,
     pub bank_keys_sampled: usize,
     pub balance_comparisons: usize,
     pub reference: &'static str,
@@ -34,7 +35,7 @@ pub struct Report {
 }
 
 // cosmos.bank.v1beta1.Query/Balance over ABCI for providers without native
-// gRPC. Only addresses already present in public bank events are supplied.
+// gRPC. Candidates come from public events or a small page of bank holders.
 #[derive(Message)]
 struct BalanceQuery {
     #[prost(string, tag = "1")]
@@ -49,7 +50,35 @@ struct BalanceResponse {
     balance: Option<Coin>,
 }
 
-fn amount(row: &Value, height: u64, denom: &str) -> Result<Vec<u8>> {
+#[derive(Message)]
+struct OwnersQuery {
+    #[prost(string, tag = "1")]
+    denom: String,
+    #[prost(message, optional, tag = "2")]
+    pagination: Option<Limit>,
+}
+
+#[derive(Message)]
+struct Limit {
+    #[prost(uint64, tag = "3")]
+    limit: u64,
+}
+
+#[derive(Message)]
+struct OwnersPage {
+    #[prost(message, repeated, tag = "1")]
+    entries: Vec<Owner>,
+}
+
+#[derive(Message, Clone)]
+struct Owner {
+    #[prost(string, tag = "1")]
+    address: String,
+    #[prost(message, optional, tag = "2")]
+    balance: Option<Coin>,
+}
+
+fn bank_response(row: &Value, height: u64) -> Result<Vec<u8>> {
     ensure!(
         row.is_object()
             && row.get("code").is_none_or(|v| v.as_u64() == Some(0))
@@ -60,16 +89,45 @@ fn amount(row: &Value, height: u64, denom: &str) -> Result<Vec<u8>> {
                 == height,
         "bank query failed or changed height"
     );
-    let bytes = STANDARD.decode(
+    Ok(STANDARD.decode(
         row["value"]
             .as_str()
             .context("missing bank query response")?,
-    )?;
+    )?)
+}
+
+fn amount(row: &Value, height: u64, denom: &str) -> Result<Vec<u8>> {
+    let bytes = bank_response(row, height)?;
     let balance = BalanceResponse::decode(&bytes[..])?
         .balance
         .context("missing bank coin")?;
     ensure!(balance.denom == denom, "different bank denomination");
     project::parse_integer(&balance.amount)
+}
+
+fn holder_keys(
+    chain: &Chain,
+    row: &Value,
+    height: u64,
+) -> Result<std::collections::BTreeMap<Vec<u8>, Vec<u8>>> {
+    let page = OwnersPage::decode(&bank_response(row, height)?[..])?;
+    ensure!(page.entries.len() <= SAMPLE, "oversized holder page");
+    let mut amounts = std::collections::BTreeMap::new();
+    for owner in page.entries {
+        let address = chain.raw(&owner.address)?;
+        if chain.ignored(&address) {
+            continue;
+        }
+        let key = native::balance_key(&address, &chain.bond);
+        let coin = owner.balance.context("missing holder balance")?;
+        let value = project::parse_integer(&coin.amount)?;
+        ensure!(
+            coin.denom == chain.bond && value.iter().any(|&x| x != 0),
+            "invalid holder balance"
+        );
+        ensure!(amounts.insert(key, value).is_none(), "duplicate holder");
+    }
+    Ok(amounts)
 }
 
 struct Source<'a> {
@@ -79,6 +137,22 @@ struct Source<'a> {
 }
 
 impl Source<'_> {
+    async fn holders(
+        &self,
+        chain: &Chain,
+        height: u64,
+    ) -> Result<std::collections::BTreeMap<Vec<u8>, Vec<u8>>> {
+        let request = OwnersQuery {
+            denom: chain.bond.clone(),
+            pagination: Some(Limit {
+                limit: SAMPLE as u64,
+            }),
+        };
+        let params = json!({"path":"/cosmos.bank.v1beta1.Query/DenomOwners",
+            "height":height.to_string(), "data":hex::encode_upper(request.encode_to_vec()), "prove":false});
+        let response = json_rpc(&self.http, self.url, "abci_query", params).await?;
+        holder_keys(chain, &response["response"], height)
+    }
     async fn balance(&self, address: String, denom: &str, height: u64) -> Result<Vec<u8>> {
         if let Some(node) = self.grpc {
             let coins = node.all_balances(address, height).await?;
@@ -103,7 +177,8 @@ impl Source<'_> {
             .context("missing parent hash")?
             .to_ascii_lowercase();
         Ok((
-            comet::decode(chain, height, &data, &results, legacy)?,
+            comet::decode(chain, height, &data, &results, legacy)
+                .context("block decoding failed")?,
             parent,
         ))
     }
@@ -263,38 +338,37 @@ impl Replay {
     }
 }
 
-fn indexed_height(result: &Value, last: u64) -> Option<u64> {
-    result["txs"]
+// Pick the busiest confirmed block from one page of 20 headers. A broad
+// tx_search with EXISTS can scan the full event index even with a height
+// constraint. Metadata supplies a height only. Always fetch the actual
+// block and results and check the pair again with the normal decoder.
+fn busiest(result: &Value, chain: &Chain, last: u64) -> Option<u64> {
+    result["block_metas"]
         .as_array()?
         .iter()
-        .filter_map(|t| {
-            let h = t["height"].as_str()?.parse::<u64>().ok()?;
-            let row = &t["tx_result"];
-            let valid = h >= 2
-                && h <= last
-                && last - h < 1000
-                && row.get("code").is_none_or(|v| v.as_u64() == Some(0))
-                && row["events"]
-                    .as_array()?
-                    .iter()
-                    .any(|e| matches!(e["type"].as_str(), Some("coin_received" | "coin_spent")));
-            valid.then_some(h)
+        .filter_map(|item| {
+            let header = &item["header"];
+            let height = header["height"].as_str()?.parse::<u64>().ok()?;
+            let n = &item["num_txs"];
+            let count = n.as_u64().or_else(|| n.as_str()?.parse::<u64>().ok())?;
+            (header["chain_id"] == chain.network
+                && count > 0
+                && height >= 2
+                && height <= last
+                && last - height < 20)
+                .then_some((count, height))
         })
         .max()
+        .map(|(_, h)| h)
 }
 
-async fn recent_bank_block(source: &Source<'_>, tip: u64) -> u64 {
-    // One optional lookup. An absent or disabled index leaves the normal
-    // confirmed tip sample in place. Never trust indexed amount data.
-    let query = format!(
-        "tx.height > {} AND tx.height <= {tip} AND coin_received.receiver EXISTS",
-        tip.saturating_sub(1000)
-    );
-    let params = json!({"query":query,"order_by":"desc","page":"1","per_page":"3","prove":false});
-    json_rpc(&source.http, source.url, "tx_search", params)
+async fn recent_block(source: &Source<'_>, chain: &Chain, tip: u64) -> u64 {
+    let params =
+        json!({"minHeight":tip.saturating_sub(19).max(2).to_string(), "maxHeight":tip.to_string()});
+    json_rpc(&source.http, source.url, "blockchain", params)
         .await
         .ok()
-        .and_then(|result| indexed_height(&result, tip))
+        .and_then(|result| busiest(&result, chain, tip))
         .unwrap_or(tip)
 }
 
@@ -314,23 +388,36 @@ pub async fn check(
     };
     let status = json_rpc(&source.http, url, "status", json!({})).await?;
     let requested = match target {
-        None | Some("active") => None,
-        Some(h) => Some(h.parse::<u64>().context("expected a height or active")?),
+        None | Some("active" | "holders") => None,
+        Some(h) => Some(
+            h.parse::<u64>()
+                .context("expected a height, active or holders")?,
+        ),
     };
     let (mut height, legacy) = select_height(&status, &chain, requested, encoding)?;
-    if target == Some("active") {
-        height = recent_bank_block(&source, height).await;
+    if matches!(target, Some("active" | "holders")) {
+        height = recent_block(&source, &chain, height).await;
     }
     let (latest, parent) = source.block(&chain, height, legacy).await?;
     let (previous, _) = source.block(&chain, height - 1, legacy).await?;
     ensure!(previous.hash == parent, "noncontiguous blocks from RPC");
-    let mut keys = native::audit_keys(&chain, &latest)?;
+    let mut keys = native::audit_keys(&chain, &latest).context("bank event decoding failed")?;
+    let use_holders = keys.is_empty() && target == Some("holders");
+    let mut holders = Default::default();
+    if use_holders {
+        holders = source
+            .holders(&chain, height)
+            .await
+            .context("holder query failed")?;
+        keys.extend(holders.keys().cloned());
+    }
     let mut report = Report {
         chain_id: id,
         height,
         transactions: latest.executions.len() + previous.executions.len(),
         block_events: latest.events.len() + previous.events.len(),
         bank_keys_seen: keys.len(),
+        selection: if use_holders { "holders" } else { "events" },
         bank_keys_sampled: 0,
         balance_comparisons: 0,
         journey_updates: 0,
@@ -354,10 +441,22 @@ pub async fn check(
         let h = block.height;
         let mut samples = vec![];
         for key in &keys {
-            let row = Observation::read(&source, &chain, h, key).await?;
+            let row = Observation::read(&source, &chain, h, key)
+                .await
+                .context("bank observation failed")?;
+            if h == height
+                && let Some(balance) = holders.get(key)
+            {
+                ensure!(
+                    *balance == row.expected,
+                    "holder and bank disagree at height {h}"
+                );
+            }
             samples.push(row);
         }
-        report.journey_updates += replay.commit(block, &samples)?;
+        report.journey_updates += replay
+            .commit(block, &samples)
+            .context("wallet replay failed")?;
         report.balance_comparisons += samples.len();
     }
     Ok(report)
@@ -382,13 +481,44 @@ mod tests {
     }
 
     #[test]
-    fn index_only_selects_successful_bank_activity_in_the_requested_window() {
-        let tx = |h: u64, code: u32, kind: &str| json!({"height":h.to_string(),"tx_result":{"code":code,"events":[{"type":kind}]}});
-        let index = json!({"txs":[tx(2100,0,"coin_received"),tx(1000,0,"coin_spent"),
-                        tx(1990,1,"coin_received"),tx(1950,0,"delegate")]});
-        assert_eq!(indexed_height(&index, 2000), None);
-        let index = json!({"txs":[tx(1950,0,"coin_received"),tx(1980,0,"coin_spent")]});
-        assert_eq!(indexed_height(&index, 2000), Some(1980));
+    fn bounded_metadata_selection_rejects_wrong_chain_or_height() {
+        let block = |h: u64, n: Value, chain: &str| json!({"header":{"chain_id":chain,"height":h.to_string()},"num_txs":n});
+        let rows = json!({"block_metas":[block(2001,json!(10),"wallet-dev"),block(1980,json!("20"),"wallet-dev"),
+            block(1990,json!(15),"other"),block(2000,json!(0),"wallet-dev")]});
+        assert_eq!(busiest(&rows, &profile(), 2000), None);
+        let rows = json!({"block_metas":[block(1981,json!(8),"wallet-dev"),block(1990,json!("8"),"wallet-dev"),
+            block(2000,json!(1),"wallet-dev")]});
+        assert_eq!(busiest(&rows, &profile(), 2000), Some(1990));
+    }
+
+    #[test]
+    fn holder_queries_only_supply_unique_funded_candidates_at_the_same_height() -> Result<()> {
+        let chain = profile();
+        let make = |address: u8, denom: &str, amount: &str| Owner {
+            address: chain.label(&[address; 20]).unwrap(),
+            balance: Some(Coin {
+                denom: denom.into(),
+                amount: amount.into(),
+            }),
+        };
+        let row = |entries| json!({"height":"15","value":STANDARD.encode(OwnersPage{entries}.encode_to_vec())});
+        let valid = make(1, "stake", "7");
+        let response = row(vec![valid.clone()]);
+        let holders = holder_keys(&chain, &response, 15)?;
+        assert_eq!(
+            holders[&native::balance_key(&[1; 20], "stake")],
+            7u128.to_be_bytes()
+        );
+        assert!(holder_keys(&chain, &response, 16).is_err());
+        for entries in [
+            vec![valid.clone(), valid.clone()],
+            vec![make(1, "token", "4")],
+            vec![make(1, "stake", "0")],
+            vec![valid, make(2, "stake", "1"), make(3, "stake", "2")],
+        ] {
+            assert!(holder_keys(&chain, &row(entries), 15).is_err());
+        }
+        Ok(())
     }
 
     #[test]
