@@ -25,6 +25,31 @@ class Recovery(unittest.TestCase):
         transfer.record("bytes=3-5")
         self.assertEqual(transfer.timing(7)["ranges"],3)
 
+    @patch("cold_recovery.call",side_effect=ConnectionRefusedError)
+    @patch("cold_recovery.time.sleep")
+    @patch("cold_recovery.time.monotonic")
+    def test_download_progress_excludes_retries_and_stops_at_install(self,clock,sleep,_):
+        info=dict(snapshot_seq=25,frames=5100,key=[7]*16)
+        for mode,elapsed in (("retries",200),("installed",100),("continuous",450)):
+            with self.subTest(mode=mode), TemporaryDirectory() as tmp:
+                db=Path(tmp)
+                clock.return_value=1000
+                transfer=cold.Transfer(1000)
+                if mode=="installed":
+                    (db/"data.mdb").touch()
+                def tick(_):
+                    clock.return_value+=50
+                    # Finish a new range every 50s, or retry the second forever.
+                    part=len(transfer.ranges)
+                    if mode=="retries":
+                        part=min(1,part)
+                    transfer.record(f"bytes={3*part}-{3*part+2}")
+                sleep.side_effect=tick
+                reason="recovery timeout" if mode=="continuous" else "no recovery progress"
+                with self.assertRaisesRegex(TimeoutError,reason):
+                    cold.measure(Running(),db,info,1000,transfer)
+                self.assertEqual(clock.return_value-1000,elapsed)
+
     def test_file_fixture_handles_overlapping_and_open_ranges(self):
         with TemporaryDirectory() as tmp:
             data=Path(tmp)/"object"

@@ -33,14 +33,23 @@ class Transfer:
         self.lock=Lock()
         self.ranges=set()
         self.last=0
+        self.last_unique=started
 
     def record(self,part):
         with self.lock:
+            now=time.monotonic()
+            self.last=now-self.started
+            if part in self.ranges:
+                return
             self.ranges.add(part)
-            self.last=time.monotonic()-self.started
+            self.last_unique=now
             n=len(self.ranges)
             if n==1 or n%50==0:
                 print(f"TLS fixture served {n} checkpoint ranges in {self.last:.3f}s",flush=True)
+
+    def progress_at(self):
+        with self.lock:
+            return self.last_unique
 
     def timing(self,size):
         from storage import PART_BYTES
@@ -64,7 +73,7 @@ def objects(dataset, info, key):
             f"v2/checkpoints/{index_hash}.idx":idx.read_bytes()}
 
 
-def measure(proc,db,info,started):
+def measure(proc,db,info,started,transfer=None):
     tip=info["snapshot_seq"]+info["frames"]
     # SyncRequest.addr_keys with one 16-byte key. Decode the returned
     # portfolio with the extension's actual Protobuf implementation.
@@ -86,6 +95,10 @@ def measure(proc,db,info,started):
             print(f"Recovery after {now-started:.1f}s, installed={restored is not None}, seq={last}/{tip}",
                   flush=True)
             next_report=now+30
+        # A large download can take longer than the idle timeout. Count
+        # new ranges only until installation, then watch replay alone.
+        if restored is None and transfer is not None:
+            progress=max(progress,transfer.progress_at())
         if now-progress>90:
             raise TimeoutError(f"no recovery progress, installed={restored is not None}, seq={last}/{tip}")
         time.sleep(.05)
@@ -150,7 +163,7 @@ def exercise(dataset, parents):
                 server.on_range=transfer.record
                 proc=start([sys.executable,"tools/replica.py"],variables)
                 try:
-                    result=measure(proc,db,info,started)
+                    result=measure(proc,db,info,started,transfer)
                     result.update(transfer.timing((dataset/"copy.zst").stat().st_size))
                     print("Recovery",json.dumps(dict(result,storage=name,accounts=info["accounts"],
                         frames=info["frames"],mutations=info["mutations"],
