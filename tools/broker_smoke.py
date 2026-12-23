@@ -4,6 +4,7 @@ This test owns only processes it starts and files in a fresh temp directory.
 Run it after building the root binaries and services/jetstream.
 """
 from contextlib import ExitStack
+import errno
 import hashlib
 import http.client
 import json
@@ -11,6 +12,7 @@ import os
 from pathlib import Path
 import secrets
 import signal
+import socket
 import subprocess
 import tempfile
 import time
@@ -62,6 +64,28 @@ def group_active(pgid):
     return False
 
 
+def release_port(port):
+    # Waiting for the bridge PID does not establish that a second edge can
+    # listen. Check the actual loopback address without issuing a wallet
+    # request. SO_REUSEADDR matches the listener used by Tokio on Linux.
+    started=time.monotonic()
+    busy=False
+    while True:
+        with socket.socket() as probe:
+            probe.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+            try:
+                probe.bind(("127.0.0.1",port))
+            except OSError as exc:
+                if exc.errno!=errno.EADDRINUSE or time.monotonic()-started>=5:
+                    raise
+            else:
+                if busy:
+                    print(f"Edge port {port} released after {time.monotonic()-started:.3f}s",flush=True)
+                return
+        busy=True
+        time.sleep(.025)
+
+
 def stop(proc):
     if proc.poll() is not None:
         return
@@ -79,6 +103,8 @@ def stop(proc):
     # Never start the next reader on this port or remove its predecessor's
     # LMDB directory until all members have finished shutting down.
     eventually(lambda:not group_active(proc.pid),seconds=5)
+    if getattr(proc,"edge_port",None):
+        release_port(proc.edge_port)
 
 
 def certificates(root):
@@ -134,7 +160,11 @@ def cluster(root,start,passwords):
 
 def start_cluster(root,stack):
     def start(args,env=None,stderr=None):
+        port=int(env["EDGE_PORT"]) if env and env.get("NATS_USER")=="replica" else None
+        if port:
+            release_port(port)
         proc=subprocess.Popen(args,env=env,stderr=stderr,start_new_session=True)
+        proc.edge_port=port
         stack.callback(stop,proc)
         return proc
     certificates(root)
