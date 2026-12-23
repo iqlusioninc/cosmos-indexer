@@ -78,6 +78,35 @@ fn origin_crash_replay_and_drift_detection() -> Result<()> {
 }
 
 #[test]
+fn comet_staking_rejects_competing_bank_input() -> Result<()> {
+    let mut config = registry();
+    config
+        .chains
+        .iter_mut()
+        .find(|c| c.id == 5)
+        .unwrap()
+        .comet_staking = true;
+    let dir = tempfile::tempdir()?;
+    let o = Origin::open(
+        &dir.path().join("origin"),
+        config,
+        dir.path().join("archive"),
+    )?;
+    let mut b = block(5, 10);
+    b.bank
+        .entry(registry().chain(5)?.label(&[1; 20])?)
+        .or_default()
+        .insert("ucoin".into(), "12".into());
+    b.changes.push(bank(1, "ucoin", "12"));
+    assert!(run(&o, b.clone()).is_err());
+    b.changes.clear();
+    let f = run(&o, b)?;
+    assert_eq!(f.changes.len(), 1);
+    assert_eq!(f.changes[0].balances.len(), 1);
+    Ok(())
+}
+
+#[test]
 fn fallback_and_margin() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let o = Origin::open(

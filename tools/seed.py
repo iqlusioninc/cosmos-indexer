@@ -150,7 +150,7 @@ def sdk_records(kind, item, chain):
 def sdk_rows(path, chain, tip):
     require(chain["adapter"] in ("adr038", "comet", "dydx", "injective"), "unknown module adapter")
     paths = {f"app_state.{m}.{part}.item":part for m, parts in MODULES.items()
-             if m=="bank" or chain["adapter"] != "comet" for part in parts}
+             if m=="bank" or chain["adapter"] != "comet" or chain.get("comet_staking") for part in parts}
     custom = {"dydx": ("subaccounts.subaccounts", "subaccounts"),
               "injective": ("exchange.balances", "deposits")}.get(chain["adapter"])
     custom_path = "app_state." + custom[0] if custom else None
@@ -243,7 +243,7 @@ def convert(chain,tip,input_path,fmt,output,chunk=2000,contracts=None):
             db.execute("INSERT INTO state VALUES(?,?,?,?)",(order,store,key,value))
             active[store]+=1
         require(active["bank"]>0, "no bank balances in export")
-        if chain["adapter"] != "comet":
+        if chain["adapter"] != "comet" or chain.get("comet_staking"):
             require(active["staking"]>0 and active["distribution"]>0,"missing staking or distribution records")
         for adapter,module in [("dydx","subaccounts"),("injective","exchange")]:
             if chain["adapter"]==adapter and fmt=="kv":
@@ -263,9 +263,10 @@ def convert(chain,tip,input_path,fmt,output,chunk=2000,contracts=None):
                 bank.setdefault(raw,{})[key[2+size:].decode("ascii")]=value.decode("ascii")
             if bank:
                 emit(bank={encode(chain["hrp"],k):v for k,v in bank.items()})
-        else:
+        if chain["adapter"] != "comet" or chain.get("comet_staking"):
             changes=[]
-            for store,key,value in db.execute("SELECT store,key,value FROM state ORDER BY priority,store,key"):
+            where = " WHERE store IN ('staking','distribution')" if chain["adapter"] == "comet" else ""
+            for store,key,value in db.execute("SELECT store,key,value FROM state"+where+" ORDER BY priority,store,key"):
                 changes.append(dict(store=store,key=key.hex(),value=value.hex()))
                 if len(changes)>=chunk:
                     emit(changes=changes)

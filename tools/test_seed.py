@@ -76,6 +76,31 @@ class Seed(unittest.TestCase):
         frame=json.loads(subprocess.check_output(["target/debug/cosmos-origin",config,db,archive],input=first,text=True))
         self.assertEqual(frame["global_seq"],2)
 
+    def test_comet_staking_seeds_one_bank_source_and_matches_sdk_rewards(self):
+        chain=self.config["chains"][0]
+        chain.update(adapter="comet",comet_staking=True)
+        self.config["chains"][4]["enabled"]=False
+        sdk=self.path/"sdk.json"
+        sdk.write_text(json.dumps(self.export))
+        out=io.BytesIO()
+        convert(chain,self.tip,sdk,"sdk",out,chunk=1)
+        rows=[json.loads(row) for row in out.getvalue().splitlines()]
+        self.assertEqual([row["bank"] for row in rows if "bank" in row],[{self.owner:{"uatom":"200"}}])
+        self.assertEqual({change["store"] for row in rows for change in row.get("changes",[])},
+                         {"distribution","staking"})
+        config=self.path/"registry.json"
+        config.write_text(json.dumps(self.config))
+        db=self.path/"seeded"
+        subprocess.run(["target/debug/cosmos-origin","seed",config,db,self.path/"objects"],
+                       input=out.getvalue(),check=True)
+        binary="target/debug/cosmos-edge"
+        key=list(bytes.fromhex(run(binary,db,"key","118","11"*20)))
+        reply=json.loads(subprocess.check_output([binary,"query"],input=json.dumps(dict(addr_keys=[key])),
+            text=True,env=dict(os.environ,EDGE_DB=str(db))))
+        self.assertEqual(len(reply["chains"][0]["balances"]),1)
+        self.assertEqual(reply["chains"][0]["staking"][0]["start_ratio"],"0.1")
+        self.assertEqual(bytes(reply["val_rates"][0]["reward_ratio"]),b"0.2")
+
     def test_injective_export_requires_separate_exchange_and_bank_records(self):
         chain = self.config["chains"][0]
         chain.update(adapter="injective", deposit_prefix="01", coin_type=60)

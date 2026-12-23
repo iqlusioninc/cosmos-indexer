@@ -197,6 +197,14 @@ fn staking_keys(
 fn select(chain: &Chain, events: &[Event], keys: &mut Keys) -> Result<()> {
     let mut actors = None;
     for e in events {
+        if chain.uses_bank_queries()
+            && matches!(
+                e.kind.as_str(),
+                "coin_received" | "coin_spent" | "tx_log" | "ethereum_tx" | "ethereumTx"
+            )
+        {
+            continue;
+        }
         match e.kind.as_str() {
             "tx_log" | "ethereum_tx" | "ethereumTx" if !chain.mts.is_empty() => {
                 mts(chain, e, keys)?
@@ -300,6 +308,15 @@ pub(super) async fn populate(
     select(chain, &b.events, &mut keys)?;
     for tx in &b.executions {
         select(chain, &tx.events, &mut keys)?;
+    }
+    if chain.uses_bank_queries() {
+        ensure!(
+            chain.comet_staking
+                && keys
+                    .iter()
+                    .all(|(name, _)| matches!(*name, "staking" | "distribution")),
+            "only staking and distribution may supplement gRPC balances"
+        );
     }
     let height = b.height;
     while !keys.is_empty() {

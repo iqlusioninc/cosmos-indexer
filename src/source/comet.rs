@@ -166,9 +166,10 @@ pub async fn poll(
             .await?;
             let mut b = decode(chain, height, &block, &result, legacy)?;
             b.observed_ms = observed_ms;
-            if chain.adapter == "injective" {
+            if chain.adapter == "injective" || chain.comet_staking {
                 native::populate(chain, &client, rpc_url, &mut b).await?;
-            } else {
+            }
+            if chain.uses_bank_queries() {
                 let mut owners: BTreeSet<_> = events::touched(chain, &b.events);
                 for tx in &b.executions {
                     owners.extend(events::touched(chain, &tx.events));

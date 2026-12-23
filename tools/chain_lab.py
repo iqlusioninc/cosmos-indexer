@@ -470,6 +470,8 @@ if __name__ == "__main__":
     parser.add_argument("binary", type=Path)
     parser.add_argument("--full-sample", action="store_true",
                         help="send to 10,500 local test accounts and require 10,000 bank matches")
+    parser.add_argument("--fallback", action="store_true",
+                        help="run Gaia or Osmosis without the plugin using Comet, gRPC and SDK staking queries")
     parser.add_argument("--serve", action="store_true",
                         help="serve the demo extension on loopback port 8080 and keep sending local test coins")
     parser.add_argument("--evm-lab", type=Path, metavar="ETHERS_ESM",
@@ -478,6 +480,12 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
         root = Path(tmp)
         chain = Chain(root, stack, args.chain, args.binary, args.evm_lab)
+        if args.fallback:
+            require(args.chain in ("gaia","osmosis"),"choose Gaia or Osmosis for the fallback lab")
+            chain.capture="comet"
+            chain.profile.update(adapter="comet",comet_staking=True)
+            del chain.env["COSMOS_SDK_ABCI"]
+            print("Testing the Comet and gRPC fallback without an ADR-038 listener",flush=True)
         try:
             exercise(root, stack, chain, args.full_sample, args.serve)
         except Exception:

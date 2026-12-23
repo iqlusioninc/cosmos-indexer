@@ -32,7 +32,7 @@ This test creates an isolated validator, a local three-server TLS JetStream clus
 
 Paste the printed recipient into the demo extension. The lab transfers, delegates and unbonds, then replaces the reader using the pre-transfer checkpoint. After comparing the recovered balances to node gRPC, it issues a new test payment every few blocks. Ctrl-C stops the processes and removes temporary state. The demo configuration uses local network labels. Do not send actual funds to these addresses.
 
-Omit `--serve` for a bounded test on port 18080. Add `--full-sample` to generate 10,500 recipients and check 10,000 sampled balances plus all of the sender's history. The CLI also supports `osmosis` and `dydx` with the pinned instrumented builds, and `injective` with the matching node and Wasm library. For dYdX, set `DYDX_ROOT` to the upstream `protocol` directory and install its genesis tooling.
+Omit `--serve` for a bounded test on port 18080. Add `--full-sample` to generate 10,500 recipients and check 10,000 sampled balances plus all of the sender's history. Use `--fallback` with Gaia or Osmosis to run without the plugin and exercise CometBFT and gRPC. The CLI also supports `osmosis` and `dydx` with the pinned instrumented builds, and `injective` with the matching node and Wasm library. For dYdX, set `DYDX_ROOT` to the upstream `protocol` directory and install its genesis tooling.
 
 ## Test packet delivery and timeout
 

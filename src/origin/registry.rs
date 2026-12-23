@@ -14,6 +14,9 @@ pub struct Chain {
     pub coin_type: u32,
     pub bond: String,
     pub adapter: String,
+    /// Opt in only after verifying the classic SDK staking and distribution
+    /// store layout. Comet balances always come from AllBalances.
+    pub comet_staking: bool,
     pub enabled: bool,
     /// Map transfer/channel-N to a configured counterparty numeric id.
     pub channels: BTreeMap<String, u32>,
@@ -93,6 +96,10 @@ impl Registry {
                 c.adapter.as_str(),
                 "adr038" | "injective" | "dydx" | "comet"
             ));
+            ensure!(
+                !c.comet_staking || c.uses_bank_queries(),
+                "comet_staking requires the comet adapter"
+            );
             if c.enabled && c.adapter == "injective" {
                 ensure!(
                     c.coin_type == 60 && !hex::decode(&c.deposit_prefix)?.is_empty(),

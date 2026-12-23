@@ -202,7 +202,14 @@ fn fallback(
     denoms: &mut Denoms,
     out: &mut Portfolio,
 ) -> Result<()> {
-    ensure!(b.changes.is_empty(), "mixed fallback and KV input");
+    ensure!(
+        b.changes.is_empty()
+            || chain.comet_staking
+                && b.changes
+                    .iter()
+                    .all(|kv| matches!(kv.store.as_str(), "staking" | "distribution")),
+        "unexpected KV input for Comet fallback"
+    );
     for (addr, coins) in &b.bank {
         let owner = chain.key(addr)?;
         let prefix = [&owner[..], &(chain.id as u16).to_be_bytes()].concat();
