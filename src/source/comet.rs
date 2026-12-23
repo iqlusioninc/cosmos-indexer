@@ -91,6 +91,26 @@ pub fn decode(
     Ok(out)
 }
 
+/// The block store can advertise H before FinalizeBlock and Commit have
+/// made the results and state at H queryable. Retry only the newest height,
+/// never advance the durable cursor on error, and keep the first observation.
+async fn at_tip<T>(latest: bool, mut fetch: impl AsyncFnMut() -> Result<T>) -> Result<T> {
+    let mut delays = [5, 10, 20, 40, 80, 120].into_iter();
+    let start = std::time::Instant::now();
+    loop {
+        match fetch().await {
+            Ok(value) => return Ok(value),
+            Err(error) if latest && start.elapsed() < Duration::from_millis(300) => {
+                let Some(ms) = delays.next() else {
+                    return Err(error);
+                };
+                tokio::time::sleep(Duration::from_millis(ms)).await;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
 pub async fn poll(
     chain: &Chain,
     spool: &Spool,
@@ -122,10 +142,28 @@ pub async fn poll(
         let observed_ms = chrono::Utc::now().timestamp_millis().try_into()?;
         while height <= tip {
             let params = json!({"height":height.to_string()});
-            let (block, result) = tokio::try_join!(
-                json_rpc(&client, rpc_url, "block", params.clone()),
-                json_rpc(&client, rpc_url, "block_results", params)
-            )?;
+            let (block, result) = at_tip(height == tip, async || {
+                let (block, result, ()) = tokio::try_join!(
+                    json_rpc(&client, rpc_url, "block", params.clone()),
+                    json_rpc(&client, rpc_url, "block_results", params.clone()),
+                    async {
+                        if height == tip {
+                            let app = json_rpc(&client, rpc_url, "abci_info", json!({})).await?;
+                            let committed = app["response"]["last_block_height"]
+                                .as_str()
+                                .context("missing ABCI height")?
+                                .parse::<u64>()?;
+                            ensure!(
+                                committed >= height,
+                                "waiting for application commit at {height}"
+                            );
+                        }
+                        Ok::<_, anyhow::Error>(())
+                    }
+                )?;
+                Ok((block, result))
+            })
+            .await?;
             let mut b = decode(chain, height, &block, &result, legacy)?;
             b.observed_ms = observed_ms;
             if chain.adapter == "injective" {
@@ -154,6 +192,27 @@ pub async fn poll(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn only_retries_newly_advertised_heights() -> Result<()> {
+        let mut n = 0;
+        let value = at_tip(true, async || {
+            n += 1;
+            ensure!(n == 3, "application still committing");
+            Ok(120_u64)
+        })
+        .await?;
+        assert_eq!(value, 120);
+        assert_eq!(n, 3);
+        let failed: Result<()> = at_tip(false, async || {
+            n += 1;
+            anyhow::bail!("missing retained result")
+        })
+        .await;
+        assert!(failed.is_err());
+        assert_eq!(n, 4);
+        Ok(())
+    }
     #[test]
     fn height_and_event_compatibility() -> Result<()> {
         let c = Chain {

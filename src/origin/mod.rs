@@ -166,7 +166,7 @@ impl Origin {
         // Also repair an interrupted write between commit and materialization.
         archive::publish_dictionary(&archive, &dictionary)?;
         Ok(Self {
-            denoms: std::sync::Mutex::new(Some(Denoms::new(dictionary))),
+            denoms: std::sync::Mutex::new(Some(Denoms::routed(dictionary, &registry))),
             db,
             registry,
             archive,
@@ -232,7 +232,7 @@ impl Origin {
                 let bytes = tx
                     .get(Table::Origin, b"dictionary")?
                     .context("missing dictionary")?;
-                Denoms::new(DenomDictionary::decode(bytes.as_slice())?)
+                Denoms::routed(DenomDictionary::decode(bytes.as_slice())?, &self.registry)
             }
         };
         let mut frame = self.reduce(&mut tx, input, &mut denoms)?;
@@ -351,7 +351,7 @@ impl Origin {
                             .any(|c| c.id == e.chain_id)),
                     "unknown dictionary chain"
                 );
-                *denoms = Denoms::new(dictionary);
+                *denoms = Denoms::routed(dictionary, &self.registry);
                 BlockFrame {
                     time_ms,
                     ..Default::default()
@@ -386,7 +386,7 @@ pub fn seed(
     let dir = tempfile::tempdir_in(path.parent().context("database parent")?)?;
     let objects = tempfile::tempdir_in(archive.parent().context("archive parent")?)?;
     let origin = Origin::open(dir.path(), registry, objects.path().to_owned())?;
-    let mut denoms = Denoms::new(origin.registry.dictionary.clone());
+    let mut denoms = Denoms::routed(origin.registry.dictionary.clone(), &origin.registry);
     let mut seen = std::collections::BTreeSet::new();
     let mut pending: BTreeMap<u32, (u64, Sha256)> = BTreeMap::new();
     for line in input.lines() {

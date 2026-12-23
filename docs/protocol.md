@@ -59,6 +59,10 @@ A dictionary version at `denoms/vN.pb` is immutable. Integer IDs start at one an
 
 ## Portfolio semantics
 
+For a bank denomination like `ibc/27394FB0…` the origin checks the SHA-256 of the exact, case-sensitive trace. It prepares possible hashes from approved base assets and explicitly registered traces one hop across reciprocal enabled ICS-20 routes. For example, `transfer/channel-0/uatom` on Osmosis matches the Hub ATOM voucher. A match can supply the base symbol and decimal scale on first sight, including during seed import. The popup distinguishes a voucher by its local channel and exposes the full trace and hash. An unregistered asset or unknown path keeps its raw denomination and base units. An explicit dictionary entry takes precedence. Newly inferred vouchers never inherit a canonical designation.
+
+Verify both channel ends before enabling a route. Inferred rows take their lifecycle from the approved metadata at creation. Include affected vouchers in subsequent lifecycle changes. Decimal scales become fixed as soon as a denomination is assigned an ID, so supply the registry before seeding.
+
 * SDK bank state comes from committed absolute KV values. The fallback reads all balances for observed owners at a pinned height and clears missing denominations. A change without a recognizable event can evade this fallback. Validate every binary against the deployed SDK version.
 * Injective MultiVM assets including USDC use the bank view. The exchange [deposit key](https://github.com/InjectiveLabs/sdk-go/blob/753a6aee5be6644e495a374ce2e5e6bdc943d84a/chain/exchange/types/key.go) contains the owner and 12-byte nonce. LegacyDec coefficients add 18 places beyond the token exponent. dYdX net collateral can be negative. Neither view is a buying-power calculation.
 * Validator rates and starting stake implement a local bond-denom reward estimate, with historical ratios, slash periods and integer truncation. Consult the chain for withdrawable amounts and other reward denominations. See the [SDK calculation](https://github.com/cosmos/cosmos-sdk/blob/v0.50.13/x/distribution/keeper/delegation.go).

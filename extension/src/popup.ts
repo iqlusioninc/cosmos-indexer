@@ -68,8 +68,16 @@ function assets(p:Portfolio){
     const meta=p.metadata.get(value.denom_id);
     const amount=unsigned(value.amount);
     const estimate=pending.estimate(id,amount);
-    row(label(p,value.denom_id),network(chain),formatUnits(estimate,meta?.decimals??0),
+    const trace=meta?.ibc_trace;
+    const route=trace?.match(/^transfer\/(channel-\d+)\//)?.[1];
+    const detail=network(chain)+(route?" · IBC "+route:meta?.raw_denom.startsWith("ibc/")?" · IBC":"");
+    row(label(p,value.denom_id),detail,formatUnits(estimate,meta?.decimals??0),
         estimate!==amount?"Pending":badge(p,value.denom_id),list,first);
+    if(trace){
+      const info=line("details","");
+      info.append(line("summary","Token origin"),line("small",trace),line("small",meta.raw_denom));
+      list.append(info);
+    }
     first=false;
   }
   if(p.margin.size)list.append(line("h3","Exchange collateral"));

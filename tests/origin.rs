@@ -580,3 +580,61 @@ fn candidate_registry_keeps_ids_stable_and_starts_disabled() -> Result<()> {
     cosmos_edge::archive::dictionary(temp.path(), r.dictionary)?;
     Ok(())
 }
+#[test]
+fn voucher_metadata_follows_the_verified_local_channel_and_bank_hash() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut config = registry();
+    let hash = "ibc/27394FB092D2ECCD56123C74F36E4C1F926001CEADA9CA97EA622B25F41E5EB2";
+    config.chains[0]
+        .channels
+        .insert("transfer/channel-141".into(), 2);
+    config.chains[1]
+        .channels
+        .insert("transfer/channel-0".into(), 1);
+    let cdn = dir.path().join("cdn");
+    let open = || Origin::open(&dir.path().join("origin"), config.clone(), cdn.clone());
+    let o = open()?;
+    let mut b = block(2, 10);
+    b.changes.push(bank(7, hash, "7000000"));
+    // Same amount and a different trace hash do not inherit a display scale.
+    let unknown = format!("ibc/{}", "01".repeat(32));
+    b.changes.push(bank(8, &unknown, "7000000"));
+    let frame = run(&o, b)?;
+    assert_eq!(frame.denom_dict_ver, 2);
+    let dict = DenomDictionary::decode(std::fs::read(cdn.join("denoms/v2.pb"))?.as_slice())?;
+    let voucher = dict.entries.iter().find(|e| e.raw_denom == hash).unwrap();
+    assert_eq!(voucher.chain_id, 2);
+    assert_eq!(voucher.symbol, "ATOM");
+    assert_eq!(voucher.decimals, 6);
+    assert_eq!(voucher.ibc_trace, "transfer/channel-0/uatom");
+    let other = dict
+        .entries
+        .iter()
+        .find(|e| e.raw_denom == unknown)
+        .unwrap();
+    assert!(other.symbol.is_empty() && other.ibc_trace.is_empty());
+    drop(o);
+    let o = open()?;
+    let mut next = block(2, 11);
+    next.changes.push(bank(7, hash, "9000000"));
+    let frame = run(&o, next)?;
+    assert_eq!(frame.denom_dict_ver, 2);
+    assert_eq!(frame.changes[0].balances[0].denom_id, voucher.denom_id);
+    drop(o);
+    let mut unverified = config;
+    unverified.chains[0].channels.clear();
+    let other_cdn = dir.path().join("unverified-cdn");
+    let o = Origin::open(
+        &dir.path().join("unverified"),
+        unverified,
+        other_cdn.clone(),
+    )?;
+    let mut b = block(2, 1);
+    b.changes.push(bank(7, hash, "1"));
+    run(&o, b)?;
+    let dict = DenomDictionary::decode(std::fs::read(other_cdn.join("denoms/v2.pb"))?.as_slice())?;
+    let asset = dict.entries.last().unwrap();
+    assert_eq!(asset.raw_denom, hash);
+    assert!(asset.symbol.is_empty() && asset.ibc_trace.is_empty());
+    Ok(())
+}

@@ -2,6 +2,7 @@
 use crate::{state, wire::*};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
@@ -140,6 +141,7 @@ impl Registry {
 pub struct Denoms {
     pub dict: DenomDictionary,
     lookup: BTreeMap<(u32, String), u32>,
+    vouchers: BTreeMap<(u32, String), DenomMeta>,
     dirty: bool,
 }
 impl Denoms {
@@ -152,8 +154,86 @@ impl Denoms {
         Self {
             dict,
             lookup,
+            vouchers: BTreeMap::new(),
             dirty: false,
         }
+    }
+    /// Compute possible bank hashes once per registry load. No transfer event
+    /// or unsolicited token metadata can introduce a display name or scale.
+    /// Derive one hop from each explicitly configured origin, including any
+    /// configured, hash-checked multi-hop trace. Never recurse over new rows.
+    pub(super) fn routed(dict: DenomDictionary, registry: &Registry) -> Self {
+        let mut result = Self::new(dict);
+        for destination in registry.chains.iter().filter(|c| c.enabled) {
+            for (prefix, &other) in &destination.channels {
+                let Some(channel) = prefix.strip_prefix("transfer/channel-") else {
+                    continue;
+                };
+                if !channel
+                    .parse::<u64>()
+                    .is_ok_and(|n| n.to_string() == channel)
+                {
+                    continue;
+                }
+                let Ok(source) = registry.chain(other) else {
+                    continue;
+                };
+                if !source.channels.iter().any(|(route, id)| {
+                    *id == destination.id && route.starts_with("transfer/channel-")
+                }) {
+                    continue;
+                }
+                for entry in registry
+                    .dictionary
+                    .entries
+                    .iter()
+                    .filter(|e| e.chain_id == other)
+                {
+                    let Some(&id) = result.lookup.get(&(other, entry.raw_denom.clone())) else {
+                        continue;
+                    };
+                    // Use the current approved metadata including lifecycle
+                    // changes, even if the registry still holds version one.
+                    let Some(base) = result.dict.entries.get(id.saturating_sub(1) as usize) else {
+                        continue;
+                    };
+                    let denom = &base.raw_denom;
+                    if base.symbol.is_empty()
+                        || denom.starts_with("dydx:")
+                        || denom.starts_with("cw20:")
+                        || source.contracts.values().any(|d| d == denom)
+                    {
+                        continue;
+                    }
+                    let path = if denom.starts_with("ibc/") {
+                        if base.ibc_trace.is_empty() {
+                            continue;
+                        }
+                        &base.ibc_trace
+                    } else {
+                        denom
+                    };
+                    let trace = format!("{prefix}/{path}");
+                    let raw = format!(
+                        "ibc/{}",
+                        hex::encode_upper(Sha256::digest(trace.as_bytes()))
+                    );
+                    let key = (destination.id, raw.clone());
+                    if result.lookup.contains_key(&key) {
+                        continue;
+                    }
+                    let mut voucher = base.clone();
+                    voucher.chain_id = destination.id;
+                    voucher.raw_denom = raw;
+                    voucher.ibc_trace = trace;
+                    if voucher.lifecycle == "ACTIVE_CANONICAL" {
+                        voucher.lifecycle = "ACTIVE".into();
+                    }
+                    result.vouchers.insert(key, voucher);
+                }
+            }
+        }
+        result
     }
     pub(super) fn committed(&mut self) {
         self.dirty = false;
@@ -176,13 +256,14 @@ impl Denoms {
             self.dirty = true;
         }
         let id = u32::try_from(self.dict.entries.len() + 1)?;
-        self.dict.entries.push(DenomMeta {
-            denom_id: id,
+        let mut entry = self.vouchers.remove(&key).unwrap_or_else(|| DenomMeta {
             chain_id: chain,
             raw_denom: raw.into(),
             lifecycle: "ACTIVE".into(),
             ..Default::default()
         });
+        entry.denom_id = id;
+        self.dict.entries.push(entry);
         self.lookup.insert(key, id);
         Ok(id)
     }

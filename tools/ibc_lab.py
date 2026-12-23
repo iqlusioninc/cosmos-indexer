@@ -148,8 +148,16 @@ class Local(Chain):
                 for i, value in enumerate(block["data"]["txs"] or []):
                     if hashlib.sha256(base64.b64decode(value,validate=True)).hexdigest() == tx:
                         code, raw = call(self.rpc_port, f"/block_results?height={cursor}")
+                        # The advertised block may briefly lead the committed
+                        # application. Retry this same cursor until it settles.
+                        if code != 200 and cursor == tip:
+                            return None
                         require(code == 200, "missing receipt")
-                        result = json.loads(raw)["result"]["txs_results"][i]
+                        info = json.loads(raw)["result"]
+                        require(int(info["height"])==cursor and
+                                len(info["txs_results"])==len(block["data"]["txs"]),
+                                "mismatched receipt block")
+                        result = info["txs_results"][i]
                         require(int(result.get("code",0))==0, "failed tx: "+str(result.get("log")))
                         return cursor
                 cursor += 1
@@ -226,9 +234,6 @@ def start_indexer(root,stack,chains):
         chain.profile["channels"] = {"transfer/"+CHANNEL:chains[1-idx].id}
         entries.append(dict(denom_id=idx+1,chain_id=chain.id,raw_denom=chain.bond,
                             symbol="STAKE",decimals=6,lifecycle="ACTIVE"))
-    trace = hashlib.sha256(b"transfer/channel-0/stake").hexdigest().upper()
-    entries.append(dict(denom_id=3,chain_id=chains[1].id,raw_denom="ibc/"+trace,
-                        symbol="STAKE",decimals=6,lifecycle="ACTIVE"))
     # The mainnet route catalog and release registry are never touched.
     registry = dict(chains=[c.profile for c in chains],dictionary=dict(version=1,entries=entries))
     (root/"registry.json").write_bytes(canonical(registry))

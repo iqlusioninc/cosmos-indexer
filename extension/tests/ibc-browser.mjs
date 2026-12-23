@@ -51,7 +51,7 @@ async function setup(){
 
 async function balances({from,to}){
   const expected=[["ibclab-1",formatUnits(BigInt(from),6)]];
-  if(to!=="0")expected.push(["ibclab-2",formatUnits(BigInt(to),6)]);
+  if(to!=="0")expected.push(["ibclab-2 · IBC channel-0",formatUnits(BigInt(to),6)]);
   await page.click("[data-page=assets]");
   await page.waitForFunction(pairs=>{
     const rows=[...document.querySelectorAll("#list .row")];
@@ -60,6 +60,7 @@ async function balances({from,to}){
       row.querySelector("div:last-child b")?.textContent===amount));
   },expected);
   assert.equal(await page.locator("#summary").innerText(),expected.length+(expected.length===1?" wallet asset":" wallet assets"));
+  if(to!=="0")assert.match(await page.locator("#list details").textContent(),/transfer\/channel-0\/stake/);
 }
 async function observe([,seq,stage],state){
   await balances(state);

@@ -55,6 +55,12 @@ if(mode==="submit"){
   let prior="<no journey>";
   while(true){
     await client.sync(current,signal);
+    if(amount(102,1,voucher)>0n){
+      const asset=[...current.metadata.values()].find(d=>d.chain_id===102 && d.raw_denom===voucher);
+      assert.equal(asset?.symbol,"STAKE");
+      assert.equal(asset.decimals,6);
+      assert.equal(asset.ibc_trace,"transfer/channel-0/stake");
+    }
     const journeys=[...current.active,...current.recent].filter(j=>
       new TextDecoder().decode(j.ibc_id)==="ibc/101/transfer/channel-0/"+action);
     assert.ok(journeys.length<=1,"duplicate journey across wallet keys");
