@@ -123,7 +123,26 @@ The [two-reader run](https://github.com/iqlusioninc/cosmos-indexer/actions/runs/
 * Run `python3 tools/broker_smoke.py` with the two debug builds, Jinja2, OpenSSL and `nats-server` on PATH. This uses a disposable three-member TLS cluster, simulates a stalled feed, stops the writer and the frame stream leader, then recovers a replica from an earlier signed checkpoint. [One hosted run](https://github.com/iqlusioninc/cosmos-indexer/actions/runs/51174762702/job/158053576909) returned to readiness at the next sequence in 115 ms after leader removal. This measures a local election. A public load balancer has separate detection and drain delays.
 * Run `python3 tools/soak.py --chains 1,2,3` on a replica under controlled synthetic load. Specify **every** enabled chain for launch. The default duration is seven days. It checks availability, height progression, lag, heartbeat and agreement between counter deltas and sequence changes. Retain the daily audit results too. An interrupted or stale sample fails the run.
 
+## Node and recovery tests
+
+These results used disposable, one-validator networks on loopback. The [lab](../tools/chain_lab.py) exports state at height 4, takes a signed checkpoint, starts three TLS brokers, opens the wallet stream and transfers, delegates and unbonds. The larger test sends 105 bank multisends to 10,500 distinct recipients. It replaces the entire reader from the original checkpoint and replays the broker tail while blocks continue. The SDK then compares all 106 sender transaction hashes with the two sealed pages and the six-entry head. The restored reader's bank balances are compared to `AllBalances` at matching heights.
+
+| Daemon and job | Bank matches | Heights sampled | Live commits ≤200 ms | Mean commit | SDK credit / delegate / unbond | Restore to ready |
+| --- | ---: | --- | ---: | ---: | --- | ---: |
+| [Gaia v29.2.1](https://github.com/iqlusioninc/cosmos-indexer/actions/runs/51204193072/job/158154459839) | 10,000 / 10,000 | 130–135 | 120 / 120 | 49 ms | 18 / 26 / 28 ms | 1.144 s |
+| [Osmosis v33.0.0](https://github.com/iqlusioninc/cosmos-indexer/actions/runs/51204193072/job/158154460277) | 10,000 / 10,000 | 130–133 | 120 / 120 | 32 ms | 12 / 11 / 12 ms | 1.133 s |
+| [dYdX v9.11.1](https://github.com/iqlusioninc/cosmos-indexer/actions/runs/51204193072/job/158154460413) | 10,000 / 10,000 | 129–133 | 120 / 120 | 31 ms | 31 / 17 / 17 ms | 1.131 s |
+| [Injective v1.21.1](https://github.com/iqlusioninc/cosmos-indexer/actions/runs/51206339312/job/158161632639) | 10,000 / 10,000 | 131–135 | 118 / 118 | 64 ms | 16 / 19 / 22 ms | 1.134 s |
+
+Gaia, Osmosis and dYdX used the streaming plugin. Injective used CometBFT with height-pinned KV reads and the upstream local network gas limit. Its one-token exchange deposit and withdrawal reached the SDK in 20 ms and 15 ms. The separate native and exchange holdings reconciled after the withdrawal. The Injective figures come from the linked rerun after the first attempt hit the default local per-transaction gas ceiling.
+
+Commit timings cover live blocks after the initial three transactions, including empty blocks. Both clocks start when the source first observes a block. SDK timings end at the validated JavaScript update. The initial transfers and multisends are different workloads. These timings omit consensus, painting, WAN and R2. No sample encountered a query error. The audit covers active bank accounts, with separate assertions for staking, margin and history. The [unpacked Linux package](https://github.com/iqlusioninc/cosmos-indexer/actions/runs/51204682154/job/158156080305) independently passed the Gaia check with all 10,000 matches and a 1.13 s restore.
+
+To reproduce, run `./lab gaia /absolute/path/to/gaiad --full-sample` from the Linux package or `python3 tools/chain_lab.py gaia /absolute/path/to/gaiad --full-sample` from a checkout with debug builds of the server, plugin and broker bridge. Use the [operator instructions](operations.md#node-setup) for the Osmosis and dYdX overlays. The workflow pins the versions and dependencies. The registry's mainnet profiles remain disabled.
+
 ## Cosmos SDK and IBC integration
+
+The [two-network test](https://github.com/iqlusioninc/cosmos-indexer/actions/runs/51204193072/job/158154459839) ran Gaia v29.2.1 on four local nodes, including one peer witness for each chain. Hermes exited after setting up the channel. The wallet identified both ICS-20 packets through the indexer. The relay tool prepared proofs, and the test reviewed, simulated and broadcast the same signed transactions via the edge. The receive committed at destination height 50 and the acknowledgement at source height 63. Delivery credited the recipient exactly once with seven test tokens. A second packet expired. Its proof of non-receipt produced a refund of three test tokens at source height 80. [Run this test](relay.md#relay-between-running-gaia-networks).
 
 The [December 22 SimApp run](https://github.com/iqlusioninc/cosmos-indexer/actions/runs/51181506256/job/158076932595) used ibc-go v8.8.0 with two local SDK apps. The self-relay planner recovered packet data from a send event, verified IAVL and multistore proofs and produced messages accepted by the SDK decoder. The apps committed a receive and acknowledgement for sequence 1, and a timeout for sequence 2. The test checked voucher credit, commitment removal and the sender's refund. Two ADR-038 plugins delivered 11 committed blocks. A separate LMDB reader matched both balances and packet outcomes.
 
@@ -136,7 +155,7 @@ In the same job, 110 SDK bank multisends created 11,000 recipients. The auditor 
 | Phase | Evidence still required for launch |
 | --- | --- |
 | 1. Replica | Repeat p99 below 1 ms, R2-to-ready below 15 s and 50,000 live connections on the intended 4 vCPU / 16 GiB machine |
-| 2. Collection | Exercise real Hub, Osmosis and dYdX nodes. Measure finality to commit below 200 ms and full parity for 10,000 active accounts per chain at matched heights. |
+| 2. Collection | Repeat the local node results on Hub, Osmosis and dYdX mainnet workloads. Measure consensus finality to commit below 200 ms and check 10,000 active accounts per chain at matched heights. |
 | 3. Journeys | Observe a controlled Base → Injective → Osmosis or dYdX transfer with actual logs, Iris, IBC and bank state. Check deduplication and late events. |
 | 4. Regions | Verify launch sync below 35 ms p50 and 60 ms p99, historical pages below 25 ms and end-to-end drain below 10 s with no stale reads. Target steady state of 20/50 ms. |
 | 5. Wallet | Measure cached portfolio paint below 10 ms and finality to visible update within 150–300 ms. Establish any claimed 10–30× advantage with paired results. |

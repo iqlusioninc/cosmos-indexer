@@ -289,7 +289,12 @@ fn track_base_to_osmosis(
         code: 0,
         events: vec![packet("acknowledge_packet", "42")?],
     });
-    state::apply(&edge, run(&o, ack)?)?;
+    let frame = run(&o, ack)?;
+    let sender = state::address(60, &[7; 20])?;
+    let history = frame.changes.iter().find(|c| c.addr_key == sender).unwrap();
+    assert_eq!(history.transactions.len(), 1);
+    assert_eq!(history.transactions[0].height, 21);
+    state::apply(&edge, frame)?;
     let end = state::sync(&edge, &q)?;
     assert_eq!(end.recent_journeys.len(), 1);
     assert_eq!(end.recent_journeys[0].uid, uid);

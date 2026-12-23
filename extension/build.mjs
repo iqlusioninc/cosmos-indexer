@@ -5,6 +5,10 @@ import { fileURLToPath } from "node:url";
 import { resolve } from "node:path";
 import { validateBackup } from "./src/readers.ts";
 
+const args=process.argv.slice(2);
+if(args.length && (args.length!==2 || args[0]!=="--out-dir" || !args[1]))
+  throw new Error("Expected --out-dir followed by a new directory");
+const output=args.length?resolve(args[1]):undefined;
 process.chdir(fileURLToPath(new URL(".",import.meta.url)));
 const { EDGE_URL = "http://127.0.0.1:8080", CDN_URL = EDGE_URL, AUTH_URL = "",
   EDGE_BACKUP_URL="", CHAIN_REGISTRY="../examples/registry.json" } = process.env;
@@ -21,9 +25,11 @@ validateBackup(api,backup);
 const origins = [...new Set([api,cdn,auth,backup].filter(Boolean))];
 const registry = JSON.parse(readFileSync(CHAIN_REGISTRY));
 const chains = Object.fromEntries(registry.chains.map(c=>[c.id,{network:c.network,hrp:c.hrp,coin:c.coin_type}]));
-rmSync("dist",{recursive:true,force:true});
-mkdirSync("dist");
-cpSync("static","dist",{recursive:true});
+const dist=output??resolve("dist");
+if(!output)rmSync(dist,{recursive:true,force:true});
+// A caller-supplied output must be fresh. Never clear a custom path.
+mkdirSync(dist);
+cpSync("static",dist,{recursive:true});
 const manifest = {
   manifest_version:3, version:"0.2.0", minimum_chrome_version:"123",
   name:"Cosmos Indexer",description:"View a watch-only Cosmos portfolio and relay signed IBC transactions.",
@@ -34,31 +40,31 @@ const manifest = {
   content_security_policy:{extension_pages:
     "script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; connect-src 'self' "+origins.join(" ")+"; base-uri 'none'; frame-src 'none'; style-src 'self';"}
 };
-writeFileSync("dist/manifest.json",JSON.stringify(manifest,null,2));
+writeFileSync(resolve(dist,"manifest.json"),JSON.stringify(manifest,null,2));
 const proofs = process.env.WITH_PROOFS==="1";
 if(proofs){
   const goRoot=process.env.GOROOT;
   if(!goRoot)throw new Error("Set GOROOT to the directory returned by go env GOROOT");
-  execFileSync("go",["build","-trimpath","-o",resolve("dist/proof.wasm"),"./cmd/wasm"],
+  execFileSync("go",["build","-trimpath","-o",resolve(dist,"proof.wasm"),"./cmd/wasm"],
     {cwd:"../services/proofs",env:{...process.env,GOOS:"js",GOARCH:"wasm"},stdio:"inherit"});
-  cpSync(resolve(goRoot,"lib/wasm/wasm_exec.js"),"dist/wasm_exec.js");
+  cpSync(resolve(goRoot,"lib/wasm/wasm_exec.js"),resolve(dist,"wasm_exec.js"));
 }
 const config=JSON.stringify({api,backup,cdn,auth,chains,proofs});
-writeFileSync("dist/config.json",config);
+writeFileSync(resolve(dist,"config.json"),config);
 // Keep the SDK modules individually importable by tools and integration tests.
 for (const file of readdirSync("src").filter(f=>f.endsWith(".ts") && !f.endsWith(".d.ts"))) {
   if(file==="popup.ts" || file==="startup.ts")continue;
   const source = transformSync(readFileSync("src/"+file,"utf8"),{loader:"ts",target:"chrome123"}).code;
-  writeFileSync("dist/"+file.replace(/\.ts$/,".js"),source.replace(/(from "\.\/[-\w]+)\.ts"/g,'$1.js"'));
+  writeFileSync(resolve(dist,file.replace(/\.ts$/,".js")),source.replace(/(from "\.\/[-\w]+)\.ts"/g,'$1.js"'));
 }
 for (const entry of ["startup","popup"]){
   buildSync({
     absWorkingDir:process.cwd(),
-    entryPoints:["src/"+entry+".ts"],outfile:"dist/"+entry+".js",
+    entryPoints:["src/"+entry+".ts"],outfile:resolve(dist,entry+".js"),
     bundle:true,platform:"browser",format:entry==="startup"?"iife":"esm",
     target:"chrome123",minifySyntax:true,minifyWhitespace:true,
     define:{__COSMOS_CONFIG:config},
   });
 }
 execFileSync("zig",["build-exe","key.zig","-target","wasm32-freestanding","-O","ReleaseSmall",
-  "-fno-entry","-rdynamic","-femit-bin=dist/key.wasm","--global-cache-dir",resolve("../target/zig")],{stdio:"inherit"});
+  "-fno-entry","-rdynamic","-femit-bin="+resolve(dist,"key.wasm"),"--global-cache-dir",resolve("../target/zig")],{stdio:"inherit"});

@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import select
 import subprocess
 import tempfile
 import time
@@ -225,6 +226,9 @@ def start_indexer(root,stack,chains):
         chain.profile["channels"] = {"transfer/"+CHANNEL:chains[1-idx].id}
         entries.append(dict(denom_id=idx+1,chain_id=chain.id,raw_denom=chain.bond,
                             symbol="STAKE",decimals=6,lifecycle="ACTIVE"))
+    trace = hashlib.sha256(b"transfer/channel-0/stake").hexdigest().upper()
+    entries.append(dict(denom_id=3,chain_id=chains[1].id,raw_denom="ibc/"+trace,
+                        symbol="STAKE",decimals=6,lifecycle="ACTIVE"))
     # The mainnet route catalog and release registry are never touched.
     registry = dict(chains=[c.profile for c in chains],dictionary=dict(version=1,entries=entries))
     (root/"registry.json").write_bytes(canonical(registry))
@@ -243,7 +247,7 @@ def start_indexer(root,stack,chains):
     recover(store,EDGE,root/"reader","ibc",root/"checkpoint.pem",*map(int,raw.split()))
     (root/"sentries").write_bytes(canonical({str(c.id):endpoint(c.grpc) for c in chains}))
     (root/"access").write_text(secrets.token_hex(32))
-    procs = [start([STREAM,"replica"],dict(env("replica"),EDGE_SENTRIES=str(root/"sentries"),
+    procs = [start([STREAM,"replica"],dict(env("replica"),EDGE_LOCAL_OBJECTS="1",EDGE_SENTRIES=str(root/"sentries"),
                     EDGE_TOKEN_KEY_FILE=str(root/"access"))),
              start([STREAM,"aggregate"],env("aggregate"))]
     for chain in chains:
@@ -258,15 +262,54 @@ def start_indexer(root,stack,chains):
     def key(c, owner):
         return run(EDGE,root/"reader","key","118",decode(owner,c.hrp).hex())
     (root/"keys.json").write_bytes(canonical([key(a,a.sender),key(b,b.owner)]))
+    (root/"addresses.json").write_bytes(canonical([a.sender,b.owner]))
     print("Two nodes, two independent peer witnesses, two forwards and one replica ready",flush=True)
 
 
-def wallet(root, *args):
-    result = subprocess.check_output(["node","extension/tests/ibc-lab.mjs",root,*args],timeout=35)
-    return json.loads(result)
+class Wallet:
+    """Compare the popup with a fresh independent SDK sync after each stage."""
+    def __init__(self, root, stack, browser):
+        self.root = root
+        self.browser = None
+        if browser:
+            api = endpoint(PORT)
+            subprocess.run(["node","extension/build.mjs","--out-dir",root/"extension"],check=True,timeout=120,
+                           env=dict(os.environ, EDGE_URL=api, CDN_URL=api, AUTH_URL=api, EDGE_BACKUP_URL="",
+                                    WITH_PROOFS="0",CHAIN_REGISTRY=str(root/"registry.json")))
+            proc = subprocess.Popen(["node","extension/tests/ibc-browser.mjs",root],
+                                    stdin=subprocess.PIPE,stdout=subprocess.PIPE,start_new_session=True)
+            self.browser = proc
+            stack.callback(proc.stdin.close)
+            stack.callback(proc.stdout.close)
+            stack.callback(stop,proc)
+
+    def __call__(self, *args):
+        control = None
+        if not self.browser or args[0] == "observe":
+            result = subprocess.check_output(["node","extension/tests/ibc-lab.mjs",self.root,*args],timeout=35)
+            control = json.loads(result)
+        if not self.browser:
+            return control
+        p = self.browser
+        p.stdin.write(canonical(dict(args=args,control=control))+b"\n")
+        p.stdin.flush()
+        require(select.select([p.stdout],[],[],60)[0],"browser step timed out")
+        raw = p.stdout.readline()
+        require(raw,"browser closed before returning a result")
+        ui = json.loads(raw)
+        if control is not None:
+            require(ui["ref"] == control["ref"], "browser saved a different packet")
+            return dict(control,ref=ui["ref"])
+        return ui
+
+    def finish(self):
+        if self.browser:
+            self("finish")
+            require(self.browser.wait(timeout=15)==0,"browser validation failed")
 
 
-def relay(root, action, target, record):
+def relay(wallet, action, target, record):
+    root = wallet.root
     path = root/(action+".json")
     path.write_bytes(canonical(record))
     dest = root/action
@@ -279,11 +322,11 @@ def relay(root, action, target, record):
     base64.b64decode(value,validate=True)
     (dest/"signed.b64").write_text(value)
     first = target.height()+1
-    receipt = wallet(root, "submit", action)
+    receipt = wallet("submit", action)
     at = target.included(receipt["hash"],first)
     print(action, "proof verified, signature reviewed, simulation and commit passed at", at, flush=True)
     return at
-def transfer(root, sender, destination, coins, seq, lifetime):
+def transfer(wallet, sender, destination, coins, seq, lifetime):
     begin = sender.height()+1
     deadline = time.time_ns()+lifetime*10**9
     tx = sender.submit("validator","ibc-transfer","transfer","transfer",CHANNEL,
@@ -291,49 +334,51 @@ def transfer(root, sender, destination, coins, seq, lifetime):
                        "--packet-timeout-height","0-0","--packet-timeout-timestamp",str(deadline),
                        gas=900000)
     h = sender.included(tx,begin)
-    wallet_state = wallet(root,"observe",str(seq),"IBC_IN_FLIGHT","no")
+    wallet_state = wallet("observe",str(seq),"IBC_IN_FLIGHT","no")
     ref = wallet_state["ref"]
     require(ref["packet"] == dict(height=str(h),hash=tx) and ref["ack"] is None,
             "wallet lost the original send record")
     return h,deadline,wallet_state
 
 
-def exercise(root, stack, gaiad, hermes):
+def exercise(root, stack, gaiad, hermes, browser=False):
     chains = [Local(root/str(i),stack,gaiad,i) for i in range(2)]
     a,b = chains
     open_channel(root,hermes,chains)
     start_indexer(root,stack,chains)
-    before = wallet(root,"observe","initial")
+    wallet = Wallet(root,stack,browser)
+    before = wallet("observe","initial")
     require(int(before["from"]) > 10000000 and before["to"] == "0","unexpected initial portfolio")
-    sent,_,pending = transfer(root,a,b,7,1,240)
+    sent,_,pending = transfer(wallet,a,b,7,1,240)
     require(pending["to"]=="0", "premature IBC credit")
     b.update(a,sent)
-    received = relay(root,"recv",b,pending["ref"])
-    credited = wallet(root,"observe","1","COMPLETED","no")
+    received = relay(wallet,"recv",b,pending["ref"])
+    credited = wallet("observe","1","COMPLETED","no")
     require(credited["to"]=="7000000" and credited["ref"]["ack"]["height"]==str(received),
             "incorrect destination balance or ack reference")
     a.update(b,received)
-    relay(root,"ack",a,credited["ref"])
-    finished = wallet(root,"observe","1","COMPLETED","yes")
+    relay(wallet,"ack",a,credited["ref"])
+    finished = wallet("observe","1","COMPLETED","yes")
     require(finished["to"]=="7000000" and finished["ref"] is None and
             pending["uid"]==credited["uid"]==finished["uid"], "duplicate or unacknowledged journey")
     print("7 STAKE delivered exactly once, acknowledged under one wallet journey",flush=True)
 
     # Withhold a second receive, prove non-receipt after expiration, then
     # check the actual bank refund. Relayer fees use a separate signer.
-    _,deadline,pending = transfer(root,a,b,3,2,8)
+    _,deadline,pending = transfer(wallet,a,b,3,2,8)
     def expired():
         info = status(b.rpc_port)["sync_info"]
         return (int(info["latest_block_height"])
                 if timestamp_ns(info["latest_block_time"]) > deadline else None)
     timeout_height = eventually(expired,30)
     a.update(b,timeout_height)
-    relay(root,"timeout",a,pending["ref"])
-    refunded = wallet(root,"observe","2","TIMED_OUT","no")
+    relay(wallet,"timeout",a,pending["ref"])
+    refunded = wallet("observe","2","TIMED_OUT","no")
     require(int(refunded["from"])-int(pending["from"]) == 3000000 and refunded["to"]=="7000000"
             and refunded["uid"]==pending["uid"] and refunded["ref"] is None,
             "expected a single committed source refund")
     print("3 STAKE timeout refund committed, destination unchanged",flush=True)
+    wallet.finish()
 
 
 if __name__ == "__main__":
@@ -341,11 +386,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("gaiad",type=Path)
     parser.add_argument("hermes",type=Path)
+    parser.add_argument("--browser",action="store_true",
+                        help="from a source checkout, run the MV3 UI in a temporary Chromium profile")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
         root = Path(tmp)
         try:
-            exercise(root,stack,args.gaiad.resolve(strict=True),args.hermes.resolve(strict=True))
+            exercise(root,stack,args.gaiad.resolve(strict=True),args.hermes.resolve(strict=True),args.browser)
         except Exception:
             for log in sorted(root.glob("*/**/*.log")):
                 contents = log.read_text(errors="replace")

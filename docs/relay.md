@@ -137,6 +137,22 @@ python3 tools/update_client.py "$work/route.json" destination "$CLIENT_ID" "$PRO
 
 The helper checks the trusted next validator hash and the later signed header with the witness. Review, sign and submit this separate [client update](https://github.com/cosmos/ibc-go/blob/main/modules/light-clients/07-tendermint/update.go) with the chain CLI. The popup deliberately accepts only packet operations. After inclusion, rebuild the packet proof, refresh account sequence and sign again. Expired or frozen clients need chain-specific recovery procedures.
 
+## Relay between running Gaia networks
+
+Use the extracted Linux operator package, [Gaia v29.2.1](https://github.com/cosmos/gaia/releases/tag/v29.2.1), [Hermes v1.13.3](https://github.com/informalsystems/hermes/releases/tag/v1.13.3) and the local pipeline dependencies listed in the package README. Keep the node and relayer outside any production home. From the extracted directory run
+
+```sh
+export INDEXER_BIN_DIR="$PWD/bin"
+export PATH="$INDEXER_BIN_DIR:$PATH"
+python3 tools/ibc_lab.py /absolute/path/to/gaiad /absolute/path/to/hermes
+```
+
+The [lab](../tools/ibc_lab.py) creates two private test networks with disposable keys and witnesses. Hermes opens one channel and exits. After both nodes restart with transaction indexing disabled, the wallet syncs the sending and receiving accounts. Its packet reference drives the same proof checks as the manual flow above. Each required client update uses a second peer. The test signs with ephemeral accounts, simulates and broadcasts through the edge, checks inclusion, verifies exactly one credit and relays the acknowledgement. A second packet is deliberately left undelivered until its refund is available. No key, node configuration or relayer service from your own networks is used.
+
+When running from source instead, leave `INDEXER_BIN_DIR` unset. Build the debug server, plugin and broker bridge, place `cosmos-verify` and `cosmos-update` on PATH, and run the same Python command.
+
+To check the real popup in a source checkout with Zig 0.15.2 and Node.js 26, also run `(cd extension && npm ci --ignore-scripts && ./node_modules/.bin/playwright install chromium --with-deps)`. Add `--browser` to the Python command. This creates a fresh unpacked build and temporary browser profile. The test supplies a local session for the two test chains. It clicks through packet downloads, imports the locally signed files, checks transaction details, simulates and broadcasts. The public identity service is outside this test.
+
 ## Test against two local chains
 
 After building `target/relay/cosmos-verify` from a Linux checkout, install the LMDB runtime and run

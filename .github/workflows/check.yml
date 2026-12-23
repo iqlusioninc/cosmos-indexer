@@ -29,22 +29,7 @@ jobs:
           package-manager-cache: false
       - name: Install Zig 0.15.2 for Linux x86_64
         timeout-minutes: 5
-        working-directory: ${{ runner.temp }}
-        run: |
-          base="zig-x86_64-linux-0.15.2"
-          if curl --proto '=https' --proto-redir '=https' -fsSL --max-time 90 \
-              "https://ziglang.org/download/0.15.2/$base.tar.xz" -o zig.tar.xz; then
-            echo '02aa270f183da276e5b5920b1dac44a63f1a49e55050ebde3aecc9eb82f93239  zig.tar.xz' | sha256sum -c -
-            tar -xf zig.tar.xz
-            tool="$RUNNER_TEMP/$base"
-          else
-            # Alternative distribution of the same compiler for a mirror outage.
-            echo 'ziglang==0.15.2 --hash=sha256:806316453d1ede7174ed3fefb8e5348154629089c3bb5fe812dfd0e172fac130' > zig.txt
-            python3 -m pip install --target "$RUNNER_TEMP/zig-tools" --only-binary=:all: --no-deps --require-hashes -r zig.txt
-            tool="$RUNNER_TEMP/zig-tools/ziglang"
-          fi
-          test "$("$tool/zig" version)" = 0.15.2
-          echo "$tool" >> "$GITHUB_PATH"
+        run: bash tools/ci_zig.sh
       - name: Install build tools
         run: |
           sudo apt-get update
@@ -159,6 +144,14 @@ jobs:
           echo "ba91427613508982fd1360b83f35192f68c9656669a5c1693ee5a540bba8a461  $GAIAD" | sha256sum -c -
           chmod 700 "$GAIAD"
           (cd services/adr038 && go build -trimpath -mod=readonly -o ../../target/debug/cosmos-adr038 .)
+      - name: Prepare a Chromium profile for the paired network lab
+        if: github.event_name == 'pull_request' || contains(github.event.head_commit.message, '[ibc]')
+        timeout-minutes: 6
+        run: |
+          bash tools/ci_zig.sh
+          cd extension
+          npm ci --ignore-scripts --no-audit --no-fund
+          ./node_modules/.bin/playwright install chromium --with-deps
       - name: Deliver and time out packets across two Gaia networks with independent witnesses
         if: github.event_name == 'pull_request' || contains(github.event.head_commit.message, '[ibc]')
         timeout-minutes: 9
@@ -173,7 +166,7 @@ jobs:
             (cd services/proofs && go build -mod=readonly -trimpath -o "../../target/relay/cosmos-$cmd" "./cmd/$cmd")
           done
           export PATH="$PWD/target/relay:$PATH"
-          /usr/bin/python3 -u tools/ibc_lab.py "$RUNNER_TEMP/gaiad" "$RUNNER_TEMP/hermes"
+          /usr/bin/python3 -u tools/ibc_lab.py "$RUNNER_TEMP/gaiad" "$RUNNER_TEMP/hermes" --browser
       - name: Run a released Gaia node through export, plugin, three brokers, wallet and recovery
         if: "!cancelled() && steps.node_tools.outcome == 'success'"
         timeout-minutes: 12

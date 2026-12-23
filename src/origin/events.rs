@@ -267,11 +267,19 @@ fn packet_event(
             (_, Some(true)) => Outcome::Completed,
             _ => return Ok(()),
         };
-        if dest_side
-            && let Some(data) = packet_transfer(event)
-            && let Ok(receiver) = chain.key(&data.receiver)
-        {
-            participants.insert(receiver);
+        // A relayer often pays the fee. Index the packet owner's history
+        // even when an acknowledgement changes no bank balance.
+        if let Some(data) = packet_transfer(event) {
+            let address = if dest_side {
+                &data.receiver
+            } else {
+                &data.sender
+            };
+            if let Ok(owner) = chain.raw(address)
+                && !chain.ignored(&owner)
+            {
+                participants.insert(state::address(chain.coin_type, &owner)?);
+            }
         }
         signals.push(Signal::Receipt {
             write_ack: kind == "write_acknowledgement",

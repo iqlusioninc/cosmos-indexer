@@ -34,6 +34,18 @@ Paste the printed recipient into the demo extension. The lab transfers, delegate
 
 Omit `--serve` for a bounded test on port 18080. Add `--full-sample` to generate 10,500 recipients and check 10,000 sampled balances plus all of the sender's history. The CLI also supports `osmosis` and `dydx` with the pinned instrumented builds, and `injective` with the matching node and Wasm library. For dYdX, set `DYDX_ROOT` to the upstream `protocol` directory and install its genesis tooling.
 
+## Test packet delivery and timeout
+
+With the same dependencies and a verified [Hermes v1.13.3](https://github.com/informalsystems/hermes/releases/tag/v1.13.3) binary, run
+
+```sh
+export INDEXER_BIN_DIR="$PWD/bin"
+export PATH="$INDEXER_BIN_DIR:$PATH"
+python3 tools/ibc_lab.py /absolute/path/to/gaiad /absolute/path/to/hermes
+```
+
+Hermes opens a channel and exits. The wallet and self-relay tools then send, receive and acknowledge a test transfer and recover an expired transfer. The lab uses two additional nodes as witnesses. Allow a few minutes on a free loopback interface and stop any earlier lab before starting it.
+
 ## Run your own infrastructure
 
 Review the source revision linked in `BUILD.json`, the operator guide in `docs/operations.md` and the deployment templates before enabling chains. Add the executables from `bin` to your deployment build's `target/fleet` directory. Supply your own approved node binaries, NATS server, cloudflared, storage credentials and pinned R2 dependencies. The package contains no cloud credentials, live registry, production endpoint or default signing key.
