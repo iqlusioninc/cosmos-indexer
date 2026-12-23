@@ -41,6 +41,27 @@ def eventually(fn, seconds=30):
     raise TimeoutError(f"condition failed after {seconds}s at {fn.__code__.co_firstlineno}")
 
 
+def group_active(pgid):
+    # The bridge can exit while its child is still closing the edge
+    # listener. Orphaned zombies can keep a group ID alive in containers,
+    # but they have already released their file descriptors.
+    try:
+        os.killpg(pgid,0)
+    except ProcessLookupError:
+        return False
+    if not Path("/proc/self/stat").exists():
+        return True
+    for entry in Path("/proc").glob("[0-9]*/stat"):
+        try:
+            # comm may itself contain spaces and closing parentheses.
+            state,_,group,*_ = entry.read_bytes().rsplit(b") ",1)[1].split()
+        except (FileNotFoundError,ProcessLookupError,PermissionError):
+            continue
+        if int(group)==pgid and state!=b"Z":
+            return True
+    return False
+
+
 def stop(proc):
     if proc.poll() is not None:
         return
@@ -55,6 +76,9 @@ def stop(proc):
     except subprocess.TimeoutExpired:
         os.killpg(proc.pid,signal.SIGKILL)
         proc.wait(timeout=5)
+    # Never start the next reader on this port or remove its predecessor's
+    # LMDB directory until all members have finished shutting down.
+    eventually(lambda:not group_active(proc.pid),seconds=5)
 
 
 def certificates(root):
