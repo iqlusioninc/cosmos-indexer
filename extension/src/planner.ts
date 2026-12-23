@@ -9,8 +9,14 @@ import {check} from "./wire.ts";
 export type Reference=NonNullable<ReturnType<typeof packetReference>>;
 export type Action="recv"|"ack"|"timeout";
 export type Request={action:Action;record:Reference;signer:string;fee:string;gas:string};
-type Reply={error?:string;plan?:RelayPlan};
-type Host=(name:string,request:Request)=>Promise<Reply>;
+const possibilities={
+  awaiting_delivery:"recv",timeout_reached:"timeout",ack_available:"ack",
+  no_commitment:null,waiting_for_ack:null,send_unconfirmed:null
+} as const;
+type Status={state:keyof typeof possibilities;action:Action|null;signing_network:string|null;
+  source:string;destination:string;source_height:string;destination_height:string;proof_verified:false};
+type Reply={error?:string;plan?:RelayPlan;status?:Status};
+type Host=(name:string,request:Request|{action:"status";record:Reference})=>Promise<Reply>;
 declare const chrome:{runtime:{sendNativeMessage:Host}};
 
 const actions={
@@ -32,6 +38,42 @@ const errors=new Map([
 function fields(value:object,names:string[]){
   check(value && !Array.isArray(value) && Object.keys(value).sort().join("\0")===names.sort().join("\0")
         && names.every(k=>Object.hasOwn(value,k)),"Unexpected fields in local relay plan");
+}
+
+export async function inspectPacket(config:Config,record:Reference,host?:Host){
+  const source=config.chains[record.source_id];
+  const dest=source?.channels?.["transfer/"+record.channel];
+  check(config.relayHost && dest && dest!==record.source_id && config.chains[dest],"Unconfigured relay route");
+  const destination=config.chains[dest];
+  const query={action:"status",record} as const;
+  let reply:Reply;
+  try{
+    const name="org.iqlusion.cosmos_indexer_relay";
+    reply=await (host?host(name,query):chrome.runtime.sendNativeMessage(name,query));
+  }catch{
+    throw new Error("Local helper unavailable. Check its registration for this extension.");
+  }
+  check(reply?.status && !reply.error,errors.get(reply?.error??"")??"Unable to check this packet with local nodes.");
+  fields(reply,["status"]);
+  const s=reply.status;
+  fields(s,["state","action","signing_network","source","destination","source_height","destination_height","proof_verified"]);
+  check(typeof s.state==="string" && Object.hasOwn(possibilities,s.state) && possibilities[s.state]===s.action &&
+        s.source===source.network && s.destination===destination.network && s.proof_verified===false &&
+        [s.source_height,s.destination_height].every(v=>typeof v==="string" && /^[1-9]\d{0,19}$/.test(v) && BigInt(v)<1n<<64n) &&
+        s.signing_network===(s.action==="recv"?destination.network:s.action?source.network:null),
+        "Inconsistent packet status");
+  const messages={
+    send_unconfirmed:"The source has not confirmed the send. Check again after the next block.",
+    no_commitment:"No source commitment remains. Check delivery or refund in History before taking any action.",
+    waiting_for_ack:"The destination received the packet. Wait for its acknowledgement.",
+    ack_available:record.ack?"Choose Acknowledge on "+source.network+".":"An acknowledgement is available. Refresh Transfers to load its reference.",
+    timeout_reached:"The deadline has passed. Check the timeout proof on "+source.network+".",
+    awaiting_delivery:"The packet is awaiting delivery. Check the receive proof on "+destination.network+"."
+  };
+  const note=record.ack && (s.action==="recv" || s.action==="timeout")
+    ?"The nodes disagree with the saved acknowledgement. Refresh Transfers before proceeding.":messages[s.state];
+  return note+" Observed at "+source.network+" #"+s.source_height+" and "+destination.network+
+    " #"+s.destination_height+".";
 }
 function route(config:Config,request:Request){
   const {record,action,signer,fee,gas}=request;
@@ -105,6 +147,7 @@ export function open(config:Config,record:Reference,current:()=>boolean,clear:()
   const panel=$("local-prepare"),status=$("prepare-status"),files=$("prepared-files");
   const form=$<HTMLFormElement>("prepare"),choice=$<HTMLSelectElement>("packet-action");
   const button=$<HTMLButtonElement>("prepare-packet");
+  const inspect=$<HTMLButtonElement>("inspect-packet"),observed=$("packet-state");
   const plan=$<HTMLTextAreaElement>("plan"),signed=$<HTMLTextAreaElement>("signed");
   const source=config.chains[record.source_id];
   const destination=config.chains[source.channels!["transfer/"+record.channel]];
@@ -133,6 +176,8 @@ export function open(config:Config,record:Reference,current:()=>boolean,clear:()
     $("relay-guide").hidden=false;
     form.reset();
     form.onsubmit=form.oninput=null;
+    inspect.onclick=null;
+    observed.textContent="";
     $("cancel-prepare").onclick=null;
     $("packet-label").textContent="";
   }
@@ -141,6 +186,8 @@ export function open(config:Config,record:Reference,current:()=>boolean,clear:()
     forgetQuote();
     status.textContent="Packet status changed. Select the latest action in Transfers.";
     button.disabled=true;
+    observed.textContent="";
+    inspect.disabled=true;
   }
   form.reset();
   choice.replaceChildren();
@@ -152,6 +199,21 @@ export function open(config:Config,record:Reference,current:()=>boolean,clear:()
   panel.hidden=false;
   $("relay-guide").hidden=true;
   $("packet-label").textContent=source.network+" · "+record.channel+" · #"+record.sequence;
+  inspect.disabled=false;
+  observed.textContent="";
+  inspect.onclick=async()=>{
+    if(!active || !current() || inspect.disabled)return;
+    inspect.disabled=true;
+    observed.textContent="Checking both chains…";
+    try{
+      const text=await inspectPacket(config,record);
+      if(active && current())observed.textContent=text;
+    }catch{
+      if(active && current())observed.textContent="Could not check packet status. Verify your local helper and node settings.";
+    }finally{
+      if(active && current())inspect.disabled=false;
+    }
+  };
   $("cancel-prepare").onclick=()=>{reset();close();};
   form.oninput=()=>{reset();refresh();};
   reset();

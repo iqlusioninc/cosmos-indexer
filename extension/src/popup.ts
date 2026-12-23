@@ -18,6 +18,10 @@ let wallet:Portfolio|undefined;
 let active=new AbortController();
 declare const __COSMOS_CONFIG:Config;
 const config=__COSMOS_CONFIG;
+const localDemo=config.api==="http://127.0.0.1:8080" && config.cdn===config.api &&
+  !config.auth && !config.backup && !config.relayHost &&
+  config.chains[1]?.network==="hub-demo" && config.chains[4]?.network==="injective-demo";
+const samples=["cosmos1zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3pahzj0","0x"+"11".repeat(20)];
 let client:Client;
 let editing=false;
 type Review={chain:number;tx:Uint8Array;effects:Map<string,bigint>;gas:bigint;hash:string;ready:boolean};
@@ -187,7 +191,7 @@ function render(p:Portfolio,fresh:boolean){
   $("settings").hidden=false;
   const chains=new Set([...p.balances.values(),...p.margin.values(),...p.staking.values()].map(x=>x.chain));
   $("summary").textContent=p.balances.size+" wallet asset"+(p.balances.size===1?"":"s");
-  $("network").textContent=chains.size+" network"+(chains.size===1?"":"s")+" · "+
+  $("network").textContent=(p.profile.demo?"Demo · ":"")+chains.size+" network"+(chains.size===1?"":"s")+" · "+
     (p.profile.privateMode?"Prefix mode":p.profile.keys.length+" address key"+(p.profile.keys.length===1?"":"s"));
   const time=new Date(p.updated);
   $("updated").textContent=p.updated?[time.getHours(),time.getMinutes(),time.getSeconds()]
@@ -242,6 +246,10 @@ function start(){
     notice(why);
   }).catch(report);
 }
+function showDemoOption(){
+  $("try-demo").hidden=!localDemo || !!wallet || !!$<HTMLTextAreaElement>("addresses").value ||
+    $<HTMLInputElement>("private").checked;
+}
 function manage(open:boolean){
   stop();
   editing=open;
@@ -251,6 +259,7 @@ function manage(open:boolean){
   $("cancel").hidden=$("forget").hidden=!wallet;
   $("addresses").textContent="";
   $("profile").querySelector("textarea")!.value="";
+  showDemoOption();
   notice("");
   if(!open && wallet){render(wallet,false);start();}
 }
@@ -447,12 +456,23 @@ async function main(){
     discard();
     await forget(config);
   })().catch(report);
+  $("profile").oninput=showDemoOption;
+  $("try-demo").onclick=()=>{
+    showDemoOption();
+    if(!$("try-demo").hidden)void watchAccounts(samples,true).catch(report);
+  };
   $("profile").onsubmit=event=>{
     event.preventDefault();
-    void (async()=>{
-      const derive=await hasher();
-      const lines=$<HTMLTextAreaElement>("addresses").value.trim().split(/\s+/);
+    void watchAccounts($<HTMLTextAreaElement>("addresses").value.trim().split(/\s+/),false).catch(report);
+  };
+  let savingProfile=false;
+  async function watchAccounts(lines:string[],demo:boolean){
+    if(savingProfile)return;
+    savingProfile=true;
+    try{
+      const privateMode=!demo && $<HTMLInputElement>("private").checked;
       check(lines.length>=1 && lines.length<=3,"Enter one to three addresses");
+      const derive=await hasher();
       const keys=lines.map(line=>{
         if(/^0x/i.test(line))check(/^0x[0-9a-f]{40}$/i.test(line),"Enter a 20-byte public EVM address");
         const hrp=line.slice(0,line.lastIndexOf("1"));
@@ -461,7 +481,7 @@ async function main(){
         return derive(coin,rawAddress(line));
       });
       const distinct=[...new Map(keys.map(k=>[hex(k),k])).values()];
-      const p=empty({id:crypto.randomUUID(),keys:distinct,network:config.api,privateMode:$<HTMLInputElement>("private").checked});
+      const p=empty({id:crypto.randomUUID(),keys:distinct,network:config.api,privateMode,demo});
       await client.cache.reset(p);
       profiles.postMessage("changed");
       localPlan?.close();
@@ -469,8 +489,8 @@ async function main(){
       document.querySelectorAll("textarea").forEach(e=>e.value="");
       $("verified").textContent="";
       page="assets";wallet=p;manage(false);
-    })().catch(report);
-  };
+    }finally{savingProfile=false;}
+  }
   for(const t of tabs)t.onclick=()=>{
     page=t.dataset.page!;
     $("connect").textContent=page==="relay"?"Relay access":"Connect";

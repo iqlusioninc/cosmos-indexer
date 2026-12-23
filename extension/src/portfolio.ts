@@ -7,6 +7,7 @@ export interface Profile {
   keys:Uint8Array[];
   privateMode:boolean;
   network:string;
+  demo?:boolean;
 }
 export interface Holding<T>{owner:string; chain:number; value:T;}
 export type Portfolio={

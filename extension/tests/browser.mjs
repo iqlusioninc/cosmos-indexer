@@ -6,6 +6,7 @@ import {pathToFileURL} from "node:url";
 import {tmpdir} from "node:os";
 import {createHash,generateKeyPairSync} from "node:crypto";
 import {spawn} from "node:child_process";
+import {once} from "node:events";
 import {setTimeout as pause} from "node:timers/promises";
 import assert from "node:assert/strict";
 import {checkRelay} from "./relay-browser.mjs";
@@ -46,13 +47,16 @@ try{
     if(response.url().startsWith(api))console.log(new URL(response.url()).pathname,response.status());
   });
   await page.goto("chrome-extension://"+id+"/popup.html");
-  await page.fill("#addresses","cosmos1zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3pahzj0\n0x"+"11".repeat(20));
-  await page.click("#profile button[type=submit]");
+  await page.fill("#addresses","cosmos1");
+  assert.ok(await page.locator("#try-demo").isHidden());
+  await page.fill("#addresses","");
+  await page.click("#try-demo");
   await page.waitForFunction(()=>document.querySelector("#summary").innerText==="5 wallet assets" ||
     !document.querySelector("#notice").hidden,undefined,{timeout:12000});
   assert.equal(await page.locator("#summary").innerText(),"5 wallet assets",
     await page.locator("#notice").innerText());
   assert.match(await page.locator("#list").innerText(),/Exchange collateral/i);
+  assert.match(await page.locator("#network").innerText(),/^Demo · /);
   // The demo gives each tick a unique ATOM value and stamps its summary
   // before projection. Match the visible row to that timestamp, even if
   // the page is refreshed by some unrelated request in the meantime.
@@ -126,7 +130,7 @@ try{
   // Use the actual extension documents in Chromium. Pin the popup as
   // visible because the test driver switches tabs when opening the panel.
   await page.click("#settings");
-  if(process.env.TOOLBAR_TEST==="1")await toolbarOpens(page);
+  assert.ok(await page.locator("#try-demo").isHidden());
   await context.setOffline(false);
   await page.evaluate(()=>Object.defineProperty(document,"hidden",{configurable:true,get:()=>false}));
   await page.locator("#open-panel").waitFor();
@@ -160,6 +164,15 @@ try{
   await promoted;
   assert.deepEqual(streams,["popup.html","sidepanel.html"]);
   await panel.click("#settings");
+  if(process.env.TOOLBAR_TEST==="1"){
+    // Chrome can open a toolbar view outside Playwright's offline targets.
+    // Stop the origin once both documents have released their live streams.
+    const exited=once(server,"exit");
+    assert.ok(server.kill());
+    await exited;
+    await toolbarOpens(page);
+    await panel.bringToFront();
+  }
   const changed=page.waitForEvent("domcontentloaded");
   await panel.click("#forget");
   await changed;

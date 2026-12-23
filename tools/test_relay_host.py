@@ -38,6 +38,17 @@ class NativeRelay(unittest.TestCase):
         host.answer(self.root,source,dest)
         return self.decode(dest.getvalue())
 
+    @patch("relay_host.packet_status")
+    @patch("relay_host.prepare_plan")
+    def test_packet_status_never_requires_fees_or_prepares_a_transaction(self,planner,inspect):
+        inspect.return_value={"action":"timeout","proof_verified":False}
+        body=host.canonical(dict(action="status",record=self.input["record"]))
+        out=BytesIO()
+        host.answer(self.root,BytesIO(self.frame(body)),out)
+        self.assertEqual(self.decode(out.getvalue()),{"status":inspect.return_value})
+        self.assertEqual(self.ask(action="status"),{"error":"unverified"})
+        planner.assert_not_called()
+
     @patch("relay_host.prepare_plan")
     def test_only_the_unsigned_review_uses_the_pinned_configuration(self,planner):
         planner.return_value=({"network":"osmosis-1"},{"ignored":True})

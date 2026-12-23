@@ -24,6 +24,7 @@
   <section id="setup" hidden>
     <div class="eyebrow">Watch-only portfolio</div>
     <h1>Follow your accounts</h1>
+    <button id="try-demo" hidden type="button">Try demo accounts</button>
     <p>Enter up to three public addresses, one per line. Shared Cosmos addresses only need one entry. Never enter a seed phrase or private key.</p>
     <form id="profile">
       <label for="addresses">Bech32 or 0x address</label>
@@ -69,6 +70,8 @@
           <h3 id="packet-label"></h3>
           <button class="ghost" id="cancel-prepare" type="button">Use files only</button>
         </div>
+        <button id="inspect-packet" type="button">Check packet status</button>
+        <p class="note" id="packet-state" role="status"></p>
         <form id="prepare" autocomplete="off">
           <label for="packet-action">Operation</label>
           <select id="packet-action" required></select>

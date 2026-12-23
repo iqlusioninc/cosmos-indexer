@@ -24,9 +24,14 @@ class PacketState(unittest.TestCase):
         self.tx={"a":b"send","b":b"receive"}
         self.acknowledged=196
         self.received=230
+        self.receipt=230
+        self.commitment=b"x"*32
         self.calls=[]
 
     def rpc(self,url,method,params):
+        if method=="block":
+            self.assertEqual((url,params["height"]),("b","250"))
+            return dict(block=dict(header=dict(height="250",chain_id="b-1",time="2026-01-01T00:00:00Z")))
         if method=="status":
             return dict(node_info={"network":url+"-1"},
                         sync_info=dict(latest_block_height="201" if url=="a" else "251",catching_up=False))
@@ -39,7 +44,9 @@ class PacketState(unittest.TestCase):
         if key==b"nextSequenceSend/ports/transfer/channels/channel-4":
             value=(9 if h>=189 else 8).to_bytes(8,"big")
         elif key==b"commitments/ports/transfer/channels/channel-4/sequences/8":
-            value=b"x"*32 if 189<=h<self.acknowledged else b""
+            value=self.commitment if 189<=h<self.acknowledged else b""
+        elif key==b"receipts/ports/transfer/channels/channel-9/sequences/8":
+            value=b"\x01" if h>=self.receipt else b""
         elif key==b"acks/ports/transfer/channels/channel-9/sequences/8":
             value=hashlib.sha256(self.ack).digest() if h>=self.received else b""
         else:
@@ -98,6 +105,35 @@ class PacketState(unittest.TestCase):
                 source.cache.clear()
                 with self.assertRaises(ValueError):
                     source.next_send(200)
+
+    def test_status_uses_destination_height_and_ack_over_timeout(self):
+        item=dict(source_port="transfer",destination_port="transfer",source_channel="channel-4",
+                  destination_channel="channel-9",sequence="8",timeout_timestamp="0",data=b64(b"abc"),
+                  timeout_height=dict(revision_number="1",revision_height="251"))
+        def inspect():
+            self.commitment=state.packet.commitment(item)
+            return state.inspect_packet(self.selected,8,(189,"aa"*32))
+        with patch("packet_state.rpc",side_effect=self.rpc), patch("events.extract",return_value=item), \
+             patch("packet.validate_route"),patch("packet.prepare") as prepare:
+            self.assertEqual(inspect()["state"],"no_commitment")
+            self.acknowledged=400
+            self.receipt=self.received=260
+            result=inspect()
+            self.assertEqual((result["action"],result["signing_network"]),("recv","b-1"))
+            self.assertFalse(result["proof_verified"])
+            item["timeout_height"]["revision_height"]="250"
+            self.assertEqual(inspect()["action"],"timeout")
+            self.receipt=249
+            self.assertEqual(inspect()["state"],"waiting_for_ack")
+            self.received=250
+            self.assertEqual(inspect()["action"],"ack")
+            self.receipt=251
+            with self.assertRaisesRegex(ValueError,"without a receipt"):
+                inspect()
+            self.commitment=b"y"*32
+            with self.assertRaisesRegex(ValueError,"unrelated send"):
+                state.inspect_packet(self.selected,8,(189,"aa"*32))
+            prepare.assert_not_called()
 
     def test_state_search_is_bounded(self):
         for known in (2,2049,4000):

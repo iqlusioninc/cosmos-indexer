@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {prepare} from "../dist/planner.js";
+import {prepare,inspectPacket} from "../dist/planner.js";
 
 const sender="cosmos1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqnrql8a";
 const receiver="osmo1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqmcn030";
@@ -28,6 +28,20 @@ function pair(action){
     message:{"@type":"/ibc.core.channel.v1."+type,packet,signer,proof_height:height,...proof}};
   return {request,plan,transfer};
 }
+test("an advisory packet check only accepts the selected route and never sends signing inputs",async()=>{
+  const {request:{record}}=pair("recv");
+  const observation={state:"timeout_reached",action:"timeout",source:"cosmoshub-4",destination:"osmosis-1",
+    source_height:"104",destination_height:"72",signing_network:"cosmoshub-4",proof_verified:false};
+  const text=await inspectPacket(config,record,async(name,data)=>{
+    assert.deepEqual(data,{action:"status",record});
+    return {status:observation};
+  });
+  assert.match(text,/timeout proof on cosmoshub-4/);
+  for(const change of [{destination:"other"},{action:"recv"},{source_height:"-1"},{proof_verified:true}]){
+    await assert.rejects(inspectPacket(config,record,async()=>({status:{...observation,...change}})));
+  }
+});
+
 test("one-shot helper creates a single unsigned packet, including an explicit fee",async()=>{
   for(const action of ["recv","ack","timeout"]){
     const {request,plan,transfer}=pair(action);

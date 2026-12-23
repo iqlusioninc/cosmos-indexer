@@ -11,7 +11,7 @@ sha256sum --quiet -c SHA256SUMS
 ./demo
 ```
 
-The synthetic demo listens on `127.0.0.1:8080`. In a fresh Chrome profile, open `chrome://extensions`, enable Developer mode and load the printed `wallet` directory as an unpacked extension. In the popup, watch these public test addresses.
+The synthetic demo listens on `127.0.0.1:8080`. In a fresh Chrome profile, open `chrome://extensions`, enable Developer mode and load the printed `wallet` directory as an unpacked extension. Open the popup and select **Try demo accounts**. You can also watch these public test addresses manually.
 
 ```text
 cosmos1zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3pahzj0

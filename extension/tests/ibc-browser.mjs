@@ -107,6 +107,10 @@ async function prepare(action){
   const before=calls.length;
   await page.click("[data-page=transfers]");
   await page.getByRole("button",{name:"Prepare relay",exact:true}).click();
+  await page.click("#inspect-packet");
+  await page.waitForFunction(()=>!document.querySelector("#inspect-packet").disabled,null,{timeout:20000});
+  const observed=await page.textContent("#packet-state");
+  assert.ok(observed.includes({recv:"receive proof",ack:"Choose Acknowledge",timeout:"timeout proof"}[action]),observed);
   await page.selectOption("#packet-action",action);
   await page.fill("#relay-signer",expected.message.signer);
   await page.fill("#relay-fee",expected.fee.amount+expected.fee.denom);

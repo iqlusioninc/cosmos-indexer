@@ -16,7 +16,7 @@ import sys
 from urllib.parse import urlsplit
 
 import route
-from self_relay import positive, prepare_plan
+from self_relay import packet_status, positive, prepare_plan
 from storage import canonical, require
 
 NAME = "org.iqlusion.cosmos_indexer_relay"
@@ -100,6 +100,9 @@ def request(source):
         require(len(data)==len(items),"duplicate field")
         return data
     data = json.loads(body.decode("utf8"),object_pairs_hook=fields)
+    if isinstance(data,dict) and set(data)=={"action","record"} and data["action"]=="status":
+        require(isinstance(data["record"],dict),"expected packet reference")
+        return data
     require(isinstance(data,dict) and set(data)=={"action","record","signer","fee","gas"}
             and data["action"] in ("recv","ack","timeout") and isinstance(data["signer"],str)
             and len(data["signer"])<=90 and positive(data["gas"]),"invalid request")
@@ -114,9 +117,12 @@ def answer(root,source,dest):
         data = request(source)
         nodes = json.loads((root/"endpoints.json").read_bytes())
         require(isinstance(nodes,dict) and nodes,"missing endpoints")
-        plan,_ = prepare_plan(data["action"],data["record"],data["signer"],data["fee"],
-                              int(data["gas"]),endpoints=nodes,config=root)
-        result = canonical({"plan":plan})
+        if data["action"]=="status":
+            result = canonical({"status":packet_status(data["record"],endpoints=nodes,config=root)})
+        else:
+            plan,_ = prepare_plan(data["action"],data["record"],data["signer"],data["fee"],
+                                  int(data["gas"]),endpoints=nodes,config=root)
+            result = canonical({"plan":plan})
         require(len(result)<=MAX_PLAN,"oversized plan")
     except subprocess.SubprocessError:
         result = canonical({"error":"proof"})

@@ -98,8 +98,7 @@ class Endpoint:
         return not self.get(base + "/packet_receipts/" + packet["sequence"])["received"]
 
 
-def prepare(source, dest, packet, mode, signer, ack=None):
-    require(mode in ("recv", "ack", "timeout") and (mode == "ack") == bool(ack), "wrong relay action")
+def validate_route(source, dest, packet):
     seq = packet["sequence"]
     require(isinstance(seq, str) and any(number(seq)), "invalid packet sequence")
     for side in ("source", "destination"):
@@ -122,25 +121,38 @@ def prepare(source, dest, packet, mode, signer, ack=None):
     require(local["client"] == remote["other_client"] and local["connection"] == remote["other_connection"]
             and remote["client"] == local["other_client"] and remote["connection"] == local["other_connection"],
             "channels do not share a connection pair")
+    return local, remote
+
+
+def commitment(packet):
+    prefix = number(packet["timeout_timestamp"]) + b"".join(number(n) for n in height_tuple(packet["timeout_height"]))
+    require(any(prefix[:8] + prefix[16:]), "packet cannot expire")
+    return hashlib.sha256(prefix + hashlib.sha256(binary(packet["data"])).digest()).digest()
+
+
+def expired(packet, network, header):
+    require(header["chain_id"] == network, "destination RPC mismatch")
+    rev = re.search(r"-(\d+)$", network)
+    tip = dict(revision_number=rev[1] if rev else "0", revision_height=header["height"])
+    return timed_out(packet, tip, timestamp_ns(header["time"]))
+
+
+def prepare(source, dest, packet, mode, signer, ack=None):
+    require(mode in ("recv", "ack", "timeout") and (mode == "ack") == bool(ack), "wrong relay action")
+    local, remote = validate_route(source, dest, packet)
+    seq = packet["sequence"]
     receiving = mode == "recv"
     target, proving = (dest, source) if receiving else (source, dest)
     decode(signer, target.config["hrp"])
     height, header = target.consensus((remote if receiving else local)["client"], proving.network)
-    prefix = number(packet["timeout_timestamp"]) + b"".join(number(n) for n in height_tuple(packet["timeout_height"]))
-    require(any(prefix[:8] + prefix[16:]), "packet cannot expire")
-    commitment = hashlib.sha256(prefix + hashlib.sha256(binary(packet["data"])).digest()).digest()
-    require(source.live_commitment(packet) == commitment, "packet commitment missing or changed")
+    require(source.live_commitment(packet) == commitment(packet), "packet commitment missing or changed")
     if mode != "ack":
         require(dest.unreceived(packet), "packet already received")
     if mode == "timeout":
         require(timed_out(packet, height, header["time_ns"]), "client has not reached timeout")
     if receiving:
         latest = request(dest.config["rpc"], {"jsonrpc": "2.0", "method": "block", "params": {}, "id": 1})
-        h = latest["result"]["block"]["header"]
-        require(h["chain_id"] == dest.network, "destination RPC mismatch")
-        rev = re.search(r"-(\d+)$", dest.network)
-        tip = dict(revision_number=rev[1] if rev else "0", revision_height=h["height"])
-        require(not timed_out(packet, tip, timestamp_ns(h["time"])), "packet has timed out")
+        require(not expired(packet, dest.network, latest["result"]["block"]["header"]), "packet has timed out")
     kind = {"recv": "commitments", "ack": "acks", "timeout": "receipts"}[mode]
     key = f"{kind}/{path(packet, receiving)}/sequences/{seq}"
     verified = proving.proof(header, key, mode == "timeout")

@@ -8,6 +8,7 @@ import json
 from urllib.error import HTTPError, URLError
 
 import events
+import packet
 from proofs import request, succeeded, un64
 from storage import require
 
@@ -84,8 +85,9 @@ class Channel:
         self.cache={}
 
     def read(self, kind, height, number=None):
-        require(kind in ("nextSequenceSend","commitments","acks") and 1<=height<=self.end,
+        require(kind in ("nextSequenceSend","commitments","acks","receipts") and 1<=height<=self.end,
                 "invalid packet state query")
+        require((number is None)==(kind=="nextSequenceSend"),"expected a packet key or a sequence key")
         key=f"{kind}/{self.path}"
         if number is not None:
             require(type(number) is int and 0<number<2**64, "invalid packet sequence")
@@ -97,8 +99,11 @@ class Channel:
             require(succeeded(row) and row.get("height")==str(height) and un64(row["key"])==key,
                     "packet state is pruned or the query returned a different key or height")
             raw=un64(row.get("value") or "")
-            require(not raw or len(raw)==(8 if kind=="nextSequenceSend" else 32),
-                    "unexpected IBC state length")
+            if kind=="receipts":
+                require(raw in (b"", b"\x01"),"unexpected unordered receipt")
+            else:
+                require(not raw or len(raw)==(8 if kind=="nextSequenceSend" else 32),
+                        "unexpected IBC state length")
             self.cache[height,key]=raw
         return self.cache[height,key]
 
@@ -117,6 +122,52 @@ class Channel:
         # A commitment is absent both before send and after terminal
         # settlement. Its removal is monotonic only after send.
         return transition(min(self.end,sent+64),lambda h:not self.read("commitments",h,number),sent)
+
+
+def inspect_packet(selected, number, send=None, legacy=False):
+    """Read-only guidance. A relay still needs a fresh verified proof.
+
+    Both heights are fixed independently. Rediscover a send only if the
+    commitment is live and a wallet has not already supplied its reference.
+    """
+    require(type(number) is int and 0<number<2**64, "invalid packet sequence")
+    src, dst = selected["source"], selected["destination"]
+    source, dest = Channel(src), Channel(dst)
+    def result(state, action=None):
+        target = dst if action=="recv" else src
+        return dict(state=state, action=action, signing_network=target["network"] if action else None,
+                    source=src["network"], destination=dst["network"],
+                    source_height=str(source.end), destination_height=str(dest.end),
+                    proof_verified=False)
+    if number >= source.next_send(source.end):
+        return result("send_unconfirmed")
+    stored = source.read("commitments",source.end,number)
+    if not stored:
+        # Only a terminal event can distinguish acknowledgement from
+        # timeout. Never call a missing commitment a successful delivery.
+        return result("no_commitment")
+    if send is None:
+        ref,_ = events.locate(src,source.sent(number),"send_packet",
+                              src["channel"],dst["channel"],number,legacy)
+        send = int(ref["height"]),ref["hash"]
+    require(send[0]<=source.end, "send is newer than the source observation")
+    item = events.extract(src,*send,"send_packet",src["channel"],number,legacy)
+    require(item["sequence"]==str(number) and item["source_channel"]==src["channel"] and
+            item["destination_channel"]==dst["channel"] and packet.commitment(item)==stored,
+            "packet commitment changed or unrelated send")
+    packet.validate_route(packet.Endpoint(src),packet.Endpoint(dst),item)
+    received = dest.read("receipts",dest.end,number)
+    ack = dest.read("acks",dest.end,number)
+    require(not ack or received, "acknowledgement without a receipt")
+    if ack:
+        return result("ack_available","ack")
+    if received:
+        return result("waiting_for_ack")
+    block = rpc(dest.rpc,"block",{"height":str(dest.end)})["block"]["header"]
+    require(block["height"]==str(dest.end), "wrong destination header height")
+    if packet.expired(item,dst["network"],block):
+        return result("timeout_reached","timeout")
+    return result("awaiting_delivery","recv")
 
 
 def reference(selected, number, acknowledgement, legacy=False):

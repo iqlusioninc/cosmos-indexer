@@ -76,6 +76,19 @@ To unregister, remove only `org.iqlusion.cosmos_indexer_relay.json` from that br
 
 Open **Transfers → Save packet references**. The action appears for sends in flight and destination acknowledgements that have not reached the source. Timed-out, refunded and already acknowledged packets have no export action. A cached status can be stale. Always confirm current eligibility with the planner. Keep the resulting file private. Set `JOURNEY` to its local path. The default generated route assumes local source RPC and REST ports 26657 and 1317 and destination ports 36657 and 11317. Override them with `--endpoints my-endpoints.local.json`, keyed by the full network names, each with `rpc` and `rest` fields. Use HTTPS or loopback.
 
+### Check what the packet needs
+
+Use `Check packet status` in the optional Chrome helper or run either of these read-only commands. The CLI accepts a wallet export or a source chain ID, channel and sequence. No signer, fee or output directory is required.
+
+```sh
+./cosmos-self-relay status --journey "$JOURNEY" --endpoints my-endpoints.local.json
+./cosmos-self-relay status --packet 1 channel-141 "$SEQUENCE" --endpoints my-endpoints.local.json
+```
+
+The result names both observed heights and the suggested action. With a live source commitment, the helper checks the matching send, the configured channel pair and the [destination receipt and acknowledgement](https://ibcprotocol.dev/docs/ibc/spec/core/ics-004-channel-and-packet-semantics/README). A receipt takes precedence over a passed deadline. A missing commitment by itself cannot distinguish delivery from refund.
+
+These observations use the configured nodes. They can change before signing, so status always returns `proof_verified: false`. Preparing a relay repeats the checks and verifies a proof against the on-chain client. If the packet changed since your export, refresh Transfers or supply the packet ID.
+
 ### From a wallet export in one command
 
 Use the [action table](#3-select-one-action) to set `ACTION`, `SIGNER`, `FEE` and `GAS`. For an acknowledgement, save a fresh export after the destination writes the acknowledgement. Set `ACTION=recv` to receive a packet before its deadline.

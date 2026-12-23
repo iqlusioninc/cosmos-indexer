@@ -25,7 +25,7 @@ target/debug/cosmos-edge demo
 ```
 
 1. Open `chrome://extensions` in a test profile. Enable Developer mode and load `cosmos-indexer/wallet` from the bundle or `extension/dist` from a source build as an unpacked extension.
-2. Open Cosmos Indexer and paste these two public addresses, one per line. Leave prefix mode off for this small dataset.
+2. Open Cosmos Indexer and choose **Try demo accounts**. This shortcut is available only for the local demo configuration with an empty profile. To try manual entry, paste these two public addresses, one per line, and leave prefix mode off.
 
 ```text
 cosmos1zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3pahzj0
@@ -52,6 +52,8 @@ Use the [Linux operator bundle](docs/linux.md) from a Verify run with the `index
 For the source checkout, `python3 tools/chain_lab.py --help` lists the four node profiles. The [operator guide](docs/operations.md#node-setup) covers the pinned Osmosis and dYdX builds and Injective's CometBFT capture mode. The lab always creates fresh accounts in a temporary directory.
 
 ## Relay a packet yourself
+
+With the Linux bundle and your [trusted endpoint file](docs/relay.md#optional-linux-helper-for-chrome), run `./cosmos-self-relay status --journey packet.json --endpoints my-endpoints.local.json` from the extracted directory. It gives the current action and signing network before you enter a signer or a fee.
 
 Save packet references in Transfers or use the [source chain, channel and sequence](docs/relay.md#from-a-packet-id) for a recent send. A known transaction hash and block height also work. The local tools recover the original packet, inspect both channels and verify an ICS-23 proof against the on-chain IBC client. Review the resulting single-message transaction and fee, sign with your own wallet and explicitly choose whether to broadcast.
 

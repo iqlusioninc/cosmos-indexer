@@ -61,6 +61,7 @@ if [ "$#" != 0 ]; then
 fi
 if [ -f "$root/wallet/manifest.json" ]; then
     printf '%s\\n' 'Chrome > Extensions > Developer mode > Load unpacked' "$root/wallet"
+    echo 'Open Cosmos Indexer and choose Try demo accounts.'
 fi
 echo 'Synthetic accounts only. Stop with Ctrl-C.'
 export EDGE_PORT=8080
