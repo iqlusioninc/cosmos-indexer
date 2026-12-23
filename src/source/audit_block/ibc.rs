@@ -5,6 +5,7 @@ use super::*;
 use crate::origin::{Event, correlation::Packet};
 use num_bigint::BigUint;
 use sha2::{Digest, Sha256};
+use std::os::unix::fs::DirBuilderExt;
 
 #[derive(Serialize)]
 pub struct Report {
@@ -246,6 +247,7 @@ pub async fn check(
     source: &str,
     destination: &str,
     args: &[String],
+    record: Option<&Path>,
 ) -> Result<Report> {
     let mut report = Report::parse(&registry, args)?;
     let from = for_sample(&mut registry, report.source)?;
@@ -266,7 +268,18 @@ pub async fn check(
     let status = dst.rpc("status", json!({})).await?;
     let (h, b) = select_height(&status, &to, Some(report.receive_height), None)?;
 
+    // Export a temporary, partial observation window for a second pass
+    // through the live broker, replica and JS client. Never export the RPC
+    // addresses or reuse a spool or writable operator configuration.
+    if let Some(dir) = record {
+        std::fs::DirBuilder::new().mode(0o700).create(dir)?;
+        serde_json::to_writer(
+            std::fs::File::create_new(dir.join("registry.json"))?,
+            &registry,
+        )?;
+    }
     let mut replay = Replay::open(registry)?;
+    replay.record = record.map(Path::to_owned);
     let (sent, _) = src.block(&from, report.send_height, a).await?;
     let mut last = sent.hash.clone();
     let transfer = Transfer::sent(&report, &from, &to, &sent)?;
@@ -284,8 +297,8 @@ pub async fn check(
             == BigUint::from_bytes_be(&after.expected),
         "destination block did not credit exactly the packet amount"
     );
-    replay.commit(prev, &[before])?;
-    replay.commit(receive, &[after])?;
+    replay.commit(prev, std::slice::from_ref(&before))?;
+    replay.commit(receive, std::slice::from_ref(&after))?;
     report.credit_matches = true;
     report.wallet(&replay.reader, &transfer, Some(&hash), false)?;
 
@@ -300,6 +313,20 @@ pub async fn check(
     }
     report.wallet(&replay.reader, &transfer, Some(&hash), true)?;
     report.blocks = replay.seq;
+    if let Some(dir) = record {
+        let expected = json!({
+            "report":report, "packet":report.id()?, "sender":hex::encode(&transfer.sender),
+            "receiver":hex::encode(&transfer.receiver), "denom":after.denom,
+            "before":BigUint::from_bytes_be(&before.expected).to_string(),
+            "amount":transfer.amount.to_string(),
+            "after":BigUint::from_bytes_be(&after.expected).to_string(),
+            "send_tx":transfer.tx,"receive_tx":hash,
+        });
+        serde_json::to_writer(
+            std::fs::File::create_new(dir.join("expected.json"))?,
+            &expected,
+        )?;
+    }
     Ok(report)
 }
 #[cfg(test)]

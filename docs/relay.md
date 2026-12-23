@@ -161,6 +161,10 @@ python3 tools/ibc_sample.py 1 channel-141 --state
 
 This example selects a recent plain Hub to Osmosis delivery. The [route catalog](../config/routes.json) supplies the channels. The state search checks up to three recent sequences for a successful acknowledgement, locates its write and validates that the original packet commitment was cleared within 64 blocks of sending. It skips transfers with memos. Add `--sequence NUMBER` to select a particular recent packet. Omit `--state` to search indexed events over the latest 2,000 heights instead.
 
+Add `--wallet` to replay the checked observation window through a fresh three-broker TLS cluster, the aggregator, a regional replica and the TypeScript SDK. This requires the [local lab prerequisites](linux.md), including Node 26 and `nats-server`. From the operator package set `INDEXER_BIN_DIR="$PWD/bin"`. A source checkout uses the two debug builds. The SDK connects to loopback and makes one subscription. It checks the transfer at send, receipt and acknowledgement and then opens a fresh portfolio. This exercise intentionally samples one bank key. It cannot serve as a live portfolio or a production seed.
+
+The helper creates temporary private files containing normalized public transactions and the two address keys. It removes them when the test exits. To keep a sample for local diagnosis, the Rust command below also accepts `--record NEW_DIRECTORY` immediately after the registry. Treat the files as private, including failed runs. Only the final `expected.json` marks a successful capture. Never copy those files to a production source spool.
+
 Both discovery and replay can require dozens of requests. With shared providers, follow their usage limits and set `AUDIT_RPC_DELAY_MS` to add a pause before every RPC in both steps. For example, `AUDIT_RPC_DELAY_MS=1500` allows less than one call per second. An HTTP 429 stops the check.
 
 If you already know the heights, skip the search. The following command also works when transaction indexing is disabled. The heights refer to the send on the Hub, receipt on Osmosis and acknowledgement on the Hub, in that order.

@@ -315,6 +315,7 @@ struct Replay {
     writer: Origin,
     reader: Db,
     seq: u64,
+    record: Option<PathBuf>,
     // Drop the databases before removing their private directory.
     _tmp: tempfile::TempDir,
 }
@@ -330,6 +331,7 @@ impl Replay {
             )?,
             reader: Db::open(&tmp.path().join("reader"))?,
             seq: 0,
+            record: None,
             _tmp: tmp,
         })
     }
@@ -340,10 +342,14 @@ impl Replay {
             .changes
             .extend(samples.iter().map(|s| s.change.clone()));
         let seq = self.seq + 1;
-        let frame = self
-            .writer
-            .prepare(seq, Input::Block(block))?
-            .context("missing frame")?;
+        let input = Input::Block(block);
+        if let Some(dir) = &self.record {
+            let file = std::fs::File::create_new(dir.join(format!("{seq:020}.json")))?;
+            let mut writer = std::io::BufWriter::new(file);
+            serde_json::to_writer(&mut writer, &input)?;
+            writer.flush()?;
+        }
+        let frame = self.writer.prepare(seq, input)?.context("missing frame")?;
         let payload = replication::stamp(seq, &frame.encode_to_vec())?;
         state::apply(&self.reader, BlockFrame::decode(&payload[..])?)?;
         self.writer.confirm(seq)?;
@@ -576,6 +582,63 @@ mod tests {
         assert!(amount(&response, 14, "stake").is_err());
         response["code"] = json!(9);
         assert!(amount(&response, 15, "stake").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn recording_is_opt_in_and_keeps_existing_files_intact() -> Result<()> {
+        let chain = profile();
+        let temp = tempfile::tempdir()?;
+        let mut replay = Replay::open(Registry {
+            chains: vec![chain.clone()],
+            dictionary: DenomDictionary {
+                version: 1,
+                entries: vec![crate::wire::DenomMeta {
+                    chain_id: 1,
+                    denom_id: 1,
+                    raw_denom: "stake".into(),
+                    lifecycle: "ACTIVE".into(),
+                    ..Default::default()
+                }],
+            },
+        })?;
+        let block = |h| Block {
+            chain_id: 1,
+            network: chain.network.clone(),
+            height: h,
+            time_ms: 100 + h,
+            hash: format!("{h:064x}"),
+            ..Default::default()
+        };
+        replay.commit(block(9), &[])?;
+        assert!(temp.path().read_dir()?.next().is_none());
+        replay.record = Some(temp.path().to_owned());
+        let change = Kv {
+            store: "bank".into(),
+            key: hex::encode(native::balance_key(&[2; 20], "stake")),
+            value: hex::encode("12345"),
+            delete: false,
+        };
+        replay.commit(
+            block(10),
+            &[Observation {
+                account: state::address(118, &[2; 20])?,
+                denom: "stake".into(),
+                expected: 12345u128.to_be_bytes().to_vec(),
+                change: change.clone(),
+            }],
+        )?;
+        let bytes = std::fs::read(temp.path().join("00000000000000000002.json"))?;
+        let Input::Block(recorded) = serde_json::from_slice::<Input>(&bytes)? else {
+            anyhow::bail!("expected block")
+        };
+        assert_eq!(recorded.height, 10);
+        assert_eq!(recorded.changes[0].value, change.value);
+        let occupied = temp.path().join("00000000000000000003.json");
+        std::fs::write(&occupied, b"occupied")?;
+        assert!(replay.commit(block(11), &[]).is_err());
+        assert_eq!(std::fs::read(occupied)?, b"occupied");
+        assert_eq!(replay.seq, 2);
         Ok(())
     }
 

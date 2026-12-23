@@ -50,6 +50,8 @@ The default uses Gaia on both sides. Pass `--osmosis /absolute/path/to/osmosisd`
 
 ## Run your own infrastructure
 
+To check a real delivery using read-only RPCs and the packaged wallet SDK, use [the IBC sample command](relay.md) with `--state --wallet`. No node binary, keys or funds are needed for this test. It starts the TLS brokers, origin and reader locally and uses the two RPCs only to collect and reconcile the observed transfer.
+
 Review the source revision linked in `BUILD.json`, the operator guide in `docs/operations.md` and the deployment templates before enabling chains. Add the executables from `bin` to your deployment build's `target/fleet` directory. Supply your own approved node binaries, NATS server, cloudflared, storage credentials and pinned R2 dependencies. The package contains no cloud credentials, live registry, production endpoint or default signing key.
 
 `python3 tools/self_relay.py --help` describes the local relay planner. Add `bin` to PATH to make verification tools available. Signing stays with the user's wallet. The included local IBC lab also needs a verified Hermes executable for its channel handshake.

@@ -18,11 +18,18 @@ async fn main() -> Result<()> {
         let (path, params) = values
             .split_first()
             .ok_or_else(|| anyhow::anyhow!("expected audit-ibc REGISTRY ..."))?;
+        let (params, capture) = match params {
+            [flag, directory, rest @ ..] if flag == "--record" => {
+                (rest, Some(Path::new(directory)))
+            }
+            _ => (params, None),
+        };
         let report = audit_block::ibc::check(
             Registry::load(Path::new(path))?,
             &var("SOURCE_RPC")?,
             &var("DESTINATION_RPC")?,
             params,
+            capture,
         )
         .await?;
         println!("{}", serde_json::to_string(&report)?);

@@ -3,17 +3,48 @@ transaction index select heights only. cosmos-source verifies committed blocks,
 the packet identity, wallet transitions and the recipient's bank delta.
 """
 import argparse
+from contextlib import ExitStack
 from pathlib import Path
 import json
 import os
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 import packet_state
 
 from events import attributes, payload
 from proofs import succeeded, un64
 from route import read_config, select, CONFIG
 from storage import require
+from broker_smoke import STREAM, binary, call, eventually, start_cluster
+
+
+def wallet(root):
+    """Use only fresh loopback credentials and the normalized observations.
+    No live RPC endpoint or public transaction sentry is passed to the replay.
+    """
+    capture=root/"sample"
+    expected=json.loads((capture/"expected.json").read_bytes())
+    blocks=expected["report"]["blocks"]
+    require(4<=blocks<=67 and expected["report"]["credit_matches"] is True and
+            expected["report"]["wallet_checks"]==6,"incomplete packet sample")
+    (capture/"registry.json").rename(root/"registry.json")
+    (root/"spool").mkdir()
+    with ExitStack() as stack, patch.dict(os.environ,{"PATH":os.environ["PATH"],"HOME":str(root),
+            "NO_PROXY":"127.0.0.1,localhost"},clear=True):
+        _,start,env=start_cluster(root,stack)
+        def local(role):
+            return dict(env(role),STREAM_BOOTSTRAP="empty")
+        subprocess.run([STREAM,"provision"],env=local("admin"),check=True,timeout=30)
+        active=[start([STREAM,role],local(role)) for role in ("forward","aggregate","replica")]
+        def ready():
+            require(all(p.poll() is None for p in active),"local broker pipeline failed")
+            return call(18080)[0]==200
+        eventually(ready)
+        subprocess.run(["node",CONFIG.parent/"extension/tests/ibc-sample.mjs",root],
+                       check=True,timeout=90)
+        require(ready() and not list((root/"spool").glob("*.json")),"undrained observation spool")
 
 
 def search(url,kind,source,dest,tip_height,sequence=None):
@@ -75,7 +106,9 @@ def main():
     cli.add_argument("--sequence",type=int)
     cli.add_argument("--state",action="store_true",help="locate recent packets via committed IBC state instead of tx_search")
     cli.add_argument("--config",type=Path,default=CONFIG)
-    cli.add_argument("--bin",type=Path,default=CONFIG.parent/"target/debug/cosmos-source")
+    cli.add_argument("--bin",type=Path,default=Path(binary("source")))
+    cli.add_argument("--wallet",action="store_true",
+                     help="also replay the sample through three TLS brokers and the wallet SDK")
     args = cli.parse_args()
     try:
         source,destination=os.environ["SOURCE_RPC"],os.environ["DESTINATION_RPC"]
@@ -98,8 +131,14 @@ def main():
             sys.exit(str(e))
         sys.exit("invalid indexed event")
     print("Selected packet and heights",*positions,flush=True)
-    run = subprocess.run([args.bin,"audit-ibc",args.config/"chains.json",*positions])
-    raise SystemExit(run.returncode)
+    with TemporaryDirectory() as tmp:
+        root=Path(tmp)
+        record=["--record",root/"sample"] if args.wallet else []
+        run = subprocess.run([args.bin,"audit-ibc",args.config/"chains.json",*record,*positions])
+        if run.returncode:
+            raise SystemExit(run.returncode)
+        if args.wallet:
+            wallet(root)
 
 
 if __name__=="__main__":

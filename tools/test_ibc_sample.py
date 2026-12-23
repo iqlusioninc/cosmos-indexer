@@ -1,8 +1,11 @@
 import json
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from ibc_sample import discover
+from ibc_sample import discover, wallet
 
 
 def result(kind, sequence, height, **extra):
@@ -24,6 +27,43 @@ def samples():
 
 
 class Delivery(unittest.TestCase):
+    def test_wallet_never_replays_incomplete_observations(self):
+        with TemporaryDirectory() as tmp,patch("ibc_sample.start_cluster") as cluster:
+            root=Path(tmp)
+            folder=root/"sample"
+            folder.mkdir()
+            for blocks,checks,credit in ((4,5,True),(4,6,False),(68,6,True)):
+                report=dict(blocks=blocks,wallet_checks=checks,credit_matches=credit)
+                (folder/"expected.json").write_text(json.dumps(dict(report=report)))
+                with self.assertRaisesRegex(ValueError,"incomplete packet"):
+                    wallet(root)
+            self.assertFalse(cluster.called)
+
+    @patch.dict(os.environ, SOURCE_RPC="untrusted", EDGE_SENTRIES="untrusted")
+    @patch("ibc_sample.call",return_value=(200,b""))
+    @patch("ibc_sample.subprocess.run")
+    @patch("ibc_sample.start_cluster")
+    def test_wallet_has_no_external_sentries_or_provider_credentials(self,cluster,run,call):
+        class Process:
+            def poll(self):return None
+        def launch(cmd,env):
+            self.assertNotIn("EDGE_SENTRIES",env)
+            self.assertNotIn("SOURCE_RPC",env)
+            self.assertEqual(env["STREAM_BOOTSTRAP"],"empty")
+            return Process()
+        cluster.return_value=([],launch,lambda role:dict(os.environ))
+        with TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            folder=root/"sample"
+            folder.mkdir()
+            report=dict(blocks=4,wallet_checks=6,credit_matches=True)
+            (folder/"expected.json").write_text(json.dumps(dict(report=report)))
+            (folder/"registry.json").write_text("{}")
+            wallet(root)
+            self.assertEqual(run.call_args.args[0][0],"node")
+            self.assertEqual(call.call_args.args[0],18080)
+            self.assertEqual(os.environ["SOURCE_RPC"],"untrusted")
+
     @patch("packet_state.rpc")
     def test_use_index_for_heights_only(self,rpc):
         replies=samples()

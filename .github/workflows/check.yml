@@ -125,14 +125,6 @@ jobs:
         if: contains(github.event.head_commit.message, '[holders]')
         timeout-minutes: 8
         run: python3 tools/audit_networks.py --endpoints examples/holder-sample.json --with-holders --report-only
-      - name: Reconcile a recent public Hub to Osmosis packet against committed balances
-        if: contains(github.event.head_commit.message, '[ibc-mainnet]')
-        timeout-minutes: 9
-        env:
-          AUDIT_RPC_DELAY_MS: "1500"
-          SOURCE_RPC: https://rpc.cosmoshub-main.ccvalidators.com
-          DESTINATION_RPC: https://rpc.osmosis.zone
-        run: python3 tools/ibc_sample.py 1 channel-141 --state
 
   capacity:
     if: contains(github.event.head_commit.message, '[capacity]') || contains(github.event.head_commit.message, '[recovery]')
@@ -223,6 +215,14 @@ jobs:
         with:
           node-version: "26"
           package-manager-cache: false
+      - name: Reconcile a public Hub to Osmosis packet through the brokers and wallet
+        if: contains(github.event.head_commit.message, '[ibc-mainnet]')
+        timeout-minutes: 9
+        env:
+          AUDIT_RPC_DELAY_MS: "1500"
+          SOURCE_RPC: https://rpc.cosmoshub-main.ccvalidators.com
+          DESTINATION_RPC: https://rpc.osmosis.zone
+        run: /usr/bin/python3 -u tools/ibc_sample.py 1 channel-141 --state --wallet
       - name: Prepare the pinned node and SDK plugin
         id: node_tools
         timeout-minutes: 5
