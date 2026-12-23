@@ -36,6 +36,12 @@ EDGE_DB="$work/replica" target/debug/cosmos-edge replay "$work/frames.jsonl"
 EDGE_DB="$work/replica" target/debug/cosmos-edge inspect
 ```
 
+## Run against a local chain
+
+Use the [Linux operator bundle](docs/linux.md) from a Verify run with the `indexer-linux-amd64` artifact, or build it with `bash tools/build_linux.sh`. It includes the six server executables and three proof helpers. In the extracted directory, `./lab gaia /absolute/path/to/gaiad --serve` runs a disposable local validator through the plugin, three TLS brokers, ordered reducer, signed checkpoint, recovered reader and wallet. The API and history objects are on loopback port 8080. Paste the printed recipient into the demo extension to watch the account.
+
+For the source checkout, `python3 tools/chain_lab.py --help` lists the four node profiles. The [operator guide](docs/operations.md#node-setup) covers the pinned Osmosis and dYdX builds and Injective's CometBFT capture mode. The lab always creates fresh accounts in a temporary directory.
+
 ## Relay a packet yourself
 
 Save packet references in Transfers or start with a transaction hash and block height. The local tools recover the original packet, inspect both channels and verify an ICS-23 proof against the on-chain IBC client. Review the resulting single-message transaction and fee, sign with your own wallet and explicitly choose whether to broadcast.

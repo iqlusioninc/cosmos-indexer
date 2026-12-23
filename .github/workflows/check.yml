@@ -306,6 +306,55 @@ jobs:
           export DYDX_ROOT="$PWD/target/upstream/protocol"
           /usr/bin/python3 -u tools/chain_lab.py "$CHAIN" target/node ${PARITY_ARGS}
 
+  linux:
+    if: github.ref == 'refs/heads/main' || contains(github.event.head_commit.message, '[package]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: stable
+          cache: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "26"
+          package-manager-cache: false
+      - name: Package optimized Linux binaries and operator tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y liblmdb0 python3-jinja2
+          rustup update stable --no-self-update
+          rustup default stable
+          bash tools/build_linux.sh
+      - name: Verify the unpacked bundle with an active 10000-account sample
+        timeout-minutes: 15
+        run: |
+          go install github.com/nats-io/nats-server/v2@v2.15.4
+          export GAIAD="$RUNNER_TEMP/gaiad"
+          curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location \
+            --max-time 90 --retry 2 https://github.com/cosmos/gaia/releases/download/v29.2.1/gaiad-v29.2.1-linux-amd64 \
+            -o "$GAIAD"
+          echo "ba91427613508982fd1360b83f35192f68c9656669a5c1693ee5a540bba8a461  $GAIAD" | sha256sum -c -
+          chmod 700 "$GAIAD"
+          cd target
+          sha256sum -c cosmos-indexer-linux-amd64.tar.gz.sha256
+          tar -xzf cosmos-indexer-linux-amd64.tar.gz -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP/cosmos-indexer"
+          sha256sum --quiet -c SHA256SUMS
+          grep -F "$GITHUB_SHA" BUILD.json
+          INDEXER_PYTHON=/usr/bin/python3 ./lab gaia "$GAIAD" --full-sample
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: indexer-linux-amd64
+          path: |
+            target/cosmos-indexer-linux-amd64.tar.gz
+            target/cosmos-indexer-linux-amd64.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 14
+
   infrastructure:
     runs-on: ubuntu-24.04
     timeout-minutes: 12

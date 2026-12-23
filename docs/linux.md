@@ -1,0 +1,41 @@
+# Cosmos Indexer for Linux x86-64
+
+This experimental build contains the edge API, origin, source adapters, broker bridge, SDK plugin, auditor and three proof tools. `BUILD.json` records the source revision. Keep the build and its configuration together. Use Linux x86-64 compatible with Ubuntu 24.04 and install `liblmdb0`. The extension is a separate artifact from the same GitHub Actions run.
+
+## Try the API
+
+From the extracted directory, run the following commands.
+
+```sh
+sha256sum -c SHA256SUMS
+export PATH="$PWD/bin:$PATH"
+cosmos-origin check-registry config/chains.json
+cosmos-edge demo
+```
+
+The synthetic demo listens on `127.0.0.1:8080`. Load the extracted MV3 zip as an unpacked extension in a fresh Chrome profile. In the popup, watch these public test addresses.
+
+```text
+cosmos1zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3pahzj0
+0x1111111111111111111111111111111111111111
+```
+
+Stop with Ctrl-C. Forget the test wallet before starting another lab. Each new database has its own sequence and asset IDs.
+
+## Try the full pipeline
+
+This test creates an isolated validator, a local three-server TLS JetStream cluster, an origin and a reader. It generates temporary accounts and uses only private test coins. Start with a fresh shell and a free loopback interface. It needs Python 3.11+, Jinja2, Node.js 26, OpenSSL 3, NATS server 2.15.4 and an independently verified [Gaia v29.2.1](https://github.com/cosmos/gaia/releases/tag/v29.2.1) Linux AMD64 binary. Keep `nats-server` on PATH. No cloud credentials, production home, validator keys or upstream data are needed.
+
+```sh
+./lab gaia /absolute/path/to/gaiad --serve
+```
+
+Paste the printed recipient into the demo extension. The lab transfers, delegates and unbonds, then replaces the reader using the pre-transfer checkpoint. After comparing the recovered balances to node gRPC, it issues a new test payment every few blocks. Ctrl-C stops the processes and removes temporary state. The demo configuration uses local network labels. Do not send actual funds to these addresses.
+
+Omit `--serve` for a bounded test on port 18080. Add `--full-sample` to generate 10,500 recipients and check 10,000 sampled balances plus all of the sender's history. The CLI also supports `osmosis` and `dydx` with the pinned instrumented builds, and `injective` with the matching node and Wasm library. For dYdX, set `DYDX_ROOT` to the upstream `protocol` directory and install its genesis tooling.
+
+## Run your own infrastructure
+
+Review the source revision linked in `BUILD.json`, the operator guide in `docs/operations.md` and the deployment templates before enabling chains. Add the executables from `bin` to your deployment build's `target/fleet` directory. Supply your own approved node binaries, NATS server, cloudflared, storage credentials and pinned R2 dependencies. The package contains no cloud credentials, live registry, production endpoint or default signing key.
+
+`python3 tools/self_relay.py --help` describes the local relay planner. Add `bin` to PATH to make verification tools available. Signing stays with the user's wallet. The included local IBC lab also needs a verified Hermes executable for its channel handshake.

@@ -21,6 +21,7 @@ python3 -m compileall -q tools
 python3 -m unittest discover -s tools
 test -z "$(gofmt -l services/adr038 services/proofs services/relay-sim tools/dydx_dump.go)"
 bash -n tools/ibc_sim.sh
+bash -n tools/build_linux.sh
 (cd services/adr038 && go test spool.go spool_test.go)
 for file in tools/*.mjs extension/tests/*.mjs; do node --check "$file"; done
 node --test --test-isolation=none deploy/issuer/test.mjs tools/*.test.mjs
