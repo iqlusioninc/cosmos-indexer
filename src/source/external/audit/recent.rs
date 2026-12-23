@@ -61,6 +61,11 @@ pub(super) async fn find(http: &Client, evm: &str, domain: u32) -> Result<Candid
         .await
         .with_context(|| format!("Injective logs from {from} to {to}"))?;
         if let Some(candidate) = select(&rows, from, to, domain)? {
+            eprintln!(
+                "Found domain {domain} mint at {} ({} blocks behind the EVM tip)",
+                candidate.height,
+                tip - candidate.height
+            );
             return Ok(candidate);
         }
         if from == 0 {

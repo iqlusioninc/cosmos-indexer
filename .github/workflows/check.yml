@@ -113,7 +113,7 @@ jobs:
         env:
           EVM_RPC: https://sentry.evm-rpc.injective.network/
           SOURCE_RPC: https://mainnet.base.org
-          DESTINATION_RPC: https://sentry.tm.injective.network
+          DESTINATION_RPC: https://injective-rpc.publicnode.com
           CCTP_DOMAIN: "6"
           AUDIT_RPC_DELAY_MS: "1000"
         run: target/debug/cosmos-source audit-cctp recent --bank config/chains.json

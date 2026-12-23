@@ -80,15 +80,30 @@ struct Owner {
 }
 
 fn bank_response(row: &Value, height: u64) -> Result<Vec<u8>> {
+    // Public nodes can prune the selected height between calls. Report
+    // counts and heights, without logging arbitrary log text or addresses.
+    ensure!(row.is_object(), "missing bank query response");
+    let code = row
+        .get("code")
+        .map_or(Some(0), Value::as_u64)
+        .context("invalid bank status code")?;
+    let actual = row["height"].as_str().and_then(|n| n.parse::<u64>().ok());
+    let log = row["log"].as_str().unwrap_or("").to_ascii_lowercase();
+    let reason = if log.contains("prun")
+        || log.contains("version does not exist")
+        || log.contains("failed to load state")
+    {
+        "historical state unavailable"
+    } else if log.contains("invalid denom") {
+        "invalid denomination"
+    } else if log.contains("invalid address") {
+        "invalid address"
+    } else {
+        "unclassified"
+    };
     ensure!(
-        row.is_object()
-            && row.get("code").is_none_or(|v| v.as_u64() == Some(0))
-            && row["height"]
-                .as_str()
-                .context("missing bank query height")?
-                .parse::<u64>()?
-                == height,
-        "bank query failed or changed height"
+        code == 0 && actual == Some(height),
+        "bank query failed or changed height (wanted {height}, received {actual:?}, code {code}, {reason})"
     );
     Ok(STANDARD.decode(
         row["value"]
@@ -586,7 +601,10 @@ mod tests {
         assert!(amount(&response, 15, "other").is_err());
         assert!(amount(&response, 14, "stake").is_err());
         response["code"] = json!(9);
-        assert!(amount(&response, 15, "stake").is_err());
+        response["log"] = json!("failed to load state for private-key-here");
+        let error = amount(&response, 15, "stake").unwrap_err().to_string();
+        assert!(error.contains("code 9") && error.contains("historical state unavailable"));
+        assert!(!error.contains("private-key-here"));
         Ok(())
     }
 
