@@ -18,6 +18,7 @@ use serde::Serialize;
 const SAMPLE: usize = 2;
 
 pub mod ibc;
+pub(crate) mod mint;
 
 #[derive(Serialize)]
 pub struct Report {
@@ -341,8 +342,15 @@ impl Replay {
         block
             .changes
             .extend(samples.iter().map(|s| s.change.clone()));
+        let updates = self.submit(Input::Block(block))?;
+        for row in samples {
+            row.verify(&self.reader, id, h)?;
+        }
+        Ok(updates)
+    }
+
+    fn submit(&mut self, input: Input) -> Result<usize> {
         let seq = self.seq + 1;
-        let input = Input::Block(block);
         if let Some(dir) = &self.record {
             let file = std::fs::File::create_new(dir.join(format!("{seq:020}.json")))?;
             let mut writer = std::io::BufWriter::new(file);
@@ -353,9 +361,6 @@ impl Replay {
         let payload = replication::stamp(seq, &frame.encode_to_vec())?;
         state::apply(&self.reader, BlockFrame::decode(&payload[..])?)?;
         self.writer.confirm(seq)?;
-        for row in samples {
-            row.verify(&self.reader, id, h)?;
-        }
         self.seq = seq;
         Ok(frame.journeys.len())
     }

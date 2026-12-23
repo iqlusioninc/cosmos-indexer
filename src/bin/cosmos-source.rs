@@ -58,15 +58,31 @@ async fn main() -> Result<()> {
         return Ok(());
     }
     if mode == "audit-cctp" {
-        ensure!(
-            args().len() == 3,
-            "expected audit-cctp INJECTIVE_EVM_TX_HASH"
-        );
-        let receipt = args().nth(2).unwrap();
-        let report = external::audit::check(
+        let values: Vec<_> = args().skip(2).collect();
+        let destination = var("DESTINATION_RPC").ok();
+        let (receipt, bank) = match values.as_slice() {
+            [tx] => (tx, None),
+            [tx, flag, file] if flag == "--bank" => (
+                tx,
+                Some((
+                    destination
+                        .as_deref()
+                        .ok_or_else(|| anyhow::anyhow!("bank audit requires DESTINATION_RPC"))?,
+                    Path::new(file),
+                )),
+            ),
+            _ => anyhow::bail!("expected audit-cctp HASH|recent [--bank REGISTRY]"),
+        };
+        let report = external::audit::audit(
             &var("EVM_RPC")?,
-            &receipt,
+            receipt,
             var("SOURCE_RPC").ok().as_deref(),
+            if receipt == "recent" {
+                Some(var("CCTP_DOMAIN")?.parse()?)
+            } else {
+                None
+            },
+            bank,
         )
         .await?;
         println!("{}", serde_json::to_string(&report)?);

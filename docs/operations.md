@@ -177,6 +177,20 @@ With both receipts the auditor also reports `"wallet_replays_checked":6`. It tri
 
 This consistency check trusts the selected providers and the HTTPS response from Circle. It does not verify the attestation signature independently, prove a bank balance or establish that the mint continued through IBC. A new attestation with a different expiration can also cause a historical mismatch.
 
+#### Reconcile a direct mint with the Injective bank
+
+For a recent, direct Base transfer, use the [Injective public endpoints](https://docs.injective.network/infra/public-endpoints) for a single read-only sample.
+
+```sh
+EVM_RPC=https://sentry.evm-rpc.injective.network/ SOURCE_RPC=https://mainnet.base.org \
+  DESTINATION_RPC=https://sentry.tm.injective.network CCTP_DOMAIN=6 AUDIT_RPC_DELAY_MS=1000 \
+  cosmos-source audit-cctp recent --bank config/chains.json
+```
+
+`recent` searches at most four 1,000-block windows ending five blocks below the EVM tip. The source domain must be 0, 3, 5 or 6. Supply the matching source provider. With a known transaction, replace `recent` with its EVM hash and use nodes retaining both Injective heights. This is an opt-in diagnostic. An empty window, pruned state, a provider error or an unrelated change to the same balance can prevent a result.
+
+The [bank check](../src/source/audit_block/mint.rs) links the receipt to a successful Cosmos execution by nonce and message body. It reads the bank key and bank query independently at H−1 and H. A result of `"verified_bank_heights":2` requires the exact net credit, unchanged holdings after the burn and attestation, and a single completed journey in the delta and full read. It excludes immediate onward IBC transfers and trusts the RPCs for state. No wallet address or amount is printed.
+
 ### Archives and signed checkpoints
 
 Keep `cosmos-edge` on the archive service's `PATH`, or set `EDGE_BINARY` to its absolute path. History names hash the decoded Protobuf. If a retry encounters a different Zstandard encoding, the publisher checks both decoded payloads against that name and accepts only equal bytes. The originally published object remains in place. Dictionary and checkpoint comparisons remain byte-exact. Only a local test server should set `EDGE_LOCAL_OBJECTS=1` to serve the public dictionary and sealed history from `EDGE_ARCHIVE`.

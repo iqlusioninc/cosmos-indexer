@@ -107,6 +107,16 @@ jobs:
           EVM_RPC: https://sentry.evm-rpc.injective.network/
           SOURCE_RPC: https://mainnet.base.org
         run: target/debug/cosmos-source audit-cctp 0x7c4fcfa775779551731ddfc339aed5de995904daced4041f5e6b5c6318f65cb1
+      - name: Reconcile one recent Base mint with the Injective bank and wallet
+        if: contains(github.event.head_commit.message, '[cctp-bank]')
+        timeout-minutes: 3
+        env:
+          EVM_RPC: https://sentry.evm-rpc.injective.network/
+          SOURCE_RPC: https://mainnet.base.org
+          DESTINATION_RPC: https://sentry.tm.injective.network
+          CCTP_DOMAIN: "6"
+          AUDIT_RPC_DELAY_MS: "1000"
+        run: target/debug/cosmos-source audit-cctp recent --bank config/chains.json
       - name: Replay two public Cosmos Hub blocks and compare bank state
         if: contains(github.event.head_commit.message, '[blocks]')
         timeout-minutes: 3

@@ -5,6 +5,7 @@ use super::*;
 use reqwest::Client;
 use serde::Serialize;
 
+mod recent;
 mod replay;
 
 #[derive(Serialize)]
@@ -17,6 +18,7 @@ pub struct Report {
     pub iris_message_matches: bool,
     pub source_receipt_checked: bool,
     pub wallet_replays_checked: usize,
+    pub verified_bank_heights: usize,
 }
 
 fn hash(s: &str) -> Result<String> {
@@ -197,11 +199,41 @@ fn verify_burn(mut expected: Burn, observed: &[Burn]) -> Result<&Burn> {
 }
 
 pub async fn check(evm: &str, tx: &str, source: Option<&str>) -> Result<Report> {
+    audit(evm, tx, source, None, None).await
+}
+
+pub async fn audit(
+    evm: &str,
+    tx: &str,
+    source: Option<&str>,
+    domain: Option<u32>,
+    bank: Option<(&str, &Path)>,
+) -> Result<Report> {
+    ensure!(
+        bank.is_none() || source.is_some(),
+        "bank audit requires SOURCE_RPC"
+    );
     let http = rpc::http()?;
+    let selected = if tx == "recent" {
+        Some(recent::find(&http, evm, domain.context("recent requires CCTP_DOMAIN")?).await?)
+    } else {
+        None
+    };
+    let tx = selected
+        .as_ref()
+        .map_or(tx, |candidate| candidate.tx.as_str());
     let (height, events) = receipt(&http, evm, 1776, tx)
         .await
         .context("Injective receipt check")?;
     let mint = destination(&events)?;
+    if let Some(candidate) = &selected {
+        ensure!(
+            candidate.height == height
+                && candidate.domain == mint.domain
+                && candidate.nonce == mint.nonce,
+            "receipt disagrees with selected mint"
+        );
+    }
     let domain = mint.domain;
     let response = http
         .get(format!("{IRIS}/{domain}"))
@@ -219,6 +251,9 @@ pub async fn check(evm: &str, tx: &str, source: Option<&str>) -> Result<Report> 
             .await
             .with_context(|| format!("source receipt check for domain {domain}"))?;
         let selected = verify_burn(expected, &observed)?;
+        if let Some((node, registry)) = bank {
+            audit_block::mint::check(node, registry, height, selected, &message, &mint).await?;
+        }
         replay::verify(selected, &message, &mint, tx)?
     } else {
         0
@@ -232,6 +267,7 @@ pub async fn check(evm: &str, tx: &str, source: Option<&str>) -> Result<Report> 
         iris_message_matches: true,
         source_receipt_checked: source.is_some(),
         wallet_replays_checked,
+        verified_bank_heights: if bank.is_some() { 2 } else { 0 },
     })
 }
 #[cfg(test)]
@@ -298,6 +334,18 @@ mod tests {
         burn.token = word(&cctp::unhex(cctp::evm_source(6)?.1)?);
         msg[152..184].copy_from_slice(&burn.token);
         let event = receive(&msg);
+        let mut row = serde_json::to_value(&event)?;
+        row["logIndex"] = json!("0x1");
+        row["blockNumber"] = json!("0x55");
+        row["transactionHash"] = json!(hex0(&[6; 32]));
+        let mut older = row.clone();
+        older["blockNumber"] = json!("0x54");
+        let recent = json!([row, older]);
+        assert_eq!(recent::select(&recent, 81, 88, 6)?.unwrap().height, 85);
+        assert!(recent::select(&recent, 81, 88, 3)?.is_none());
+        assert!(recent::select(&recent, 81, 84, 6).is_err());
+        row["removed"] = json!(true);
+        assert!(recent::select(&json!([row]), 81, 88, 6)?.is_none());
         let out = Log {
             topics: vec![
                 cctp::topic(cctp::WITHDRAW_EVENT),
@@ -309,6 +357,7 @@ mod tests {
             ..Default::default()
         };
         let mint = destination(&[out.clone(), event.clone()])?;
+        audit_block::mint::exercise(&burn, &msg, &mint, &event)?;
         assert_eq!((mint.net, mint.fee), (99, 1));
         assert!(destination(std::slice::from_ref(&event)).is_err());
         assert!(destination(&[out.clone(), out.clone(), event.clone()]).is_err());
