@@ -32,6 +32,7 @@ if(!output)rmSync(dist,{recursive:true,force:true});
 // A caller-supplied output must be fresh. Never clear a custom path.
 mkdirSync(dist);
 cpSync("static",dist,{recursive:true});
+for(const name of ["LICENSE","LICENSE-APACHE","LICENSE-MIT"])cpSync("../"+name,resolve(dist,name));
 cpSync(resolve(dist,"popup.html"),resolve(dist,"sidepanel.html"));
 const manifest = {
   manifest_version:3, version:"0.2.0", minimum_chrome_version:"123",
@@ -57,7 +58,7 @@ const config=JSON.stringify({api,backup,cdn,auth,chains,proofs,relayHost});
 writeFileSync(resolve(dist,"config.json"),config);
 // Keep the SDK modules individually importable by tools and integration tests.
 const notices=["curves","hashes"].map(name=>"@noble/"+name+"\n"+readFileSync("node_modules/@noble/"+name+"/LICENSE","utf8"));
-buildSync({entryPoints:["src/secp256k1.js"],outfile:resolve(dist,"secp256k1.js"),
+buildSync({absWorkingDir:process.cwd(),entryPoints:["src/secp256k1.js"],outfile:resolve(dist,"secp256k1.js"),
   bundle:true,platform:"browser",format:"esm",target:"chrome123",minify:true,
   banner:{js:"/*!\n"+notices.join("\n")+"*/"}});
 for (const file of readdirSync("src").filter(f=>f.endsWith(".ts") && !f.endsWith(".d.ts"))) {

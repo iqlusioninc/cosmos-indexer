@@ -8,4 +8,4 @@ Start with the [local demo](README.md#try-the-wallet) and [core checks](tools/ch
 * Include the release mode, dataset, hardware, network path and tail distributions with performance changes. Do not compare a cached lookup to a cold HTTP request.
 * Keep credentials, real wallet information, paid infrastructure and live transaction submissions out of tests. Read [SECURITY.md](SECURITY.md) before reporting an issue involving sensitive data.
 
-Contributions are under the repository's [Apache-2.0 license](LICENSE).
+By submitting a contribution for inclusion in Cosmos Indexer, you agree to license it under both [Apache-2.0](LICENSE-APACHE) and [MIT](LICENSE-MIT) so recipients can choose either license.

@@ -27,6 +27,8 @@ def package(root,output):
     files={
         "README.md":root/"docs/sdk.md",
         "LICENSE":root/"LICENSE",
+        "LICENSE-APACHE":root/"LICENSE-APACHE",
+        "LICENSE-MIT":root/"LICENSE-MIT",
         "examples/portfolio.mjs":base/"examples/portfolio.mjs",
         "dist/key.wasm":base/"dist/key.wasm",
         "dist/secp256k1.js":base/"dist/secp256k1.js",

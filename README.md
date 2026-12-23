@@ -2,7 +2,7 @@
 
 Open source portfolio sync, optional account-permission reads and self-service IBC relaying for Cosmos wallets. The edge API reads a regional LMDB replica. A Chrome MV3 client opens its last portfolio from IndexedDB, requests changes in a single Protobuf POST and subscribes to updates while visible.
 
-**Experimental · Apache-2.0.** The local demo uses synthetic accounts. Production chain profiles start disabled. There is no hosted service, signing key store or independently audited release in this repository.
+**Experimental · [Apache-2.0 OR MIT](LICENSE).** The local demo uses synthetic accounts. Production chain profiles start disabled. There is no hosted service, signing key store or independently audited release in this repository.
 
 ## Current status
 
@@ -128,3 +128,7 @@ python3 tools/smoke.py
 The first command also needs Go, Python 3.11+, OpenSSL 3, `protoc`, Clippy and rustfmt. Append `--offline` when the locked Rust dependencies are already cached. The second command opens a disposable loopback server. [CI](.github/workflows/check.yml) separates the core checks from jobs requiring external Go modules, a TLS broker cluster, Chromium, infrastructure validators and opt-in commit-marker suites (`[capacity]`, `[recovery]`, `[h3]`, `[chains]`, `[ibc]`, `[ibc-osmo]`, `[package]`, etc.).
 
 Local latency and recovery numbers apply to the [recorded workloads](docs/benchmarks.md). A registry entry alone does not establish chain compatibility; see [release criteria](docs/benchmarks.md#release-criteria) for remaining launch gates.
+
+## License
+
+You may use Cosmos Indexer under the [Apache License, Version 2.0](LICENSE-APACHE) or the [MIT License](LICENSE-MIT), at your option. Third-party components retain their own licenses.

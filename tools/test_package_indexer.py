@@ -27,6 +27,8 @@ class Bundle(unittest.TestCase):
             with tarfile.open(archive) as bundle:
                 bundle.extractall(path/"unpacked",filter="data")
             launcher=path/"unpacked"/package_relay.PREFIX/"cosmos-self-relay"
+            for name in ("LICENSE", "LICENSE-APACHE", "LICENSE-MIT"):
+                self.assertEqual((launcher.parent/name).read_bytes(), (ROOT/name).read_bytes())
             help_text=subprocess.check_output([launcher,"--help"],cwd=path,text=True)
             self.assertIn("--packet",help_text)
             self.assertIn("--journey",help_text)
@@ -47,6 +49,8 @@ class Bundle(unittest.TestCase):
             self.assertEqual(digest,pack(ROOT,path,"3"*40,out))
             with tarfile.open(out) as bundle:
                 names={file.name.removeprefix(PREFIX+"/"):file for file in bundle}
+                for name in ("LICENSE", "LICENSE-APACHE", "LICENSE-MIT"):
+                    self.assertEqual(bundle.extractfile(names[name]).read(), (ROOT/name).read_bytes())
                 self.assertNotIn("other",names)
                 self.assertEqual(names["lab"].mode,0o755)
                 self.assertEqual(names["demo"].mode,0o755)

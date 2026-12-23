@@ -20,7 +20,7 @@ OUTPUT = ROOT/"target"/"cosmos-indexer-linux-amd64.tar.gz"
 PREFIX = "cosmos-indexer"
 BINS = ["cosmos-"+b for b in ("edge","origin","source","audit","stream","adr038","verify","header","update")]
 FILES = [
-    "LICENSE","SECURITY.md","edge.proto","Cargo.toml","Cargo.lock","services/jetstream/Cargo.lock",
+    "LICENSE","LICENSE-APACHE","LICENSE-MIT","SECURITY.md","edge.proto","Cargo.toml","Cargo.lock","services/jetstream/Cargo.lock",
     "services/adr038/go.mod","services/adr038/go.sum","services/proofs/go.mod","services/proofs/go.sum",
     "docs/linux.md","docs/operations.md","docs/protocol.md","docs/relay.md","docs/benchmarks.md","docs/sdk.md",
     "examples/registry.json","examples/blocks.jsonl","examples/route.json","examples/public-sample.json",

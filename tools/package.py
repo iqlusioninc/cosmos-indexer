@@ -17,6 +17,7 @@ def wallet_files(root, source=None):
     require(("nativeMessaging" in manifest["permissions"]) == bool(config.get("relayHost")),
             "local relay permission and configuration disagree")
     allowed = {"config.json", "key.wasm", "manifest.json", "popup.html", "sidepanel.html", "popup.css","secp256k1.js"}
+    allowed.update(("LICENSE", "LICENSE-APACHE", "LICENSE-MIT"))
     source = source or root.parent/"src"
     allowed.update(p.stem + ".js" for p in source.glob("*.ts") if not p.name.endswith(".d.ts"))
     if config["proofs"]:
