@@ -3,6 +3,7 @@
 pub mod comet;
 pub mod external;
 mod native;
+mod wake;
 use crate::{
     archive,
     origin::{Block, ContractBalance, Input, events, registry::Chain},
@@ -16,6 +17,7 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
+pub use wake::SpoolWake;
 
 pub struct Spool {
     root: PathBuf,

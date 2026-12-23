@@ -353,6 +353,7 @@ async fn forward(js: jetstream::Context) -> Result<()> {
         .transpose()?;
     let evm = var("EVM_RPC").ok();
     std::fs::create_dir_all(&path)?;
+    let mut wake = source::SpoolWake::new(&path);
     loop {
         let mut files = Vec::new();
         for entry in std::fs::read_dir(&path)? {
@@ -364,7 +365,7 @@ async fn forward(js: jetstream::Context) -> Result<()> {
         }
         files.sort();
         if files.is_empty() {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            wake.wait().await;
             continue;
         }
         for file in files {

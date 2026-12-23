@@ -129,6 +129,8 @@ Use one dedicated spool per source, shared only with its matching forwarder and 
 
 The supplied Noble badges use UTC calendar boundaries for the [January 12, 2027 pause and January 13 manual redemption start](https://www.circle.com/fr/blog/circle-is-discontinuing-support-for-usdc-and-cctp-v1-on-noble). These are operator policy dates, with no guaranteed exact pause time. Eligibility depends on the issuer, account and custody state. IBC vouchers cannot establish eligibility. Recheck the policy before publishing or revising the dictionary.
 
+On Linux the forwarder registers an inotify watch before its first scan. Hard links and renames wake it immediately. The sorted directory remains authoritative and is checked every 100 ms even if no event arrives. When the watcher is unavailable it polls every 20 ms. Keep producers and consumers on a local filesystem with atomic hard-link and rename support.
+
 ### Audit a historical CCTP transfer
 
 Pick a completed Injective EVM transaction with a single USDC mint from Ethereum, Arbitrum, Base or Solana. Use the [EVM transaction hash](https://docs.injective.network/developers-evm/network-information) on chain 1776. A Cosmos transaction hash identifies a different envelope. The command accepts no signing material. It makes read requests and leaves the queue and databases untouched.
