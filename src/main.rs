@@ -141,7 +141,12 @@ fn commit_frame(a: &App, frame: BlockFrame, encoded_len: usize) -> Result<()> {
         .iter()
         .map(|delta| delta.transactions.len() as u64)
         .sum::<u64>();
+    let router = a.options.access.routers.get(&chain);
+    let observed_txs = router.map(|r| r.matches(&frame));
     let changes = state::apply_to(&a.db, frame, a.options.archive.as_deref())?;
+    if let Some((r, txs)) = router.zip(observed_txs) {
+        r.commit(txs);
+    }
     {
         let mut f = a.feed.lock().unwrap();
         f.commits += 1;
@@ -350,8 +355,11 @@ async fn metrics(State(a): State<App>) -> Result<String, Code> {
     .await
     .map_err(|_| Code::INTERNAL_SERVER_ERROR)?
     .map_err(|_| Code::SERVICE_UNAVAILABLE)?;
-    let f = a.feed.lock().unwrap();
     let mut out = String::new();
+    for router in a.options.access.routers.values() {
+        router.report(&mut out);
+    }
+    let f = a.feed.lock().unwrap();
     f.sync_time.report(&mut out, "sync");
     f.commit_time.report(&mut out, "commit");
     f.source_time.report(&mut out, "source_to_commit");
@@ -447,12 +455,14 @@ fn routes(app: App) -> Router {
     let transactions = Router::new()
         .route("/v1/simulate", post(access::submit))
         .route("/v1/broadcast", post(access::submit))
+        .route("/v1/broadcast/direct", post(access::submit))
         .layer(DefaultBodyLimit::max(256 * 1024));
     Router::new()
         .route("/v1/bucket/{prefix}", get(bucket))
         .route("/v1/sync", post(sync))
         .route("/v1/authority", post(authority))
         .route("/v1/stream", post(stream))
+        .route("/v1/tx/stream", post(access::receipt))
         .layer(DefaultBodyLimit::max(1024))
         .merge(transactions)
         .route_layer(axum::middleware::from_fn_with_state(

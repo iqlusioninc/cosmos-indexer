@@ -1,5 +1,5 @@
 import {verifyBalance} from "./proof.ts";
-import {Client,type Config} from "./client.ts";
+import {Client,type Config,type Delivery} from "./client.ts";
 import {hasher,rawAddress} from "./key.ts";
 import {check,hex,unsigned} from "./wire.ts";
 import {bonded,empty,formatUnits,lifecycle,rateId,reward,type Portfolio} from "./portfolio.ts";
@@ -29,6 +29,7 @@ let editing=false;
 type Review={chain:number;tx:Uint8Array;effects:Map<string,bigint>;gas:bigint;hash:string;ready:boolean};
 let reviewed:Review|undefined;
 let submission:{chain:number;hash:string}|undefined;
+let receiptWatch=new AbortController();
 let revision=0;
 let localPlan:{close:()=>void;refresh:()=>void}|undefined;
 let proofAttempt=new AbortController();
@@ -248,11 +249,13 @@ function stop(){
   access?.clear();
   clearProof();
   active.abort();
+  receiptWatch.abort();
   active=new AbortController();
   revision++;
   reviewed=undefined;
   $("simulation").hidden=true;
   $("send").hidden=true;
+  $("delivery-options").hidden=true;
 }
 function clearProof(){
   proofAttempt.abort();
@@ -295,9 +298,11 @@ function manage(open:boolean){
 }
 function clearRelay(){
   revision++;
+  receiptWatch.abort();
   reviewed=undefined;
   submission=undefined;
   $("send").hidden=true;
+  $("delivery-options").hidden=true;
   $("simulation").hidden=true;
   $("estimate").textContent="";
   $("details").textContent="";
@@ -404,6 +409,8 @@ async function simulate(){
     $("estimate").textContent="Estimated gas "+result.gas_used+" / "+item.gas+
       ". Broadcasting shares your signed transaction with the service.";
     $("simulation").hidden=true;
+    $("delivery-options").hidden=false;
+    deliveryHint();
     $("send").hidden=false;
     $("send").scrollIntoView({block:"nearest"});
   }catch(error){
@@ -415,38 +422,66 @@ async function simulate(){
   }
 }
 
-function showInclusion(p:Portfolio){
+function deliveryHint(){
+  const hints={
+    fast:"Send to a sentry and, when available, the predicted proposer.",
+    reliable:"Also try a following proposer and backup sentries when available.",
+    proposer:"Send only to the predicted proposer. If unavailable, stop. The validator can still share your transaction publicly.",
+    sentry:"Send through the primary sentry for normal network propagation."
+  };
+  $("delivery-hint").textContent=hints[$<HTMLSelectElement>("delivery").value as Delivery];
+}
+
+function included(tx:TxSummary){
   const sent=submission;
-  if(!sent)return;
-  for(const head of p.history)for(const tx of head.entries){
-    if(tx.chain_id!==sent.chain || hex(tx.tx_hash)!==sent.hash)continue;
-    submission=undefined;
-    $("receipt").textContent=(tx.code?"Transaction failed with code "+tx.code:"Transaction included")+
-      " at height "+tx.height+" on "+network(tx.chain_id)+". Check the packet status in Transfers. "+sent.hash;
-    $("receipt").dataset.settled=tx.code?"no":"yes";
-    return;
-  }
+  if(!sent || tx.chain_id!==sent.chain || hex(tx.tx_hash)!==sent.hash)return false;
+  submission=undefined;
+  receiptWatch.abort();
+  pending.records.delete(sent.hash);
+  $("receipt").textContent=(tx.code?"Transaction failed with code "+tx.code:"Transaction included")+
+    " at height "+tx.height+" on "+network(tx.chain_id)+". Check the packet status in Transfers. "+sent.hash;
+  $("receipt").dataset.settled=tx.code?"no":"yes";
+  return true;
+}
+function showInclusion(p:Portfolio){
+  if(submission)for(const head of p.history)for(const tx of head.entries)if(included(tx))return;
 }
 
 async function broadcast(){
   const item=reviewed;
   if(!item?.ready)return;
+  const delivery=$<HTMLSelectElement>("delivery").value as Delivery;
   reviewed=undefined;
   $("send").hidden=true;
+  $("delivery-options").hidden=true;
   $<HTMLTextAreaElement>("signed").value="";
   const sent={chain:item.chain,hash:item.hash};
   submission=sent;
   $("receipt").textContent="Submitting signed packet… "+sent.hash;
   try{
-    await pending.broadcast(client,item.chain,item.tx,item.effects,active.signal);
+    await pending.broadcast(client,item.chain,item.tx,item.effects,active.signal,delivery);
     if(sent!==submission)return;
-    $("receipt").textContent="CheckTx accepted · inclusion pending · "+sent.hash;
+    const r=pending.records.get(sent.hash)?.receipt;
+    const via=r?.accepted_by?(r.validator.length?
+      " via "+r.accepted_by+" "+hex(r.validator).slice(0,10)+"… for height "+r.target_height:
+      " via "+r.accepted_by+(r.fallback?" (proposer unavailable)":"")):"";
+    $("receipt").textContent="CheckTx accepted"+via+" · inclusion pending · "+sent.hash;
     if(wallet)showInclusion(wallet);
+    if(sent===submission && r?.accepted_by && r.fallback!=="not_configured"){
+      receiptWatch.abort();
+      receiptWatch=new AbortController();
+      // Region changes and older edges can lack a receipt. Portfolio SSE
+      // remains active and a lost stream never triggers another broadcast.
+      void client.inclusion(item.chain,r.tx_hash,AbortSignal.any([active.signal,receiptWatch.signal]))
+        .then(tx=>{if(sent===submission)included(tx);}).catch(()=>{});
+    }
   }catch(error){
     if(sent!==submission)return;
     if(error instanceof RejectedTransaction){
       submission=undefined;
       relayError(error);
+    }else if(delivery==="proposer" && error instanceof Error && error.message==="HTTP 503"){
+      $("receipt").textContent="Proposer route unavailable. No sentry fallback was requested. Check the hash before retrying. "+sent.hash;
     }else{
       $("receipt").textContent="Submission unconfirmed. Check this transaction hash before retrying. "+sent.hash;
     }
@@ -556,6 +591,7 @@ async function main(){
   };
   $("simulate").onclick=()=>void simulate();
   $("send").onclick=()=>void broadcast();
+  $("delivery").onchange=deliveryHint;
   document.addEventListener("visibilitychange",()=>document.hidden?stop():start());
   window.addEventListener("pagehide",stop);
   wallet=saved?.profile.network===config.api?saved:undefined;

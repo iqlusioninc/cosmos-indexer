@@ -1,5 +1,6 @@
 use super::*;
 use axum::{extract::Request, middleware::Next, response::Response};
+use cosmos_edge::routing::{self, TxRouter};
 use cosmos_edge::rpc::{self, Node};
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
@@ -8,6 +9,7 @@ use sha2::Sha256;
 pub struct Access {
     secret: Option<[u8; 32]>,
     nodes: HashMap<u32, Node>,
+    pub routers: HashMap<u32, Arc<TxRouter>>,
     limits: Mutex<HashMap<(String, bool), Window>>,
 }
 struct Window {
@@ -35,6 +37,9 @@ impl Access {
                 ensure!((1..=65535).contains(&id));
                 out.nodes.insert(id, Node::new(&endpoint)?);
             }
+        }
+        if let Some(file) = std::env::var_os("EDGE_TX_ROUTES") {
+            out.routers = TxRouter::load(Path::new(&file), &out.nodes)?;
         }
         Ok(out)
     }
@@ -105,7 +110,10 @@ pub async fn authorize(
     mut req: Request,
     next: Next,
 ) -> Result<Response, Code> {
-    let relay = matches!(req.uri().path(), "/v1/simulate" | "/v1/broadcast");
+    let relay = matches!(
+        req.uri().path(),
+        "/v1/simulate" | "/v1/broadcast" | "/v1/broadcast/direct" | "/v1/tx/stream"
+    );
     let token = req
         .headers()
         .get(header::AUTHORIZATION)
@@ -135,24 +143,108 @@ pub async fn submit(
         .nodes
         .get(&request.chain_id)
         .ok_or(Code::NOT_FOUND)?;
-    if request.tx_bytes.is_empty() {
+    if request.tx_bytes.is_empty() || request.tx_bytes.len() > 250_000 {
         return Err(Code::BAD_REQUEST);
     }
     let result = match uri.path() {
-        "/v1/broadcast" => {
+        "/v1/broadcast" | "/v1/broadcast/direct" => {
+            let strict = uri.path() == "/v1/broadcast/direct";
+            // A separate path prevents older edges from silently ignoring a
+            // strict policy field and forwarding to the public sentry.
+            if request.delivery > routing::PROPOSER
+                || (request.delivery == routing::PROPOSER) != strict
+            {
+                return Err(Code::BAD_REQUEST);
+            }
             rpc::signed(&request.tx_bytes).map_err(|_| Code::BAD_REQUEST)?;
-            node.broadcast(request.tx_bytes).await
+            if let Some(router) = app.options.access.routers.get(&request.chain_id) {
+                router
+                    .broadcast(request.delivery, request.tx_bytes)
+                    .await
+                    .map_err(|e| match e {
+                        routing::Error::NoRoute => Code::SERVICE_UNAVAILABLE,
+                        routing::Error::Busy => Code::TOO_MANY_REQUESTS,
+                        routing::Error::Unknown => Code::BAD_GATEWAY,
+                    })?
+            } else {
+                if strict {
+                    return Err(Code::SERVICE_UNAVAILABLE);
+                }
+                let mut r = node
+                    .broadcast(request.tx_bytes)
+                    .await
+                    .map_err(|_| Code::BAD_GATEWAY)?;
+                if r.code == 0 {
+                    r.accepted_by = "sentry".into();
+                }
+                if request.delivery != routing::SENTRY {
+                    r.fallback = "not_configured".into();
+                }
+                r.attempts = 1;
+                r
+            }
         }
-        "/v1/simulate" => node.simulate(request.tx_bytes).await,
+        "/v1/simulate" if request.delivery == routing::SENTRY => node
+            .simulate(request.tx_bytes)
+            .await
+            .map_err(|_| Code::BAD_GATEWAY)?,
+        "/v1/simulate" => return Err(Code::BAD_REQUEST),
         _ => return Err(Code::NOT_FOUND),
-    }
-    .map_err(|_| Code::BAD_GATEWAY)?;
+    };
     Ok((
         [
             (header::CONTENT_TYPE, "application/x-protobuf"),
             (header::CACHE_CONTROL, "private, no-store"),
         ],
         result.encode_to_vec(),
+    ))
+}
+
+pub async fn receipt(
+    State(app): State<App>,
+    axum::Extension(expiry): axum::Extension<Expires>,
+    body: Bytes,
+) -> Result<impl IntoResponse, Code> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4096);
+    if !app.feed.lock().unwrap().ready() {
+        return Err(Code::SERVICE_UNAVAILABLE);
+    }
+    let q = TxWatchRequest::decode(body).map_err(|_| Code::BAD_REQUEST)?;
+    let hash: [u8; 32] = q.tx_hash.try_into().map_err(|_| Code::BAD_REQUEST)?;
+    let mut rx = app
+        .options
+        .access
+        .routers
+        .get(&q.chain_id)
+        .and_then(|r| r.listen(&hash))
+        .ok_or(Code::NOT_FOUND)?;
+    let slot = SLOTS.try_acquire().map_err(|_| Code::TOO_MANY_REQUESTS)?;
+    let events = async_stream::stream! {
+        let _slot=slot;
+        loop{
+            if chrono::Utc::now().timestamp()>=expiry.0 || !app.feed.lock().unwrap().ready(){break;}
+            let current=rx.borrow_and_update().clone();
+            if let Some(tx)=current {
+                yield Ok::<_,std::convert::Infallible>(Event::default().event("included").data(STANDARD.encode(tx.encode_to_vec())));
+                break;
+            }
+            match tokio::time::timeout(Duration::from_secs(2),rx.changed()).await {
+                Ok(Ok(()))=>{},
+                Ok(Err(_))=>break,
+                Err(_) if app.feed.lock().unwrap().ready() && chrono::Utc::now().timestamp()<expiry.0=>{
+                    yield Ok(Event::default().comment("ok"));
+                }
+                _=>break,
+            }
+        }
+    };
+    Ok((
+        [
+            (header::CACHE_CONTROL, "private, no-store"),
+            (header::HeaderName::from_static("x-accel-buffering"), "no"),
+        ],
+        Sse::new(events),
     ))
 }
 

@@ -4,6 +4,7 @@ pub mod db;
 mod denoms;
 pub mod origin;
 pub mod replication;
+pub mod routing;
 pub mod rpc;
 pub mod source;
 pub mod state;

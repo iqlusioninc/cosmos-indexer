@@ -18,7 +18,7 @@ from package_relay import launcher
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT/"target"/"cosmos-indexer-linux-amd64.tar.gz"
 PREFIX = "cosmos-indexer"
-BINS = ["cosmos-"+b for b in ("edge","origin","source","audit","stream","adr038","verify","header","update")]
+BINS = ["cosmos-"+b for b in ("edge","origin","source","audit","stream","adr038","verify","header","update","tx-gateway")]
 FILES = [
     "LICENSE","LICENSE-APACHE","LICENSE-MIT","SECURITY.md","edge.proto","Cargo.toml","Cargo.lock","services/jetstream/Cargo.lock",
     "services/adr038/go.mod","services/adr038/go.sum","services/proofs/go.mod","services/proofs/go.sum",
