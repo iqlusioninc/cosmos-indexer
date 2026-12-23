@@ -4,9 +4,11 @@ This covers request shapes and the configured transfer manager without a cloud
 account. The loopback fixture is not a general S3 emulator or a pricing probe.
 """
 import argparse
+from contextlib import contextmanager
 import hashlib
 import io
 import json
+import mmap
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
 from pathlib import Path
@@ -51,6 +53,16 @@ class Fixture(BaseHTTPRequestHandler):
     def do_GET(self):
         name, _ = self.identity()
         raw = self.server.objects[name]
+        if isinstance(raw,Path):
+            # Recovery tests can serve a multi-GB checkpoint without
+            # materializing another copy in the fixture's Python heap.
+            with raw.open("rb") as file, mmap.mmap(file.fileno(),0,access=mmap.ACCESS_READ) as data:
+                with memoryview(data) as view:
+                    self.send_bytes(view)
+        else:
+            self.send_bytes(raw)
+
+    def send_bytes(self,raw):
         headers = dict(ETag='"fixture"', Accept_Ranges="bytes")
         if "Range" in self.headers:
             m = re.fullmatch("bytes=([0-9]+)-([0-9]*)", self.headers["Range"])
@@ -184,12 +196,9 @@ def exercise_checkpoint(tmp, server, binary):
     print("Signed LMDB restore over loopback TLS and invalid index rejection passed")
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--edge", help="also round-trip a signed LMDB checkpoint with this binary")
-    args = parser.parse_args()
-    with TemporaryDirectory() as work, ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
-        tmp = Path(work)
+@contextmanager
+def endpoint(tmp):
+    with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
         cert, key = tmp/"test.crt", tmp/"test.key"
         subprocess.run(["openssl", "req", "-newkey", "rsa:2048", "-nodes", "-x509",
                         "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1",
@@ -202,19 +211,26 @@ def main():
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            with patch.dict(os.environ, {
+            yield server, {
                 "AWS_CA_BUNDLE": str(cert), "AWS_EC2_METADATA_DISABLED": "true",
                 "AWS_ACCESS_KEY_ID": "fixture", "AWS_SECRET_ACCESS_KEY": "fixture",
                 "R2_ENDPOINT": f"https://127.0.0.1:{server.server_port}",
-                "HOME": work,
-                "EDGE_BINARY": args.edge or "",
-            }, clear=True):
-                exercise(tmp, server)
-                if args.edge:
-                    exercise_checkpoint(tmp, server, args.edge)
+                "HOME": str(tmp),
+            }
         finally:
             server.shutdown()
             thread.join()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--edge", help="also round-trip a signed LMDB checkpoint with this binary")
+    args = parser.parse_args()
+    with TemporaryDirectory() as work, endpoint(Path(work)) as (server, env):
+        with patch.dict(os.environ,dict(env,EDGE_BINARY=args.edge or ""),clear=True):
+            exercise(Path(work),server)
+            if args.edge:
+                exercise_checkpoint(Path(work),server,args.edge)
 
 
 if __name__ == "__main__":

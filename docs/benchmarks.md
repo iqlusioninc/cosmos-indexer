@@ -35,6 +35,27 @@ STREAMS=50000 taskset -c 0-3 cargo test --locked --release \
 
 Choose CPUs in your allowed set. Reserve at least 40 GiB of temporary storage. For a smoke run use `ACCOUNTS=10000` and omit `BENCH_CHECKPOINT`. Measure a real checkpoint from request start until `/healthz` becomes ready. Retain download, verification, decompression, tail size, replay time and total wall time separately.
 
+## Checkpoint plus fifteen minutes of replay
+
+For the 5 million-account varied checkpoint above, a direct local restore took 1.37 s and the **5,100 subsequent frames took 60.24 s** to commit on the development host's encrypted disk. A RAM-backed scratch directory on the same host took 1.33 s to restore and 10.29 s for those same commits. Wall times including workload generation and verification were 61.94 s and 11.86 s. Both used one write transaction per frame and four logical CPUs. This comparison measures local storage. A RAM-backed replica needs replacement on reboot and must fit alongside the OS, broker buffers, incoming snapshot and possible replacement directory. Keep the authoritative origin and private broker logs on durable storage.
+
+The [workload generator](../src/tests/recovery.rs) uses 150 intervals of six seconds, with 24 chains producing one block each and the faster chain producing ten. It applies 900,000 changes. One account is touched in every block, and the other writes visit the original hashed accounts. The test reads the final 25 balances with the extension decoder. This profile has no history or staking.
+
+Use the [capacity job](../.github/workflows/check.yml) for exact dependencies. The `[capacity]` commit marker exercises five million accounts with a mixed workload, then runs the cold test. `[recovery]` uses 50,000 accounts and skips the stream load. To repeat just the cold test locally on an isolated Linux workstation, install the pinned NATS server, Jinja2, the [storage dependencies](../tools/r2-requirements.txt), Node.js 26, OpenSSL and LMDB. Set `SCRATCH` to a local disk directory with at least 40 GiB free. The optional `--memory` argument takes a tmpfs directory with sufficient space.
+
+```sh
+export TMPDIR="$SCRATCH"
+work=$(mktemp -d)
+cargo build --release --locked --bin cosmos-edge
+cargo build --release --locked --manifest-path services/jetstream/Cargo.toml \
+  --bin cosmos-stream --example seed_recovery
+ACCOUNTS=5000000 BENCH_PROFILE=varied BENCH_CHECKPOINT=1 BENCH_RECOVERY_DIR="$work/sample" \
+  cargo test --release --locked --bin cosmos-edge lookup_benchmark -- --ignored --nocapture
+python3 tools/cold_recovery.py "$work/sample" --disk "$SCRATCH" --memory /dev/shm
+```
+
+[The harness](../tools/cold_recovery.py) prepares three fresh loopback TLS brokers and serves a signed checkpoint through an S3-compatible TLS fixture before starting the clock. A new supervisor must check stream bounds, verify the signed identity, fetch and restore the checkpoint, follow JetStream from the next sequence and reach HTTP readiness. It then requires the exact terminal sequence and one successful sync. The timer stops on receipt of the complete Protobuf response. The wallet decoder runs immediately after. Cloudflare R2, WAN links, user TLS and load balancer admission are outside this test.
+
 ## Effect of recent history
 
 Using the same 122,499,136 summaries as the layout 3 test below, the sorted reader export produced a 13,239,713,792-byte database and a **7,725,107,385-byte** compressed checkpoint. Publication to a local directory with an Ed25519 signature took 76.12 s. Verified restore to sequence 25,000 took 9.29 s. That leaves little time for a download and tail replay on a 15 s budget. Transferring those compressed bytes alone within 15 s requires over 4.1 Gbit/s before protocol overhead. Allow space for staging and the previous checkpoint during replacement.

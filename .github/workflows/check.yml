@@ -135,7 +135,7 @@ jobs:
         run: python3 tools/ibc_sample.py 1 channel-141 --state
 
   capacity:
-    if: contains(github.event.head_commit.message, '[capacity]')
+    if: contains(github.event.head_commit.message, '[capacity]') || contains(github.event.head_commit.message, '[recovery]')
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     steps:
@@ -146,10 +146,16 @@ jobs:
         with:
           node-version: "26"
           package-manager-cache: false
-      - name: Exercise 5 million 25-chain accounts, a writer and 50,000 TCP streams
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: stable
+          cache: false
+      - name: Exercise varied 25-chain portfolios and generate a 15-minute backlog
+        env:
+          FULL: ${{ contains(github.event.head_commit.message, '[capacity]') && 'yes' || 'no' }}
         run: |
           sudo apt-get update
-          sudo apt-get install -y liblmdb0
+          sudo apt-get install -y liblmdb0 python3-jinja2 python3-venv
           rustup update stable --no-self-update
           rustup default stable
           if [[ $(ulimit -Hn) != unlimited ]] && (( $(ulimit -Hn) < 65536 )); then
@@ -162,8 +168,21 @@ jobs:
           export TMPDIR="$RUNNER_TEMP"
           cargo test --release --locked --bin cosmos-edge direct_restore_checks -- --ignored
           export BENCH_CHECKPOINT=1 EDGE_CHECKPOINT_DIRECT=1
-          export ACCOUNTS=5000000 BENCH_PROFILE=varied BENCH_LIVE=1 CONNECTIONS=50000 HOLD_SECONDS=60
+          export BENCH_RECOVERY_DIR="$RUNNER_TEMP/capacity" ACCOUNTS=50000 BENCH_PROFILE=varied
+          if [[ "$FULL" == yes ]]; then
+            export ACCOUNTS=5000000 BENCH_LIVE=1 CONNECTIONS=50000 HOLD_SECONDS=60
+          fi
           /usr/bin/time -v cargo test --release --locked --bin cosmos-edge lookup_benchmark -- --ignored --nocapture
+      - name: Restore over loopback TLS and catch up through three JetStream brokers
+        run: |
+          go install github.com/nats-io/nats-server/v2@v2.15.4
+          cargo build --release --locked --bin cosmos-edge
+          cargo build --release --locked --manifest-path services/jetstream/Cargo.toml --bin cosmos-stream --example seed_recovery
+          /usr/bin/python3 -m venv --system-site-packages "$RUNNER_TEMP/capacity-env"
+          python="$RUNNER_TEMP/capacity-env/bin/python"
+          "$python" -m pip install --only-binary=:all: --require-hashes --ignore-installed -r tools/r2-requirements.txt
+          df -h "$RUNNER_TEMP" /dev/shm
+          "$python" -u tools/cold_recovery.py "$RUNNER_TEMP/capacity" --disk "$RUNNER_TEMP" --memory /dev/shm
 
   broker:
     runs-on: ubuntu-24.04

@@ -543,6 +543,13 @@ fn lookup_benchmark() -> Result<()> {
             "stream restore from local compressed file {:?}",
             started.elapsed()
         );
+        if let Some(path) = std::env::var_os("BENCH_RECOVERY_DIR") {
+            ensure!(
+                profile == "varied",
+                "recovery requires BENCH_PROFILE=varied"
+            );
+            recovery::write(Path::new(&path), count, &file, &index, &digest)?;
+        }
         if std::env::var("BENCH_KEEP").as_deref() == Ok("1") {
             // Retain the synthetic checkpoint for repeated recovery runs
             // without paying for a second five-million-account import.
@@ -625,3 +632,4 @@ async fn streams_benchmark() -> Result<()> {
 
 mod accelerated;
 mod mixed;
+mod recovery;
