@@ -93,6 +93,7 @@ def main():
     cli.add_argument("--config",type=Path,default=CONFIG)
     cli.add_argument("--bin",type=Path,default=ROOT/"target/debug/cosmos-source")
     cli.add_argument("--report-only",action="store_true",help="allow unavailable networks and blocks with no bank events")
+    cli.add_argument("--active",action="store_true",help="prefer a recent block with indexed bank activity")
     cli.add_argument("ids",type=int,nargs="*",help="subset of IDs, default all configured targets")
     args = cli.parse_args()
     targets = (directory(args.config) if args.directory else
@@ -105,7 +106,10 @@ def main():
     for i,chain in enumerate(ids):
         if i and args.directory:
             time.sleep(2)
-        report = sample(args.bin,args.config,chain,targets[chain])
+        endpoint = dict(targets[chain])
+        if args.active:
+            endpoint.setdefault("height","active")
+        report = sample(args.bin,args.config,chain,endpoint)
         counts[report["status"]] += 1
         total += report.get("balance_comparisons",0)
         print(json.dumps(report,sort_keys=True),flush=True)

@@ -67,12 +67,16 @@ jobs:
         if: contains(github.event.head_commit.message, '[networks]')
         timeout-minutes: 30
         run: python3 tools/audit_networks.py --directory --report-only
+      - name: Check recent bank activity with selected Chain Registry endpoints
+        if: contains(github.event.head_commit.message, '[resample]')
+        timeout-minutes: 15
+        run: python3 tools/audit_networks.py --endpoints examples/public-sample.json --active --report-only
       - name: Reconcile a recent public Hub to Osmosis packet against committed balances
         if: contains(github.event.head_commit.message, '[ibc-mainnet]')
         timeout-minutes: 5
         env:
-          SOURCE_RPC: https://rpc.cosmos.directory/cosmoshub
-          DESTINATION_RPC: https://rpc.cosmos.directory/osmosis
+          SOURCE_RPC: https://rpc.cosmoshub-main.ccvalidators.com
+          DESTINATION_RPC: https://rpc.osmosis.zone
         run: python3 tools/ibc_sample.py 1 channel-141
       - name: Read full portfolios during writes and active SSE subscriptions
         run: |

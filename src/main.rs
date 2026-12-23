@@ -191,25 +191,23 @@ fn has_private_data(tx: &db::Tx<'_>) -> Result<bool> {
 
 fn checkpoint_file(db: &Db, path: &Path) -> Result<(u64, String, Vec<u8>)> {
     let dir = tempfile::tempdir()?;
-    db.copy(dir.path())?;
-    let copy = Db::open(dir.path())?;
-    let compact;
-    let source = if has_private_data(&copy.begin(false)?)? {
-        // The origin DB contains private correlation, raw KV, and outbox data.
-        // Drop it in a copy and then compact again to remove its freed pages.
-        let mut tx = copy.begin(true)?;
-        if tx.get(db::Table::Origin, b"outbox")?.is_some() {
-            wait_published(db, tx.number(b"seq")?, Duration::from_secs(5))?;
-        }
-        tx.redact_origin()?;
-        tx.commit()?;
-        compact = tempfile::tempdir()?;
-        copy.copy(compact.path())?;
-        compact.path()
-    } else {
-        dir.path()
-    };
-    let seq = copy.begin(false)?.number(b"seq")?;
+    let source = dir.path().join("reader");
+    let tx = db.begin(false)?;
+    let seq = tx.number(b"seq")?;
+    let pending = tx.get(db::Table::Origin, b"outbox")?.is_some();
+    tx.export_reader(&source)?;
+    drop(tx);
+    if pending {
+        wait_published(db, seq, Duration::from_secs(5))?;
+    }
+    {
+        let copy = Db::open(&source)?;
+        let view = copy.begin(false)?;
+        ensure!(
+            view.number(b"seq")? == seq && !has_private_data(&view)?,
+            "invalid reader export"
+        );
+    }
     let mut file = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
     let (digest, index) = checkpoint::pack(
         &std::fs::File::open(source.join("data.mdb"))?,

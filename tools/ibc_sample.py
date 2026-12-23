@@ -8,6 +8,7 @@ import json
 import os
 import subprocess
 import sys
+from urllib.error import HTTPError, URLError
 
 from events import attributes, payload
 from proofs import request, succeeded, un64
@@ -15,8 +16,25 @@ from route import read_config, CONFIG
 from storage import require
 
 
+class RpcError(Exception):
+    """A diagnostic that never prints the node URL or raw reply."""
+
+
 def rpc(url,method,params):
-    response = request(url,dict(jsonrpc="2.0",id=1,method=method,params=params))
+    try:
+        response = request(url,dict(jsonrpc="2.0",id=1,method=method,params=params))
+    except HTTPError as exc:
+        raise RpcError(f"{method} returned HTTP {exc.code}") from None
+    except (URLError,OSError) as exc:
+        raise RpcError(f"{method} transport failure ({type(exc).__name__})") from None
+    except ValueError:
+        raise RpcError(f"{method} returned invalid or oversized data") from None
+    if isinstance(response.get("error"),dict):
+        code=response["error"].get("code")
+        text=str(response["error"]).lower()
+        cause=next((s for s in ("indexing is disabled", "disabled", "timeout", "invalid params",
+                                 "query syntax", "rate limit", "parse error") if s in text),"unavailable")
+        raise RpcError(f"{method} RPC error {code if type(code) is int else 'unknown'} ({cause})")
     require(response.get("result") is not None and not response.get("error"),
             f"{method} unavailable on this RPC")
     return response["result"]
@@ -92,8 +110,10 @@ def main():
     try:
         positions = discover(args.source_id,args.channel,os.environ["SOURCE_RPC"],
                              os.environ["DESTINATION_RPC"],args.sequence,args.config)
+    except RpcError as exc:
+        sys.exit(str(exc))
     except (OSError,AttributeError,KeyError,TypeError,UnicodeError,json.JSONDecodeError):
-        sys.exit("could not read indexed events from the selected RPCs")
+        sys.exit("unexpected indexed event or RPC configuration")
     except ValueError as e:
         # Do not include provider error responses or malformed event data.
         if str(e).startswith(("no recent indexed","tx_search unavailable","status unavailable",

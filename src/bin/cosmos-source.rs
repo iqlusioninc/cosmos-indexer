@@ -31,7 +31,7 @@ async fn main() -> Result<()> {
     if mode == "audit-block" {
         ensure!(
             (4..=5).contains(&args().len()),
-            "expected audit-block REGISTRY CHAIN_ID [HEIGHT]"
+            "expected audit-block REGISTRY CHAIN_ID [HEIGHT | active]"
         );
         let registry = Registry::load(Path::new(&args().nth(2).unwrap()))?;
         let grpc = var("SOURCE_GRPC")
@@ -41,7 +41,7 @@ async fn main() -> Result<()> {
         let report = audit_block::check(
             registry,
             args().nth(3).unwrap().parse()?,
-            args().nth(4).map(|s| s.parse()).transpose()?,
+            args().nth(4).as_deref(),
             &var("SOURCE_RPC")?,
             grpc.as_ref(),
             var("COMET_BASE64_EVENTS").ok().as_deref(),

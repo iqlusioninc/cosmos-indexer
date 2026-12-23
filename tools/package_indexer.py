@@ -20,7 +20,7 @@ FILES = [
     "LICENSE","SECURITY.md","edge.proto","Cargo.toml","Cargo.lock","services/jetstream/Cargo.lock",
     "services/adr038/go.mod","services/adr038/go.sum","services/proofs/go.mod","services/proofs/go.sum",
     "docs/operations.md","docs/protocol.md","docs/relay.md","docs/benchmarks.md",
-    "examples/registry.json","examples/blocks.jsonl","examples/route.json",
+    "examples/registry.json","examples/blocks.jsonl","examples/route.json","examples/public-sample.json",
     "config/chains.json","config/routes.json","config/provenance.json",
     "tools/dydx_dump.go","tools/r2-requirements.txt","tools/requirements.txt",
     *[f"tools/{i}.py" for i in (

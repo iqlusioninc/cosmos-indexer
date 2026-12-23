@@ -173,6 +173,57 @@ fn checkpoint_waits_for_outbox_confirmation() -> Result<()> {
 }
 
 #[test]
+fn checkpoint_exports_one_read_view_across_batches() -> Result<()> {
+    use db::Table;
+    let root = tempfile::tempdir()?;
+    let source = Db::open(&root.path().join("live"))?;
+    state::apply(&source, frame(1))?;
+    let rows = 10000u64;
+    {
+        let mut tx = source.begin(true)?;
+        let mut value = [0xa5; 1800];
+        for id in 0..rows {
+            value[..8].copy_from_slice(&id.to_be_bytes());
+            tx.put(Table::Head, &id.to_be_bytes(), &value)?;
+        }
+        tx.put(Table::Origin, b"private", b"active writer data")?;
+        tx.put(Table::Sys, b"raw_seq", &500u64.to_be_bytes())?;
+        tx.commit()?;
+    }
+    let view = source.begin(false)?;
+    // Hold the published sequence while another transaction overwrites rows
+    // in both output batches and advances the live tip.
+    {
+        let mut tx = source.begin(true)?;
+        for id in [0, rows - 1] {
+            tx.put(Table::Head, &id.to_be_bytes(), b"newer")?;
+        }
+        tx.commit()?;
+    }
+    state::apply(&source, frame(2))?;
+    let target = root.path().join("export");
+    view.export_reader(&target)?;
+    assert!(view.export_reader(&target).is_err());
+    drop(view);
+    let reader = Db::open(&target)?;
+    let copy = reader.begin(false)?;
+    assert_eq!(source.begin(false)?.number(b"seq")?, 2);
+    assert_eq!(copy.number(b"seq")?, 1);
+    assert!(!has_private_data(&copy)?);
+    let mut seen = 0u64;
+    copy.scan(Table::Head, &[], |key, value| {
+        if key.len() == 8 {
+            ensure!(key == seen.to_be_bytes() && value.len() == 1800 && value[..8] == *key);
+            seen += 1;
+        }
+        Ok(true)
+    })?;
+    assert_eq!(seen, rows);
+    assert_eq!(state::sync(&reader, &request())?.global_seq, 1);
+    Ok(())
+}
+
+#[test]
 fn checkpoint() -> Result<()> {
     use sha2::{Digest, Sha256};
     let dir = tempfile::tempdir()?;

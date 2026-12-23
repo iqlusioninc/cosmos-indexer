@@ -12,6 +12,7 @@ const NOT_FOUND: i32 = -30798;
 const READ_ONLY: u32 = 0x20000;
 const NO_TLS: u32 = 0x200000;
 const CREATE: u32 = 0x40000;
+const APPEND: u32 = 0x20000;
 const NEXT: u32 = 8;
 const SET_RANGE: u32 = 17;
 const SCHEMA: u64 = 3;
@@ -64,7 +65,6 @@ unsafe extern "C" {
     fn mdb_txn_abort(t: Ptr);
     fn mdb_get(t: Ptr, d: u32, k: *mut Val, v: *mut Val) -> i32;
     fn mdb_put(t: Ptr, d: u32, k: *mut Val, v: *mut Val, flags: u32) -> i32;
-    fn mdb_drop(t: Ptr, d: u32, del: i32) -> i32;
     fn mdb_del(t: Ptr, d: u32, k: *mut Val, v: *mut Val) -> i32;
     fn mdb_cursor_open(t: Ptr, d: u32, c: *mut Ptr) -> i32;
     fn mdb_cursor_get(c: Ptr, k: *mut Val, v: *mut Val, op: u32) -> i32;
@@ -236,6 +236,10 @@ impl Tx<'_> {
     }
 
     pub fn put(&mut self, table: Table, key: &[u8], value: &[u8]) -> Result<()> {
+        self.insert(table, key, value, 0)
+    }
+
+    fn insert(&mut self, table: Table, key: &[u8], value: &[u8], flags: u32) -> Result<()> {
         ensure!(!value.is_empty() && !key.is_empty());
         check(unsafe {
             mdb_put(
@@ -243,14 +247,47 @@ impl Tx<'_> {
                 self.id(table),
                 &mut key.into(),
                 &mut value.into(),
-                0,
+                flags,
             )
         })
     }
 
-    pub fn redact_origin(&mut self) -> Result<()> {
-        check(unsafe { mdb_drop(self.0, self.id(Table::Origin), 0) })?;
-        self.delete(Table::Sys, b"raw_seq")
+    /// Export live reader records in key order to fresh pages. MDB_CP_COMPACT
+    /// drops freed pages but leaves the space inside split leaves intact.
+    /// Unlike writer backup, this never copies private origin pages.
+    pub fn export_reader(&self, target: &Path) -> Result<()> {
+        use Table::*;
+        std::fs::create_dir(target)?;
+        let db = Db::open(target)?;
+        let mut writer = None;
+        let mut size = 0usize;
+        // Hold only the source read transaction for the whole copy. Bound
+        // dirty pages in this disposable destination, which is never served.
+        for table in [
+            Sys, Meta, Balance, Subaccount, Staking, Rate, Journey, Head, Tip, Degraded, Recent,
+        ] {
+            self.scan(table, &[], |key, value| {
+                if matches!(table, Sys) && key == b"raw_seq" {
+                    return Ok(true);
+                }
+                // Opening a fresh DB has already written the schema row.
+                let flags = if matches!(table, Sys) { 0 } else { APPEND };
+                if writer.is_none() {
+                    writer = Some(db.begin(true)?);
+                }
+                writer.as_mut().unwrap().insert(table, key, value, flags)?;
+                size += key.len() + value.len() + 16;
+                if size >= 16 << 20 {
+                    writer.take().unwrap().commit()?;
+                    size = 0;
+                }
+                Ok(true)
+            })?;
+        }
+        if let Some(tx) = writer {
+            tx.commit()?;
+        }
+        Ok(())
     }
 
     pub fn delete(&mut self, table: Table, key: &[u8]) -> Result<()> {

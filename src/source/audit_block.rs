@@ -263,10 +263,45 @@ impl Replay {
     }
 }
 
+fn indexed_height(result: &Value, last: u64) -> Option<u64> {
+    result["txs"]
+        .as_array()?
+        .iter()
+        .filter_map(|t| {
+            let h = t["height"].as_str()?.parse::<u64>().ok()?;
+            let row = &t["tx_result"];
+            let valid = h >= 2
+                && h <= last
+                && last - h < 1000
+                && row.get("code").is_none_or(|v| v.as_u64() == Some(0))
+                && row["events"]
+                    .as_array()?
+                    .iter()
+                    .any(|e| matches!(e["type"].as_str(), Some("coin_received" | "coin_spent")));
+            valid.then_some(h)
+        })
+        .max()
+}
+
+async fn recent_bank_block(source: &Source<'_>, tip: u64) -> u64 {
+    // One optional lookup. An absent or disabled index leaves the normal
+    // confirmed tip sample in place. Never trust indexed amount data.
+    let query = format!(
+        "tx.height > {} AND tx.height <= {tip} AND coin_received.receiver EXISTS",
+        tip.saturating_sub(1000)
+    );
+    let params = json!({"query":query,"order_by":"desc","page":"1","per_page":"3","prove":false});
+    json_rpc(&source.http, source.url, "tx_search", params)
+        .await
+        .ok()
+        .and_then(|result| indexed_height(&result, tip))
+        .unwrap_or(tip)
+}
+
 pub async fn check(
     mut registry: Registry,
     id: u32,
-    requested: Option<u64>,
+    target: Option<&str>,
     url: &str,
     grpc: Option<&Node>,
     encoding: Option<&str>,
@@ -278,7 +313,14 @@ pub async fn check(
         grpc,
     };
     let status = json_rpc(&source.http, url, "status", json!({})).await?;
-    let (height, legacy) = select_height(&status, &chain, requested, encoding)?;
+    let requested = match target {
+        None | Some("active") => None,
+        Some(h) => Some(h.parse::<u64>().context("expected a height or active")?),
+    };
+    let (mut height, legacy) = select_height(&status, &chain, requested, encoding)?;
+    if target == Some("active") {
+        height = recent_bank_block(&source, height).await;
+    }
     let (latest, parent) = source.block(&chain, height, legacy).await?;
     let (previous, _) = source.block(&chain, height - 1, legacy).await?;
     ensure!(previous.hash == parent, "noncontiguous blocks from RPC");
@@ -337,6 +379,16 @@ mod tests {
             enabled: true,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn index_only_selects_successful_bank_activity_in_the_requested_window() {
+        let tx = |h: u64, code: u32, kind: &str| json!({"height":h.to_string(),"tx_result":{"code":code,"events":[{"type":kind}]}});
+        let index = json!({"txs":[tx(2100,0,"coin_received"),tx(1000,0,"coin_spent"),
+                        tx(1990,1,"coin_received"),tx(1950,0,"delegate")]});
+        assert_eq!(indexed_height(&index, 2000), None);
+        let index = json!({"txs":[tx(1950,0,"coin_received"),tx(1980,0,"coin_spent")]});
+        assert_eq!(indexed_height(&index, 2000), Some(1980));
     }
 
     #[test]
