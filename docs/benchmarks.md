@@ -39,6 +39,8 @@ Choose CPUs in your allowed set. Reserve at least 40 GiB of temporary storage. F
 
 ## Checkpoint plus fifteen minutes of replay
 
+The [startup replay path](operations.md#startup-replay) applied the same 5,100 frames in 40 durable LMDB transactions on the shared development machine. With `EDGE_STARTUP_BATCH_FRAMES=128`, layout 4 and five million varied accounts, the local disk test took 1.20 s to install, 22.94 s for the tail and **24.48 s** through the wallet check. The tmpfs test took 1.14 s, 5.06 s and **6.42 s** respectively. Both used CPUs 4–7. The benchmark includes framing and sequence validation, and excludes the broker, supervisor and network. The `local_recovery` benchmark defaults to single-frame transactions to reproduce the earlier numbers. Set the batch size explicitly for comparisons.
+
 The [five-million-account rerun](https://github.com/iqlusioninc/cosmos-indexer/actions/runs/51254897057/job/158322833471) completed both phases on a four-vCPU Linux runner with 16 GB RAM. The supervisor fetched 135 TLS ranges from a loopback fixture, checked the signed 1,127,410,762-byte object and installed a 1,940,840,448-byte layout 4 database. Three TLS JetStream servers supplied the tail. Both readers refused a stale sync and then returned all 25 expected balances at sequence 30,100 after applying 5,100 frames from sequence 25,000. See the [recorded results](results/recovery-51254897057.jsonl).
 
 | Reader storage | Last range sent | Installed | Tail duration | Healthy | Checked wallet |
@@ -84,10 +86,12 @@ python3 tools/cold_recovery.py "$work/sample" --disk "$SCRATCH" --memory /dev/sh
 
 Repeating the local recovery test with `BENCH_PROFILE=wallet` at both generation and replay reconstructed expected histories for 50 accounts from the generator's sorted addresses. This included the account touched in every block and every head length from 0 to 49. All 1,225 summaries matched before and after the tail on both filesystems. The final 25 balances and sequence also matched.
 
-| Storage | Local restore | 5,100 commits | Total including checks |
+| Storage and transaction count | Local restore | Apply 5,100 frames | Total including checks |
 | --- | ---: | ---: | ---: |
-| tmpfs | 7.297 s | 6.287 s | 13.843 s |
-| Encrypted disk | 7.523 s | 36.574 s | 44.658 s |
+| tmpfs, 5,100 | 7.297 s | 6.287 s | 13.843 s |
+| tmpfs, 40 | 7.874 s | 4.888 s | 12.982 s |
+| Encrypted disk, 5,100 | 7.523 s | 36.574 s | 44.658 s |
+| Encrypted disk, 40 | 7.651 s | 23.832 s | 31.992 s |
 
 This 5 million-wallet test used a shared host with 125 GiB of memory and a local compressed file. Expected histories were computed before the timer started. The run excludes any object transfer, supervisor and broker costs.
 

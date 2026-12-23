@@ -175,6 +175,10 @@ fn local_recovery() -> Result<()> {
     let digest = std::env::var("CHECKPOINT_DIGEST")?;
     let count = std::env::var("ACCOUNTS")?.parse::<u128>()?;
     let seq = count.div_ceil(5000) as u64 * 25;
+    let limit = std::env::var("EDGE_STARTUP_BATCH_FRAMES")
+        .unwrap_or_else(|_| "1".into())
+        .parse::<usize>()?;
+    ensure!((1..=startup::FRAME_LIMIT).contains(&limit));
     let sample = match std::env::var("BENCH_PROFILE").as_deref() {
         Ok("wallet") => history_sample(count)?,
         Ok("varied") | Err(std::env::VarError::NotPresent) => vec![],
@@ -197,10 +201,23 @@ fn local_recovery() -> Result<()> {
     check_heads(&db, &sample, seq)?;
     let mut apply = Duration::ZERO;
     let mut commits = 0_u64;
+    let mut transactions = 0_u64;
+    let mut batch = startup::Batch::new(seq);
     let expected = tail(count, |frame| {
         let data = frame.encode_to_vec();
         let time = Instant::now();
-        state::apply(&db, BlockFrame::decode(&data[..])?)?;
+        if limit == 1 {
+            state::apply(&db, BlockFrame::decode(&data[..])?)?;
+            transactions += 1;
+        } else {
+            batch.push(frame.global_seq, &data)?;
+            if batch.full() || batch.count() == limit || frame.global_seq == seq + FRAMES {
+                let outcome = startup::install(&db, batch.bytes())?;
+                ensure!(outcome.seq == frame.global_seq && outcome.frames == batch.count());
+                batch = startup::Batch::new(outcome.seq);
+                transactions += 1;
+            }
+        }
         apply += time.elapsed();
         commits += 1;
         if commits.is_multiple_of(500) {
@@ -231,7 +248,7 @@ fn local_recovery() -> Result<()> {
         sample.len()
     );
     println!(
-        "restore={restore:?} frames={commits} apply={apply:?} total={:?} bytes={}",
+        "restore={restore:?} frames={commits} transactions={transactions} apply={apply:?} total={:?} bytes={}",
         start.elapsed(),
         db.file_bytes()?
     );

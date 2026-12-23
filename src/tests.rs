@@ -633,3 +633,4 @@ async fn streams_benchmark() -> Result<()> {
 mod accelerated;
 mod mixed;
 mod recovery;
+mod startup_tests;

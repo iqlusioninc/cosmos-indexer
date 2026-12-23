@@ -5,6 +5,9 @@ use anyhow::{Context, Result, ensure};
 use prost::Message;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 
+pub mod startup;
+pub const MAX_FRAME_BYTES: usize = 16 << 20;
+
 pub fn resume(applied: u64, first: u64, last: u64) -> Result<u64> {
     let next = applied.checked_add(1).context("sequence overflow")?;
     ensure!(
@@ -26,7 +29,7 @@ pub fn stamp(seq: u64, payload: &[u8]) -> Result<Vec<u8>> {
     );
     frame.global_seq = seq;
     let encoded = frame.encode_to_vec();
-    ensure!(encoded.len() <= 16 << 20);
+    ensure!(encoded.len() <= MAX_FRAME_BYTES);
     Ok(encoded)
 }
 
@@ -35,6 +38,7 @@ pub struct Replica<R, W> {
     writer: W,
     applied: u64,
     last_tip: u64,
+    startup: bool,
 }
 async fn ack(reader: &mut (impl AsyncBufRead + Unpin)) -> Result<u64> {
     let mut line = String::new();
@@ -52,6 +56,7 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> Replica<R, W> {
             writer,
             applied,
             last_tip: applied,
+            startup: true,
         })
     }
     pub fn applied(&self) -> u64 {
@@ -69,6 +74,7 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> Replica<R, W> {
             tip >= self.applied && tip >= self.last_tip,
             "log tip regressed"
         );
+        self.startup = false;
         self.writer.write_u32(0).await?;
         self.writer.write_u64(tip).await?;
         self.writer.flush().await?;
@@ -81,6 +87,7 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> Replica<R, W> {
             "delivery gap or replay"
         );
         let body = stamp(seq, payload)?;
+        self.startup = false;
         self.writer.write_u32(body.len().try_into()?).await?;
         self.writer.write_all(&body).await?;
         self.writer.flush().await?;

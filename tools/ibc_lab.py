@@ -309,7 +309,7 @@ def start_indexer(root,stack,chains):
     (root/"sentries").write_bytes(canonical({str(c.id):endpoint(c.grpc) for c in chains}))
     (root/"access").write_text(secrets.token_hex(32))
     procs = [start([STREAM,"replica"],dict(env("replica"),EDGE_LOCAL_OBJECTS="1",EDGE_SENTRIES=str(root/"sentries"),
-                    EDGE_TOKEN_KEY_FILE=str(root/"access"))),
+                    EDGE_ARCHIVE=str(root/"archive"),EDGE_TOKEN_KEY_FILE=str(root/"access"))),
              start([STREAM,"aggregate"],env("aggregate"))]
     for chain in chains:
         procs.append(start([STREAM,"forward"],dict(env("forward"),INDEXER_SPOOL=str(chain.spool))))

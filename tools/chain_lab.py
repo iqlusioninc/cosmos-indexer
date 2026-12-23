@@ -341,7 +341,8 @@ def exercise(root, stack, chain, full_sample=False, serve=False):
     def restore_reader():
         raw = subprocess.check_output([STREAM, "bounds"], env=env("replica"), timeout=10)
         recover(store, EDGE, edge, "lab", root/"checkpoint.pem", *map(int, raw.split()))
-        return start([STREAM, "replica"], dict(env("replica"),EDGE_PORT=str(port),EDGE_LOCAL_OBJECTS="1"))
+        return start([STREAM, "replica"], dict(env("replica"),EDGE_PORT=str(port),
+                    EDGE_LOCAL_OBJECTS="1",EDGE_ARCHIVE=str(root/"archive")))
     reader = restore_reader()
     aggregate = start([STREAM, "aggregate"], dict(env("aggregate"), AUDIT_ACTIVE_DIR=str(root/"audit")))
     forwarding = env("forward")

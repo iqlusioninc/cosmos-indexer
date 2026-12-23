@@ -10,7 +10,11 @@ use axum::{
     },
     routing::{get, post},
 };
-use cosmos_edge::{db, state, wire};
+use cosmos_edge::{
+    db,
+    replication::{self, startup},
+    state, wire,
+};
 use db::Db;
 use prost::Message;
 use std::{
@@ -131,9 +135,43 @@ fn commit_frame(a: &App, frame: BlockFrame, encoded_len: usize) -> Result<()> {
 
     Ok(())
 }
+fn install_backlog(a: &App, body: &[u8]) -> Result<u64> {
+    // This code runs only on the single feed thread, before its first
+    // heartbeat. No subscription can have been admitted yet.
+    ensure!(
+        a.options.archive.is_none(),
+        "archives require single-frame delivery"
+    );
+    {
+        let feed = a.feed.lock().unwrap();
+        ensure!(
+            feed.tip.is_none() && feed.next == 0,
+            "startup replay after readiness"
+        );
+    }
+    let start = Instant::now();
+    let stats = startup::install(&a.db, body)?;
+    let mut feed = a.feed.lock().unwrap();
+    feed.commits += stats.frames as u64;
+    feed.startup_frames += stats.frames as u64;
+    feed.startup_batches += 1;
+    feed.startup_us += start.elapsed().as_micros() as u64;
+    feed.frame_bytes += stats.encoded;
+    feed.summaries += stats.summaries;
+    feed.last_commit_ms = chrono::Utc::now().timestamp_millis();
+    for (id, timestamp) in stats.timestamps {
+        if let Some(time) = feed.required.get_mut(&id) {
+            *time = timestamp;
+        }
+    }
+    feed.applied = stats.seq;
+    Ok(stats.seq)
+}
+
 // Private stdin protocol: length-prefixed frames, zero for a tip heartbeat,
-// u32::MAX to withdraw readiness during consumer recovery.
+// u32::MAX to withdraw readiness, u32::MAX-1 for a startup batch.
 fn consume(a: &App, mut stdin: impl Read) -> Result<()> {
+    let mut starting = true;
     loop {
         let mut len = [0; 4];
         stdin.read_exact(&mut len)?;
@@ -142,6 +180,19 @@ fn consume(a: &App, mut stdin: impl Read) -> Result<()> {
             a.feed.lock().unwrap().tip = None;
             continue;
         }
+        if n == startup::TAG as usize {
+            ensure!(starting, "startup replay after live traffic");
+            stdin.read_exact(&mut len)?;
+            let size = u32::from_be_bytes(len) as usize;
+            ensure!((1..=startup::MAX_BYTES).contains(&size));
+            let mut bytes = vec![0; size];
+            stdin.read_exact(&mut bytes)?;
+            let seq = install_backlog(a, &bytes)?;
+            println!("{seq}");
+            std::io::stdout().flush()?;
+            continue;
+        }
+        starting = false;
         if n == 0 {
             let mut tip = [0; 8];
             stdin.read_exact(&mut tip)?;
@@ -154,7 +205,7 @@ fn consume(a: &App, mut stdin: impl Read) -> Result<()> {
             f.tip = Some((tip, Instant::now()));
             continue;
         }
-        ensure!(n <= 16 << 20);
+        ensure!(n <= replication::MAX_FRAME_BYTES);
         let mut buf = vec![0; n];
         stdin.read_exact(&mut buf)?;
         let frame = BlockFrame::decode(&buf[..])?;
@@ -297,6 +348,9 @@ async fn metrics(State(a): State<App>) -> Result<String, Code> {
         ("sync_total", f.syncs),
         ("unchanged_total", f.unchanged),
         ("commits_total", f.commits),
+        ("startup_batches_total", f.startup_batches),
+        ("startup_frames_total", f.startup_frames),
+        ("startup_microseconds_total", f.startup_us),
         ("commit_microseconds_total", f.commit_us),
         ("last_commit_timestamp_ms", f.last_commit_ms as u64),
         (

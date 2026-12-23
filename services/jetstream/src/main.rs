@@ -13,7 +13,7 @@ use cosmos_edge::{
     archive::PublicationGate,
     audit::{MAX_SAMPLE, Sampler},
     origin::{Input, Origin, registry::Registry},
-    replication::{Replica, resume},
+    replication::{Replica, resume, startup},
     rpc::Node,
     source,
     wire::BlockFrame,
@@ -158,7 +158,64 @@ async fn subscribe(
     }
 }
 
+type Reader = Replica<BufReader<tokio::process::ChildStdout>, tokio::process::ChildStdin>;
+
+/// Drain a fixed, already published prefix before sending the first
+/// heartbeat. Never wait to fill a batch with new blocks. A consumer loss
+/// discards the partial batch and resubscribes from the last acknowledged
+/// commit. A lost reader ACK restarts both processes from durable state.
+async fn catch_up(
+    link: &mut Reader,
+    messages: &mut pull::Stream,
+    target: u64,
+    limit: usize,
+) -> Result<bool> {
+    let initial = link.applied();
+    if limit == 1 || target.saturating_sub(initial) < 15 {
+        return Ok(true);
+    }
+    let mut transactions = 0;
+    while link.applied() < target {
+        let mut batch = startup::Batch::new(link.applied());
+        while !batch.full() && batch.count() < limit {
+            let Ok(Some(Ok(message))) =
+                tokio::time::timeout(Duration::from_secs(5), messages.next()).await
+            else {
+                return Ok(false);
+            };
+            ensure!(message.subject.as_str() == BLOCK_SUBJECT);
+            let seq = message
+                .info()
+                .map_err(|e| anyhow::anyhow!("{e}"))?
+                .stream_sequence;
+            batch.push(seq, &message.payload)?;
+            if seq == target {
+                break;
+            }
+        }
+        tokio::time::timeout(Duration::from_secs(30), link.replay(&batch)).await??;
+        transactions += 1;
+    }
+    eprintln!(
+        "Startup replay committed {} frames in {transactions} transactions",
+        target - initial
+    );
+    Ok(true)
+}
+
 async fn replicate(js: jetstream::Context) -> Result<()> {
+    let mut starting = true;
+    let mut limit = var("EDGE_STARTUP_BATCH_FRAMES")
+        .unwrap_or_else(|_| startup::FRAME_LIMIT.to_string())
+        .parse::<usize>()?;
+    ensure!(
+        (1..=startup::FRAME_LIMIT).contains(&limit),
+        "invalid startup batch size"
+    );
+    if std::env::var_os("EDGE_ARCHIVE").is_some() {
+        // Local archive writers cannot roll back published files with LMDB.
+        limit = 1;
+    }
     let mut child = Command::new(var("EDGE_BINARY").unwrap_or("cosmos-edge".into()))
         .arg("serve")
         .kill_on_drop(true)
@@ -172,6 +229,14 @@ async fn replicate(js: jetstream::Context) -> Result<()> {
     .await?;
     loop {
         let (mut stream, mut messages) = subscribe(&js, BLOCK_STREAM, link.applied()).await?;
+        if starting {
+            if !catch_up(&mut link, &mut messages, bounds(&stream).1, limit).await? {
+                link.suspend().await?;
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                continue;
+            }
+            starting = false;
+        }
         let mut timer = tokio::time::interval(Duration::from_secs(1));
         timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut stalled = 0;

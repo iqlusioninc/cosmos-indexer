@@ -36,6 +36,12 @@ Build the [proof helpers](relay.md#1-obtain-the-proof-tools) separately. Verify 
 
 When increasing capacity, first verify disk space on every host and back up the origin. Set `edge_map_gib` in the Ansible inventory. Update and restart readers one region at a time before increasing the publisher limit. Stop all processes sharing an environment together before changing their limits. Include the writer, checkpoint job and auditor. Use the same `EDGE_MAP_GIB` for manual seed, restore, backup and sampling commands. Confirm the new size and readiness before returning each reader to service. A file above the configured limit fails to open.
 
+### Startup replay
+
+Install matching `cosmos-stream` and `cosmos-edge` builds. The [bridge protocol](protocol.md#replication) can group up to 128 consecutive frames per durable LMDB transaction before a replica admits traffic. Set `EDGE_STARTUP_BATCH_FRAMES=1` for a previous reader binary or to compare single-frame recovery. Values from 1 through 128 are supported. A reader with `EDGE_ARCHIVE` configured always commits individually because object publication cannot roll back with LMDB. Live commits remain individual. Readers preserve LMDB's default durable writes in both modes.
+
+Watch `cosmos_edge_startup_frames_total`, `cosmos_edge_startup_batches_total` and `cosmos_edge_startup_microseconds_total` alongside readiness and the applied sequence. The existing `cosmos_edge_commits_total` counts committed frames, including those in batches. Commit and source latency histograms exclude startup batches.
+
 ### Optional memory-backed readers
 
 Disk is the default. The [recovery measurements](benchmarks.md#checkpoint-plus-fifteen-minutes-of-replay) show how the storage device affects replay. On a dedicated reader, set `replica_tmpfs_gib` in the Ansible inventory to a positive whole number. Keep `EDGE_DB` in the disk configuration and leave `EDGE_REPLICA_TMPFS_GIB` out of environment files. The [unit](../deploy/ansible/templates/service.j2) sets it only for the selected service. Zero switches back to the disk directory, subject to the ordinary signed identity and sequence checks.

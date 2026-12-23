@@ -173,11 +173,16 @@ def start_cluster(root,stack):
         (root/(role+".password")).write_text(value)
     servers,url=cluster(root,start,passwords)
     def environment(role):
-        return dict(os.environ,NATS_URL=url,NATS_USER=role,NATS_PASSWORD_FILE=str(root/(role+".password")),
+        settings=dict(os.environ,NATS_URL=url,NATS_USER=role,NATS_PASSWORD_FILE=str(root/(role+".password")),
                     NATS_CA=str(root/"broker-ca.pem"),STREAM_BOOTSTRAP="seeded",EDGE_BINARY=EDGE,
                     INDEXER_SPOOL=str(root/"spool"),INDEXER_REGISTRY=str(root/"registry.json"),
                     ORIGIN_DB=str(root/"writer"),EDGE_DB=str(root/"reader"),
                     EDGE_ARCHIVE=str(root/"archive"),EDGE_PORT="18080")
+        # Only the origin writes objects in a normal deployment. Local
+        # wallet labs explicitly opt the reader into serving those files.
+        if role == "replica":
+            del settings["EDGE_ARCHIVE"]
+        return settings
     return servers,start,environment
 
 
