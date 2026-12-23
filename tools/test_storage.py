@@ -118,6 +118,10 @@ class Checkpoints(unittest.TestCase):
                 self.assertEqual(map_bytes(), gib << 30)
                 self.assertEqual(report["lmdb_map_bytes"], map_bytes())
                 self.assertLess(report["lmdb_file_bytes"], 1 << 20)
+                volume=os.statvfs(db)
+                self.assertEqual(report["volume_bytes"], volume.f_blocks*volume.f_frsize)
+                self.assertGreater(report["available_bytes"], 0)
+                self.assertLessEqual(report["available_bytes"],report["volume_bytes"])
                 self.assertEqual(max_index(), gib * 128 * 40 + 17)
 
     def test_stream_enforces_exact_byte_count_and_short_writes(self):
@@ -157,6 +161,12 @@ class Checkpoints(unittest.TestCase):
                 restore(store, binary, boot, "BLOCKS", public)
             self.assertFalse(boot.exists())
             idx.write_bytes(good)
+            # No payload may be installed if the operator's post-restore
+            # space reserve would be violated, even with a signed index.
+            with patch.dict(os.environ, {"EDGE_RESTORE_RESERVE_MIB":str(1<<38)}):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    restore(store, binary, boot, "BLOCKS", public)
+                self.assertFalse(boot.exists())
             good = obj.read_bytes()
             obj.write_bytes(bytes(len(good)))
             with self.assertRaises(subprocess.CalledProcessError):

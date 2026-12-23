@@ -258,8 +258,12 @@ fn install_replica(
 async fn metrics(State(a): State<App>) -> Result<String, Code> {
     use std::fmt::Write as _;
     let map_bytes = a.db.map_bytes();
-    let (tips, file_bytes) = tokio::task::spawn_blocking(move || -> Result<_> {
-        Ok((state::tips(&a.db.begin(false)?)?, a.db.file_bytes()?))
+    let (tips, file_bytes, volume) = tokio::task::spawn_blocking(move || -> Result<_> {
+        Ok((
+            state::tips(&a.db.begin(false)?)?,
+            a.db.file_bytes()?,
+            a.db.volume_bytes()?,
+        ))
     })
     .await
     .map_err(|_| Code::INTERNAL_SERVER_ERROR)?
@@ -269,6 +273,10 @@ async fn metrics(State(a): State<App>) -> Result<String, Code> {
     f.sync_time.report(&mut out, "sync");
     f.commit_time.report(&mut out, "commit");
     f.source_time.report(&mut out, "source_to_commit");
+    if let Some((total, available)) = volume {
+        writeln!(out, "cosmos_edge_volume_bytes {total}").unwrap();
+        writeln!(out, "cosmos_edge_volume_available_bytes {available}").unwrap();
+    }
     for (key, value) in [
         ("started_timestamp_ms", f.started.0),
         ("frame_bytes_total", f.frame_bytes),

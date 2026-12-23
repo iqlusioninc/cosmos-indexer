@@ -327,6 +327,8 @@ def restore(store, binary, db, stream, key, minimum=1, max_age=10800, maximum=No
                     raise subprocess.CalledProcessError(proc.returncode, args)
         else:
             # Old signed checkpoints only authenticate the whole object.
+            require("EDGE_RESTORE_RESERVE_MIB" not in os.environ,
+                    "a restore reserve requires an indexed checkpoint")
             file = Path(tmp) / "snapshot.zst"
             store.get(snapshot, file, size)
             require(file.stat().st_size == size, "incomplete download")

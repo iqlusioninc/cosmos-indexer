@@ -274,6 +274,26 @@ fn stream_with_io(
     let (frames, _) = parse_table(table, limit)?;
     let size = (n - 1) * BLOCK + frames[n - 1].raw;
     ensure!((8192..=limit).contains(&size), "invalid LMDB size");
+    // The signed frame index gives the uncompressed size. Refuse to
+    // consume the operator's post-restore headroom on a bounded volume.
+    if let Some(value) = std::env::var_os("EDGE_RESTORE_RESERVE_MIB") {
+        #[cfg(target_os = "linux")]
+        {
+            let reserve = value
+                .to_str()
+                .and_then(|s| s.parse::<u64>().ok())
+                .and_then(|n| n.checked_mul(1 << 20))
+                .context("invalid EDGE_RESTORE_RESERVE_MIB")?;
+            let fs = rustix::fs::fstatvfs(target)?;
+            let free = fs.f_bavail.saturating_mul(fs.f_frsize);
+            ensure!(
+                free.saturating_sub(reserve) >= size as u64,
+                "checkpoint requires {size} bytes and {reserve} bytes of headroom, {free} available"
+            );
+        }
+        #[cfg(not(target_os = "linux"))]
+        anyhow::bail!("EDGE_RESTORE_RESERVE_MIB={value:?} requires Linux");
+    }
     target.set_len(size as u64)?;
     let count = workers(n)?;
     #[cfg(target_os = "linux")]

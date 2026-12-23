@@ -47,6 +47,8 @@ with tempfile.TemporaryDirectory() as db:
             assert "cosmos_edge_stream_opens_total 1" in report
             assert "cosmos_edge_sync_total 2" in report
             assert f"cosmos_edge_lmdb_map_bytes {96 << 30}" in report
+            storage=dict(line.split() for line in report if line.startswith("cosmos_edge_volume_"))
+            assert 0 < int(storage["cosmos_edge_volume_available_bytes"]) <= int(storage["cosmos_edge_volume_bytes"])
             for payload, expected in [(b"\xff"*4, 503), (bytes(11)+b"\x01", 200)]:
                 edge.stdin.write(payload)
                 edge.stdin.flush()

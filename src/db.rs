@@ -193,6 +193,21 @@ impl Db {
     pub fn map_bytes(&self) -> u64 {
         self.3 as u64
     }
+
+    /// Filesystem capacity is independent of the LMDB virtual map. Query the
+    /// replica's own mount namespace, which may contain a private tmpfs.
+    pub fn volume_bytes(&self) -> Result<Option<(u64, u64)>> {
+        #[cfg(target_os = "linux")]
+        {
+            let fs = rustix::fs::statvfs(&self.2)?;
+            Ok(Some((
+                fs.f_blocks.saturating_mul(fs.f_frsize),
+                fs.f_bavail.saturating_mul(fs.f_frsize),
+            )))
+        }
+        #[cfg(not(target_os = "linux"))]
+        Ok(None)
+    }
     pub fn copy(&self, path: &Path) -> Result<()> {
         let path = CString::new(path.as_os_str().as_encoded_bytes())?;
         check(unsafe { mdb_env_copy2(self.0, path.as_ptr(), 1) })

@@ -49,6 +49,8 @@ all:
         injective2: { chain_number: 4, chain_name: injective-1, keep_recent: 100 }
     replicas:
       vars:
+        # Set per dedicated reader only after measuring its peak footprint.
+        replica_tmpfs_gib: 0
         services: [replica, tunnel]
         binaries: [cosmos-edge, cosmos-stream, cloudflared]
         private_files: [access.key, checkpoint.pem, broker-ca.pem, replica.key, r2-read, tunnel.token]

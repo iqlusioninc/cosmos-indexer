@@ -47,6 +47,10 @@
           - "'broker' not in services or broker_address != '0.0.0.0'"
           - "'replica' not in services or 'access.key' in private_files"
           - "'replica' not in services or 'checkpoint.pem' in private_files"
+          - (replica_tmpfs_gib | default(0) | string) is match('^(0|[1-9][0-9]{0,2})$')
+          - (replica_tmpfs_gib | default(0) | int) <= (edge_map_gib | default(64) | int)
+          - (replica_tmpfs_gib | default(0) | int) * 4096 <= ansible_facts.memtotal_mb * 3
+          - (replica_tmpfs_gib | default(0) | int) == 0 or ('replica' in services and services | difference(['replica', 'tunnel']) | length == 0)
           - "'aggregate' not in services or groups['aggregators'] | length == 1"
     - name: Install runtime dependencies
       ansible.builtin.apt:
@@ -66,6 +70,11 @@
         create_home: false
         home: "{{ home_dir }}"
         shell: /usr/sbin/nologin
+    - name: Resolve numeric ownership for the optional private replica mount
+      ansible.builtin.getent:
+        database: passwd
+        key: cosmos-indexer
+      when: replica_tmpfs_gib | default(0) | int > 0
     - name: Create private configuration, binaries and persistent storage
       ansible.builtin.file:
         path: "{{ item.path }}"

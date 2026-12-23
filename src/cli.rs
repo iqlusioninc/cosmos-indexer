@@ -18,6 +18,7 @@ pub fn replay(path: &Path, file: &Path) -> Result<()> {
 pub fn inspect(path: &Path) -> Result<()> {
     let db = Db::open(path)?;
     let tx = db.begin(false)?;
+    let volume = db.volume_bytes()?;
     println!(
         "{}",
         serde_json::json!({
@@ -26,6 +27,8 @@ pub fn inspect(path: &Path) -> Result<()> {
             "schema":tx.number(b"schema")?,
             "lmdb_file_bytes":db.file_bytes()?,
             "lmdb_map_bytes":db.map_bytes(),
+            "volume_bytes":volume.map(|v|v.0),
+            "available_bytes":volume.map(|v|v.1),
             "tips":state::tips(&tx)?
         })
     );

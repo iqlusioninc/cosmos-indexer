@@ -12,7 +12,14 @@ Environment=PATH=/opt/cosmos-indexer:/usr/bin:/bin
 Environment=TMPDIR={{ home_dir }}/tmp
 Environment=EDGE_MAP_GIB={{ edge_map_gib | default(64) | int }}
 EnvironmentFile={{ config_dir }}/{{ item }}.env
+{% if item == "replica" and replica_tmpfs_gib | default(0) | int > 0 %}
+{% set account = ansible_facts.getent_passwd['cosmos-indexer'] %}
+TemporaryFileSystem=/run/cosmos-indexer-volatile:rw,nodev,nosuid,noexec,mode=0700,uid={{ account[1] | int }},gid={{ account[2] | int }},size={{ replica_tmpfs_gib | int }}G
+MemorySwapMax=0
+ExecStart=/usr/bin/env EDGE_REPLICA_TMPFS_GIB={{ replica_tmpfs_gib | int }} {{ units[item] }}
+{% else %}
 ExecStart={{ units[item] }}
+{% endif %}
 {% if item in intervals %}
 Type=oneshot
 TimeoutStartSec=1h

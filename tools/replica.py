@@ -3,11 +3,37 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
 import time
 
 from storage import LOCAL_IDENTITY, R2, require, restore, sync_directory, verify_identity
+
+VOLATILE = Path("/run/cosmos-indexer-volatile")
+
+
+def replica_path():
+    value = os.getenv("EDGE_REPLICA_TMPFS_GIB")
+    if value is None:
+        return Path(os.environ["EDGE_DB"])
+    require(value.isascii() and value.isdecimal() and 1 <= len(value) <= 3
+            and not value.startswith("0") and int(value) <= 512, "invalid EDGE_REPLICA_TMPFS_GIB")
+    # Require the service's own mount. A misspelled or ignored unit
+    # directive must never cause an implicit write to the host's /run.
+    mounts = Path("/proc/self/mountinfo").read_text().splitlines()
+    matches = [line.split(" - ", 1)[1].split()[0] for line in mounts
+               if line.split()[4] == str(VOLATILE)]
+    require(matches == ["tmpfs"], "expected a dedicated tmpfs for this replica")
+    info = VOLATILE.lstat()
+    require(stat.S_ISDIR(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o700
+            and info.st_uid == os.geteuid(), "unexpected tmpfs owner or mode")
+    fs = os.statvfs(VOLATILE)
+    require(fs.f_blocks * fs.f_frsize == int(value) << 30, "unexpected tmpfs capacity")
+    path = VOLATILE / "replica"
+    os.environ.update(EDGE_DB=str(path), EDGE_CHECKPOINT_DIRECT="0",
+                      EDGE_RESTORE_RESERVE_MIB=str((int(value) * 1024 + 4) // 5))
+    return path
 
 
 def recover(store, binary, db, stream, public_key, first, last):
@@ -53,7 +79,7 @@ def recover(store, binary, db, stream, public_key, first, last):
 
 
 def main():
-    db = Path(os.environ["EDGE_DB"])
+    db = replica_path()
     db.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     # Keep the lock through exec. Only the supervised reader may swap this DB.
     lock = db.with_name(db.name + ".replica-lock").open("a")

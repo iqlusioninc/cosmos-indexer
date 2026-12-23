@@ -36,6 +36,16 @@ Build the [proof helpers](relay.md#1-obtain-the-proof-tools) separately. Verify 
 
 When increasing capacity, first verify disk space on every host and back up the origin. Set `edge_map_gib` in the Ansible inventory. Update and restart readers one region at a time before increasing the publisher limit. Stop all processes sharing an environment together before changing their limits. Include the writer, checkpoint job and auditor. Use the same `EDGE_MAP_GIB` for manual seed, restore, backup and sampling commands. Confirm the new size and readiness before returning each reader to service. A file above the configured limit fails to open.
 
+### Optional memory-backed readers
+
+Disk is the default. The [recovery measurements](benchmarks.md#checkpoint-plus-fifteen-minutes-of-replay) show how the storage device affects replay. On a dedicated reader, set `replica_tmpfs_gib` in the Ansible inventory to a positive whole number. Keep `EDGE_DB` in the disk configuration and leave `EDGE_REPLICA_TMPFS_GIB` out of environment files. The [unit](../deploy/ansible/templates/service.j2) sets it only for the selected service. Zero switches back to the disk directory, subject to the ordinary signed identity and sequence checks.
+
+**Every service stop discards the memory-backed replica.** The [private systemd mount](https://man7.org/linux/man-pages/man5/systemd.exec.5.html) exists only for its service instance. A restart requires the signed indexed checkpoint, object store, replay log and verification key. Keep the origin, brokers and backups durable. Stagger reader restarts and maintain a healthy spare while testing them. Check systemd namespace support, memory limits and swap accounting before rollout.
+
+The playbook caps the tmpfs at 75% of host RAM and the configured map size. Allow for LMDB growth, history, new dirty pages, decoder buffers, connections, the OS and any stricter container limit. A 4 GiB allocation on a 16 GiB host could fit the 5M balance-only test. It cannot fit the history-heavy test. The supervisor checks the mount type, capacity, permissions and owner, uses buffered checkpoint writes and requires at least 20% of the volume to remain free after restore. This is a preflight check, with no protection against subsequent exhaustion. On persistent readers, set `EDGE_RESTORE_RESERVE_MIB` to request a specific minimum amount of free space after an indexed restore. Older checkpoints without a signed frame index cannot use this option.
+
+Linux readers expose `cosmos_edge_volume_bytes` and `cosmos_edge_volume_available_bytes` on the private metrics endpoint. These include the reader's mount namespace. The volume alert fires below 20% free for one minute. Check both values alongside the map size, service memory and process restart count. If space is running low, drain the host and increase capacity or return to a suitably sized disk.
+
 ### Node setup
 
 [The inventory](../deploy/ansible/hosts.example.yml) groups brokers, the origin, sources and readers. Copy it to an ignored `*.local.yml` file and supply SSH hosts, explicit variables and separate host credentials under `.deploy-secrets/HOST` or an equivalent private directory. The [environment templates](../deploy/ansible/env) document each service. Store secrets and bcrypt password hashes in a vault. Keep the release build tree free of production data.
