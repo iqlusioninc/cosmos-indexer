@@ -13,7 +13,15 @@ test -x target/debug/cosmos-audit
 export NO_PROXY="${NO_PROXY:+$NO_PROXY,}127.0.0.1,localhost"
 export no_proxy="$NO_PROXY"
 source_module=github.com/cosmos/ibc-go/v8@v8.8.0
-module=$(go mod download -json "$source_module" | python3 -c '
+for attempt in 1 2 3; do
+  if result=$(go mod download -json "$source_module"); then
+    break
+  fi
+  printf '%s\n' "$result" >&2
+  if ((attempt == 3)); then exit 1; fi
+  sleep "$((attempt * 2))"
+done
+module=$(printf '%s' "$result" | python3 -c '
 import json, sys
 result = json.load(sys.stdin)
 if "Error" in result:

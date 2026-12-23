@@ -424,6 +424,9 @@ fn lookup_benchmark() -> Result<()> {
         "{count} accounts, 25 chains, full lookup p50 {:?}, p99 {:?}",
         samples[4999], samples[9899]
     );
+    if std::env::var("BENCH_LIVE").as_deref() == Ok("1") {
+        mixed::run(db, seq, count, account_key)?;
+    }
     Ok(())
 }
 
@@ -486,3 +489,4 @@ async fn streams_benchmark() -> Result<()> {
 }
 
 mod accelerated;
+mod mixed;

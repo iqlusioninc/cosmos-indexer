@@ -3,13 +3,17 @@
 import http from "node:http";
 import {setTimeout as pause} from "node:timers/promises";
 import {randomBytes} from "node:crypto";
-import {decode,encode,unhex} from "../extension/dist/wire.js";
+import {readFileSync} from "node:fs";
+import {decode,encode,unhex} from "../extension/src/wire.ts";
 
 const requested=Number(process.env.CONNECTIONS??50000);
 const port=Number(process.env.EDGE_PORT??8080);
 const hold=Number(process.env.HOLD_SECONDS??30);
 const hot=Number(process.env.HOT_STREAMS??0);
-const hub=unhex("4d7ade3dcf34a76b044836df26453f24");
+const keys=process.env.BENCH_KEYS?readFileSync(process.env.BENCH_KEYS):null;
+if(keys && keys.length!==16*requested)throw new Error("Unexpected synthetic key count");
+const owner=i=>keys?keys.subarray(16*i,16*i+16):randomBytes(16);
+const hub=keys?owner(0):unhex("4d7ade3dcf34a76b044836df26453f24");
 const notified=new Set();
 let measuring=false;
 if(!Number.isInteger(hot)||hot<0||hot>requested||hot>0 && hold<6)
@@ -19,7 +23,7 @@ if(!Number.isInteger(requested)||requested<1||requested>50000||!Number.isInteger
 const all=new Set();
 let accepted=0,closed=0,events=0,stopping=false;
 function open(i){
-  const body=encode("SyncRequest",{addr_keys:[i<hot?hub:randomBytes(16)]});
+  const body=encode("SyncRequest",{addr_keys:[i<hot?hub:owner(i)]});
   return new Promise((resolve,reject)=>{
     const request=http.request({host:"127.0.0.1",port,localAddress:"127.0.0."+(1+Math.floor(i/15000)),
       path:"/v1/stream",method:"POST",agent:false,headers:{"Content-Type":"application/x-protobuf",
@@ -50,11 +54,12 @@ function open(i){
 async function mixedLoad(){
   // The client and the many open streams share an event loop. This is an
   // end-to-end loopback sample under contention, including client scheduling.
-  const full=encode("SyncRequest",{addr_keys:[hub],include_history:true,include_journeys:true});
   const times=[];
   const start=performance.now();
   let last=0n;
   for(let i=0;i<100;i++){
+    const account=keys?owner((i*2039)%requested):hub;
+    const full=encode("SyncRequest",{addr_keys:[account],include_history:true,include_journeys:true});
     const time=performance.now();
     const response=await fetch("http://127.0.0.1:"+port+"/v1/sync",{
       method:"POST",body:full,headers:{"Content-Type":"application/x-protobuf"},
@@ -62,7 +67,8 @@ async function mixedLoad(){
     if(!response.ok)throw new Error("Sync returned "+response.status);
     const result=decode("SyncResponse",new Uint8Array(await response.arrayBuffer()));
     if(result.status!==2 || result.global_seq<last || !result.chains.some(c=>c.balances.length))
-      throw new Error("Missing or stale demo portfolio");
+      throw new Error("Missing or stale portfolio");
+    if(keys && result.chains.length!==25)throw new Error("Missing chains");
     last=result.global_seq;
     times.push(performance.now()-time);
     await pause(Math.max(0,start+(i+1)*hold*10-performance.now()));

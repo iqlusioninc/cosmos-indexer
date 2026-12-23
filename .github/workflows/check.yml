@@ -50,6 +50,11 @@ jobs:
         run: cargo test --locked --bin cosmos-edge accelerated_chain_time -- --ignored --nocapture
       - name: Track a raw finalized Base burn through Iris, Injective and Osmosis over loopback
         run: cargo test --locked --test origin finalized_source_to_cosmos -- --ignored
+      - name: Read full portfolios during writes and active SSE subscriptions
+        run: |
+          ulimit -Sn 4096
+          ACCOUNTS=10000 BENCH_PROFILE=wallet BENCH_LIVE=1 CONNECTIONS=500 HOLD_SECONDS=8 \
+            cargo test --locked --bin cosmos-edge lookup_benchmark -- --ignored --nocapture
       - run: python3 tools/smoke.py
         id: smoke
       - name: Stop a reader feed and time SDK failover between two local regions
@@ -93,6 +98,35 @@ jobs:
             target/cosmos-indexer-costs.html
           if-no-files-found: error
           retention-days: 14
+
+  capacity:
+    if: contains(github.event.head_commit.message, '[capacity]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "26"
+          package-manager-cache: false
+      - name: Exercise 5 million 25-chain accounts, a writer and 50,000 TCP streams
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y liblmdb0
+          rustup update stable --no-self-update
+          rustup default stable
+          if [[ $(ulimit -Hn) != unlimited ]] && (( $(ulimit -Hn) < 65536 )); then
+            sudo prlimit --pid "$$" --nofile=65536:65536
+          fi
+          ulimit -Sn 65536
+          nproc
+          grep MemTotal /proc/meminfo
+          df -h "$RUNNER_TEMP"
+          export TMPDIR="$RUNNER_TEMP"
+          export ACCOUNTS=5000000 BENCH_PROFILE=varied BENCH_LIVE=1 CONNECTIONS=50000 HOLD_SECONDS=60
+          /usr/bin/time -v cargo test --release --locked --bin cosmos-edge lookup_benchmark -- --ignored --nocapture
 
   broker:
     runs-on: ubuntu-24.04
