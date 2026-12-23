@@ -198,6 +198,10 @@ EVM_RPC=https://sentry.evm-rpc.injective.network/ SOURCE_RPC=https://mainnet.bas
   cosmos-source audit-cctp watch --bank config/chains.json
 ```
 
+To follow the same observations through the broker and the TypeScript client, use `python3 tools/cctp_sample.py` in place of the final command. Keep the environment assignments. The [wallet check](../extension/tests/cctp-sample.mjs) requires one subscription, a single net bank credit at mint, the same journey through burn and attestation, and a matching cold reopen. It uses the [local broker prerequisites](relay.md#check-a-completed-delivery). From a source checkout, `python3 tools/cctp_sample.py --synthetic` exercises the same path with a generated transfer and no public RPC.
+
+For a second pass the tools briefly store the normalized blocks, public transaction identifiers and expected amounts in a private temporary directory. The isolated replay clears the provider and transaction submission settings. Do not use these partial observations to seed a serving replica.
+
 Use `watch` with a pruned node. The command starts within 24 blocks of the EVM tip and follows confirmed logs for at most 20 minutes or 120 checks. A [WebSocket notification](https://docs.injective.network/developers-evm/network-information) wakes the scanner. Without one it polls every 12 seconds. It captures the bank state while waiting up to 20 more minutes for EVM source finality. If the receipt had to wait, the auditor reads it again and verifies its canonical block. A reorganization, missing data or a timeout fails the audit.
 
 `recent` searches at most four 1,000-block windows ending five blocks below the EVM tip. The source domain must be 0, 3, 5 or 6. Supply the matching source provider. With a known transaction, replace `recent` with its EVM hash and use nodes retaining both Injective heights. This is an opt-in diagnostic. An empty window, pruned state, a provider error or an unrelated change to the same balance can prevent a result.

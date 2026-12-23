@@ -1,4 +1,4 @@
-//! Generate a reproducible fifteen-minute tail for the varied checkpoint.
+//! Generate a reproducible fifteen-minute tail for varied and wallet checkpoints.
 use super::*;
 use std::fs::{File, create_dir};
 use std::io::BufWriter;
@@ -95,8 +95,78 @@ pub(super) fn write(
     Ok(())
 }
 
+// Reconstruct the sorted account positions independently of the installed DB.
+// Cover every head length, including empty and one transaction short of a seal.
+fn history_sample(count: u128) -> Result<Vec<HistoryHead>> {
+    ensure!((5000..=5_000_000).contains(&count));
+    let mut keys: Vec<[u8; 16]> = (0..count)
+        .map(|id| {
+            blake3::hash(&id.to_be_bytes()).as_bytes()[..16]
+                .try_into()
+                .unwrap()
+        })
+        .collect();
+    keys.sort_unstable();
+    let mut seen = [false; 50];
+    let mut sample = vec![];
+    // Start with the wallet updated in every frame, then sample in hash
+    // input order so the checks reach pages throughout the restored tree.
+    for id in 0..5000_u128 {
+        let raw = key(id);
+        let rank = keys.binary_search_by(|k| k.as_slice().cmp(&raw)).unwrap();
+        let address = &keys[rank];
+        let n = usize::from(u16::from_be_bytes([address[14], address[15]])) % 50;
+        if std::mem::replace(&mut seen[n], true) {
+            continue;
+        }
+        let height = (rank / 5000 + 1) as u64;
+        let mut expected = HistoryHead {
+            addr_key: address.to_vec(),
+            ..Default::default()
+        };
+        for i in 0..n {
+            let mut hash = blake3::Hasher::new();
+            hash.update(address).update(&(100 + i as u32).to_be_bytes());
+            expected.entries.push(TxSummary {
+                chain_id: 1,
+                height,
+                index: (rank % 5000 * 50 + i) as u32,
+                tx_hash: hash.finalize().as_bytes().to_vec(),
+                time_ms: 1_800_000_000_000 + height * 6000,
+                kind: "transfer".into(),
+                code: 0,
+            });
+        }
+        sample.push(expected);
+        if sample.len() == seen.len() {
+            break;
+        }
+    }
+    ensure!(sample.len() == seen.len(), "incomplete wallet fixture");
+    Ok(sample)
+}
+
+fn check_heads(db: &Db, sample: &[HistoryHead], seq: u64) -> Result<()> {
+    for expected in sample {
+        let result = state::sync(
+            db,
+            &SyncRequest {
+                addr_keys: vec![expected.addr_key.clone()],
+                include_history: true,
+                ..Default::default()
+            },
+        )?;
+        ensure!(result.global_seq == seq);
+        ensure!(
+            result.history.as_slice() == std::slice::from_ref(expected),
+            "history mismatch at {seq}"
+        );
+    }
+    Ok(())
+}
+
 #[test]
-#[ignore = "uses a retained varied checkpoint and writes 900,000 changes"]
+#[ignore = "uses a retained benchmark checkpoint and writes 900,000 changes"]
 fn local_recovery() -> Result<()> {
     use sha2::{Digest, Sha256};
     let dir = std::path::PathBuf::from(std::env::var("CHECKPOINT_DIR")?);
@@ -105,6 +175,11 @@ fn local_recovery() -> Result<()> {
     let digest = std::env::var("CHECKPOINT_DIGEST")?;
     let count = std::env::var("ACCOUNTS")?.parse::<u128>()?;
     let seq = count.div_ceil(5000) as u64 * 25;
+    let sample = match std::env::var("BENCH_PROFILE").as_deref() {
+        Ok("wallet") => history_sample(count)?,
+        Ok("varied") | Err(std::env::VarError::NotPresent) => vec![],
+        _ => anyhow::bail!("use a wallet or varied checkpoint"),
+    };
     let tmp = tempfile::tempdir()?;
     let path = tmp.path().join("reader");
     let start = Instant::now();
@@ -119,6 +194,7 @@ fn local_recovery() -> Result<()> {
     })?;
     let restore = start.elapsed();
     let db = Db::open(&path)?;
+    check_heads(&db, &sample, seq)?;
     let mut apply = Duration::ZERO;
     let mut commits = 0_u64;
     let expected = tail(count, |frame| {
@@ -140,10 +216,20 @@ fn local_recovery() -> Result<()> {
         },
     )?;
     ensure!(result.chains.len() == 25 && result.global_seq == seq + FRAMES);
+    let mut seen = [false; 25];
     for chain in result.chains {
-        let amount = expected[(chain.chain_id - 1) as usize];
+        ensure!((1..=25).contains(&chain.chain_id));
+        let index = (chain.chain_id - 1) as usize;
+        ensure!(!std::mem::replace(&mut seen[index], true));
+        ensure!(chain.balances.len() == 1 && chain.balances[0].denom_id == chain.chain_id);
+        let amount = expected[index];
         ensure!(chain.balances[0].amount == u128::from(amount).to_be_bytes());
     }
+    check_heads(&db, &sample, seq + FRAMES)?;
+    println!(
+        "verified {} history heads before and after replay",
+        sample.len()
+    );
     println!(
         "restore={restore:?} frames={commits} apply={apply:?} total={:?} bytes={}",
         start.elapsed(),

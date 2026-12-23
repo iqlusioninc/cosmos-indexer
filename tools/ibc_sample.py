@@ -29,6 +29,12 @@ def wallet(root):
     blocks=expected["report"]["blocks"]
     require(4<=blocks<=67 and expected["report"]["credit_matches"] is True and
             expected["report"]["wallet_checks"]==6,"incomplete packet sample")
+    pipeline(root, "ibc-sample")
+
+
+def pipeline(root, driver):
+    require(driver in ("ibc-sample", "cctp-sample"), "invalid wallet driver")
+    capture=root/"sample"
     (capture/"registry.json").rename(root/"registry.json")
     (root/"spool").mkdir()
     with ExitStack() as stack, patch.dict(os.environ,{"PATH":os.environ["PATH"],"HOME":str(root),
@@ -42,7 +48,7 @@ def wallet(root):
             require(all(p.poll() is None for p in active),"local broker pipeline failed")
             return call(18080)[0]==200
         eventually(ready)
-        subprocess.run(["node",CONFIG.parent/"extension/tests/ibc-sample.mjs",root],
+        subprocess.run(["node",CONFIG.parent/f"extension/tests/{driver}.mjs",root],
                        check=True,timeout=90)
         require(ready() and not list((root/"spool").glob("*.json")),"undrained observation spool")
 

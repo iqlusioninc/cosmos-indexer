@@ -61,14 +61,21 @@ pub(crate) async fn capture(url: &str, file: &Path, height: u64, mint: &Mint) ->
 impl Capture {
     // Only project the captured bank data once the source receipt has
     // finalized and its exact burn index has been verified.
-    pub(crate) fn check(self, burn: &Burn, message: &[u8], mint: &Mint) -> Result<()> {
+    pub(crate) fn check(
+        self,
+        burn: &Burn,
+        message: &[u8],
+        mint: &Mint,
+        record: Option<&Path>,
+    ) -> Result<()> {
         let packet = Direct {
             burn,
             message,
             mint,
         };
         let destination = packet.execution(&self.block)?;
-        let mut replay = Replay::open(self.registry)?;
+        let height = self.block.height;
+        let mut replay = Replay::sample(self.registry, record)?;
         replay.commit(self.prev, std::slice::from_ref(&self.before))?;
         packet.replay(
             &mut replay,
@@ -76,7 +83,25 @@ impl Capture {
             &destination,
             &self.before,
             &self.after,
-        )
+        )?;
+        if let Some(dir) = record {
+            ensure!(replay.seq == 4);
+            let hash = blake3::hash(burn.id.id()?.as_bytes());
+            let expected = json!({
+                "height":height, "domain":burn.id.domain, "frames":replay.seq,
+                "uid":hex::encode(&hash.as_bytes()[..16]), "receiver":hex::encode(&self.after.account),
+                "cctp_id":format!("cctp/{}/29/{}",burn.id.domain,hex::encode(&message[12..44])),
+                "denom":self.after.denom, "burn_tx":burn.id.tx, "mint_tx":destination,
+                "before":BigUint::from_bytes_be(&self.before.expected).to_string(),
+                "amount":mint.net.to_string(), "fee":mint.fee.to_string(), "burned":burn.amount,
+                "after":BigUint::from_bytes_be(&self.after.expected).to_string(),
+            });
+            serde_json::to_writer(
+                std::fs::File::create_new(dir.join("expected.json"))?,
+                &expected,
+            )?;
+        }
+        Ok(())
     }
 }
 
@@ -261,9 +286,9 @@ pub(crate) fn exercise(burn: &Burn, message: &[u8], mint: &Mint, event: &cctp::L
     block.executions.push(execution);
     assert!(source.execution(&block).is_err());
     block.executions.pop();
-    let mut replay = Replay::open(registry)?;
+    let mut replay = Replay::open(registry.clone())?;
     let before = observation(10)?;
-    replay.commit(prev, std::slice::from_ref(&before))?;
+    replay.commit(prev.clone(), std::slice::from_ref(&before))?;
     assert!(
         source
             .replay(
@@ -275,11 +300,13 @@ pub(crate) fn exercise(burn: &Burn, message: &[u8], mint: &Mint, event: &cctp::L
             )
             .is_err()
     );
-    source.replay(
-        &mut replay,
+    let dir = std::env::var_os("CCTP_TEST_OUTPUT").map(PathBuf::from);
+    Capture {
+        registry,
+        prev,
         block,
-        &hash,
-        &before,
-        &observation(10 + mint.net)?,
-    )
+        before,
+        after: observation(10 + mint.net)?,
+    }
+    .check(burn, message, mint, dir.as_deref())
 }

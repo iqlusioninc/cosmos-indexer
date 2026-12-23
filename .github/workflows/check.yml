@@ -189,7 +189,7 @@ jobs:
 
   broker:
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: ${{ contains(github.event.head_commit.message, '[cctp-wallet]') && 80 || 35 }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -235,6 +235,9 @@ jobs:
         with:
           node-version: "26"
           package-manager-cache: false
+      - name: Follow a synthetic CCTP transfer through the brokers and wallet
+        timeout-minutes: 7
+        run: /usr/bin/python3 -u tools/cctp_sample.py --synthetic
       - name: Reconcile a public Hub to Osmosis packet through the brokers and wallet
         if: contains(github.event.head_commit.message, '[ibc-mainnet]')
         timeout-minutes: 9
@@ -322,6 +325,18 @@ jobs:
             -o "$RUNNER_TEMP/ethers.mjs"
           /usr/bin/python3 -u tools/chain_lab.py injective "$RUNNER_TEMP/inj/injectived" ${PARITY_ARGS} \
             --evm-lab "$RUNNER_TEMP/ethers.mjs"
+
+      - name: Capture a live Base mint, check both bank heights and replay through the wallet
+        if: contains(github.event.head_commit.message, '[cctp-wallet]')
+        timeout-minutes: 46
+        env:
+          EVM_RPC: https://sentry.evm-rpc.injective.network/
+          EVM_WS: wss://sentry.evm-ws.injective.network
+          SOURCE_RPC: https://mainnet.base.org
+          DESTINATION_RPC: https://injective-rpc.publicnode.com
+          CCTP_DOMAIN: "6"
+          AUDIT_RPC_DELAY_MS: "1000"
+        run: /usr/bin/python3 -u tools/cctp_sample.py
 
   go:
     runs-on: ubuntu-24.04

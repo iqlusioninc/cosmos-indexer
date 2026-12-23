@@ -337,6 +337,22 @@ struct Replay {
 }
 
 impl Replay {
+    // Record only normalized observations for the isolated broker exercise.
+    // Never overwrite a spool or include provider URLs in the sample.
+    fn sample(registry: Registry, record: Option<&Path>) -> Result<Self> {
+        use std::os::unix::fs::DirBuilderExt;
+        if let Some(dir) = record {
+            std::fs::DirBuilder::new().mode(0o700).create(dir)?;
+            serde_json::to_writer(
+                std::fs::File::create_new(dir.join("registry.json"))?,
+                &registry,
+            )?;
+        }
+        let mut replay = Self::open(registry)?;
+        replay.record = record.map(Path::to_owned);
+        Ok(replay)
+    }
+
     fn open(registry: Registry) -> Result<Self> {
         let tmp = tempfile::tempdir()?;
         Ok(Self {

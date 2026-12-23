@@ -82,6 +82,15 @@ python3 tools/cold_recovery.py "$work/sample" --disk "$SCRATCH" --memory /dev/sh
 
 ## Effect of recent history
 
+Repeating the local recovery test with `BENCH_PROFILE=wallet` at both generation and replay reconstructed expected histories for 50 accounts from the generator's sorted addresses. This included the account touched in every block and every head length from 0 to 49. All 1,225 summaries matched before and after the tail on both filesystems. The final 25 balances and sequence also matched.
+
+| Storage | Local restore | 5,100 commits | Total including checks |
+| --- | ---: | ---: | ---: |
+| tmpfs | 7.297 s | 6.287 s | 13.843 s |
+| Encrypted disk | 7.523 s | 36.574 s | 44.658 s |
+
+This 5 million-wallet test used a shared host with 125 GiB of memory and a local compressed file. Expected histories were computed before the timer started. The run excludes any object transfer, supervisor and broker costs.
+
 The layout 4 repeat on CPUs 4–7 with 122,499,136 summaries took 254.22 s to load a 14,562,689,024-byte LMDB. Full lookup p50/p99 measured 12.570/21.032 µs with 2,652/4,165 encoded bytes. Unchanged reads measured 0.976/1.148 µs. Export took 39.82 s and produced a **7,647,594,585-byte** checkpoint. Decoding and installing that local file took 7.64 s, excluding transfer and replay. A separate synthetic workload ran on CPUs 0–3 of the shared development host.
 
 Using the same 122,499,136 summaries as the layout 3 test below, the sorted reader export produced a 13,239,713,792-byte database and a **7,725,107,385-byte** compressed checkpoint. Publication to a local directory with an Ed25519 signature took 76.12 s. Verified restore to sequence 25,000 took 9.29 s. That leaves little time for a download and tail replay on a 15 s budget. Transferring those compressed bytes alone within 15 s requires over 4.1 Gbit/s before protocol overhead. Allow space for staging and the previous checkpoint during replacement.

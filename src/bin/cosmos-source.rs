@@ -60,7 +60,13 @@ async fn main() -> Result<()> {
     if mode == "audit-cctp" {
         let values: Vec<_> = args().skip(2).collect();
         let destination = var("DESTINATION_RPC").ok();
-        let (receipt, bank) = match values.as_slice() {
+        let (values, record) = match values.as_slice() {
+            [rest @ .., flag, directory] if flag == "--record" && rest.len() == 3 => {
+                (rest, Some(Path::new(directory)))
+            }
+            params => (params, None),
+        };
+        let (receipt, bank) = match values {
             [tx] => (tx, None),
             [tx, flag, file] if flag == "--bank" => (
                 tx,
@@ -71,7 +77,9 @@ async fn main() -> Result<()> {
                     Path::new(file),
                 )),
             ),
-            _ => anyhow::bail!("expected audit-cctp HASH|recent|watch [--bank REGISTRY]"),
+            _ => anyhow::bail!(
+                "expected audit-cctp HASH|recent|watch [--bank REGISTRY [--record DIR]]"
+            ),
         };
         let report = external::audit::audit(
             &var("EVM_RPC")?,
@@ -83,6 +91,7 @@ async fn main() -> Result<()> {
                 None
             },
             bank,
+            record,
         )
         .await?;
         println!("{}", serde_json::to_string(&report)?);

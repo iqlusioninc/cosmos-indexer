@@ -25,10 +25,10 @@ FILES = [
     "config/chains.json","config/routes.json","config/provenance.json",
     "tools/dydx_dump.go","tools/r2-requirements.txt","tools/requirements.txt",
     *[f"tools/{i}.py" for i in (
-        "address","audit_networks","broker_smoke","build_daemon","chain_lab","events","ibc_lab","ibc_sample","node","packet","proofs",
+        "address","audit_networks","broker_smoke","build_daemon","cctp_sample","chain_lab","events","ibc_lab","ibc_sample","node","packet","proofs",
         "packet_state","relay","relay_host","replica","route","seed","self_relay","soak","storage","update_client","writer_backup")],
     *[f"extension/src/{i}.ts" for i in ("cache","client","key","portfolio","readers","relay","schema","wire")],
-    *[f"extension/tests/{i}.mjs" for i in ("chain","ibc-lab","ibc-sample","history-lab","evm-lab")],
+    *[f"extension/tests/{i}.mjs" for i in ("chain","ibc-lab","ibc-sample","cctp-sample","sample","history-lab","evm-lab")],
     "deploy/jetstream/BLOCKS.json","deploy/jetstream/OBSERVATIONS.json",
     "deploy/ansible/hosts.example.yml","deploy/ansible/nodes.yml","deploy/ansible/site.yml",
     *[f"deploy/ansible/templates/{i}.j2" for i in ("nats.conf","node","service","timer")],

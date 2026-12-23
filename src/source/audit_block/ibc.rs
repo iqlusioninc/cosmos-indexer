@@ -5,7 +5,6 @@ use super::*;
 use crate::origin::{Event, correlation::Packet};
 use num_bigint::BigUint;
 use sha2::{Digest, Sha256};
-use std::os::unix::fs::DirBuilderExt;
 
 #[derive(Serialize)]
 pub struct Report {
@@ -268,18 +267,7 @@ pub async fn check(
     let status = dst.rpc("status", json!({})).await?;
     let (h, b) = select_height(&status, &to, Some(report.receive_height), None)?;
 
-    // Export a temporary, partial observation window for a second pass
-    // through the live broker, replica and JS client. Never export the RPC
-    // addresses or reuse a spool or writable operator configuration.
-    if let Some(dir) = record {
-        std::fs::DirBuilder::new().mode(0o700).create(dir)?;
-        serde_json::to_writer(
-            std::fs::File::create_new(dir.join("registry.json"))?,
-            &registry,
-        )?;
-    }
-    let mut replay = Replay::open(registry)?;
-    replay.record = record.map(Path::to_owned);
+    let mut replay = Replay::sample(registry, record)?;
     let (sent, _) = src.block(&from, report.send_height, a).await?;
     let mut last = sent.hash.clone();
     let transfer = Transfer::sent(&report, &from, &to, &sent)?;

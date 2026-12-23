@@ -220,7 +220,7 @@ fn verify_burn(mut expected: Burn, observed: &[Burn]) -> Result<&Burn> {
 }
 
 pub async fn check(evm: &str, tx: &str, source: Option<&str>) -> Result<Report> {
-    audit(evm, tx, source, None, None).await
+    audit(evm, tx, source, None, None, None).await
 }
 
 pub async fn audit(
@@ -229,7 +229,12 @@ pub async fn audit(
     source: Option<&str>,
     domain: Option<u32>,
     bank: Option<(&str, &Path)>,
+    record: Option<&Path>,
 ) -> Result<Report> {
+    ensure!(
+        record.is_none() || bank.is_some(),
+        "recording requires a bank audit"
+    );
     ensure!(
         bank.is_none() || source.is_some(),
         "bank audit requires SOURCE_RPC"
@@ -289,10 +294,11 @@ pub async fn audit(
             }
         )?;
         let selected = verify_burn(expected, &observed)?;
+        let checked = replay::verify(selected, &message, &mint, tx)?;
         if let Some(capture) = capture {
-            capture.check(selected, &message, &mint)?;
+            capture.check(selected, &message, &mint, record)?;
         }
-        replay::verify(selected, &message, &mint, tx)?
+        checked
     } else {
         0
     };
