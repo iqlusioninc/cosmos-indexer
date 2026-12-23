@@ -159,7 +159,14 @@ The [loopback CCTP run](https://github.com/iqlusioninc/cosmos-indexer/actions/ru
 
 ## Replay seven days of synthetic blocks
 
-The [full seven-round run with layout 2](results/replay-v2.jsonl) finished in 8,400 s on four logical CPUs with temporary storage in memory. It committed 3,427,200 frames covering 604,800,000 balance mutations, 60,480,000 summaries and 10,080 IBC outcomes. All 3,500,000 chain-balance checks and 1,209,180 page checks passed. The seven reader replacements each replayed 5,100 frames and took 3.75–4.51 s including local restore. Each sample involved 10,000 synthetic wallets. The final reader occupied 99.65 MB. These recovery times apply only to that small reader.
+Both seven-round runs committed 3,427,200 frames covering 604,800,000 balance mutations, 60,480,000 summaries and 10,080 IBC outcomes. All 3,500,000 chain-balance checks and 1,209,180 page checks passed in each run. The seven reader replacements each replayed 5,100 frames. The development host used four logical CPUs and temporary storage in memory. These recovery times apply only to the 10,000 synthetic wallets in this test.
+
+| Layout | Elapsed | Final reader | Local restore and replay |
+| --- | ---: | ---: | ---: |
+| [Packed balances, layout 3](results/replay-v3.jsonl) | 8,121 s | 53.90 MB | 3.64–4.45 s |
+| [Layout 2](results/replay-v2.jsonl) | 8,400 s | 99.65 MB | 3.75–4.51 s |
+
+The packed run restarted from zero after the development session was interrupted. The linked file contains all seven consecutive rounds from the new run. Simulated block time does not measure seven days of service availability.
 
 [The workload](../src/tests/accelerated.rs) advances chain timestamps in 600 ms steps. One synthetic chain produces a block every step and 24 others every ten steps. Each simulated second represents 1,000 bank mutations and 100 account summaries on average. IBC success, refund and timeout rotate once a minute. Balances, unsealed history and compressed page contents are checked against independently tracked expectations.
 

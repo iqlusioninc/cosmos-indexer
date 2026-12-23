@@ -59,6 +59,8 @@ class Fixture(BaseHTTPRequestHandler):
             with raw.open("rb") as file, mmap.mmap(file.fileno(),0,access=mmap.ACCESS_READ) as data:
                 with memoryview(data) as view:
                     self.send_bytes(view)
+            if self.command == "GET" and hasattr(self.server, "on_range"):
+                self.server.on_range(self.headers.get("Range"))
         else:
             self.send_bytes(raw)
 
@@ -153,6 +155,10 @@ def exercise(tmp, server):
     sink = io.BytesIO()
     private.stream(key, sink, file.stat().st_size)
     require(sink.getvalue() == file.read_bytes(), "range stream not reassembled in order")
+    with patch("storage.PART_BYTES", 512 * 1024):
+        sink = io.BytesIO()
+        private.stream(key, sink, file.stat().st_size)
+        require(sink.getvalue() == file.read_bytes(), "multi-window range stream out of order")
     try:
         private.stream(key, io.BytesIO(), file.stat().st_size - 1)
     except ValueError as error:

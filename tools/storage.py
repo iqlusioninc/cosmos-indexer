@@ -5,6 +5,7 @@ must stay private. A separate credential publishes only public archive objects.
 """
 import argparse
 import base64
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 import fcntl
 import hashlib
@@ -144,6 +145,8 @@ class R2:
         import boto3
         from boto3.s3.transfer import TransferConfig
         from botocore.config import Config
+        from botocore.exceptions import IncompleteReadError, ReadTimeoutError, ResponseStreamingError
+        self.stream_errors = (OSError, IncompleteReadError, ReadTimeoutError, ResponseStreamingError)
         endpoint = os.environ["R2_ENDPOINT"]
         parsed = urlsplit(endpoint)
         require(parsed.scheme == "https" and parsed.hostname and parsed.username is None
@@ -151,6 +154,7 @@ class R2:
                 "R2 requires an HTTPS origin without credentials")
         self.client = boto3.client("s3", region_name="auto", endpoint_url=endpoint,
                                    config=Config(retries={"max_attempts": 5, "mode": "standard"},
+                                                 connect_timeout=5, read_timeout=30,
                                                  request_checksum_calculation="when_required",
                                                  response_checksum_validation="when_required"))
         self.transfer = TransferConfig(multipart_threshold=PART_BYTES, multipart_chunksize=PART_BYTES,
@@ -192,9 +196,52 @@ class R2:
     def stream(self, key, output, size):
         metadata = self.client.head_object(Bucket=self.bucket, Key=key)
         require(metadata["ContentLength"] == size, "wrong checkpoint size")
+        etag = metadata["ETag"]
+        require(isinstance(etag,str) and etag, "missing checkpoint version")
+        # The decoder consumes a non-seekable pipe. Keep the next required
+        # byte range in the window even when later downloads finish first.
+        # Never let the downloader queue the whole object behind a slow disk.
         checked = SizedWriter(output, size)
-        self.client.download_fileobj(self.bucket, key, checked, Config=self.transfer)
+        pending = deque()
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            try:
+                for start in range(0,size,PART_BYTES):
+                    end = min(start + PART_BYTES, size) - 1
+                    pending.append(pool.submit(self.part, key, etag, size, start, end))
+                    if len(pending) >= 8:
+                        checked.write(pending.popleft().result())
+                while pending:
+                    checked.write(pending.popleft().result())
+            finally:
+                for request in pending:
+                    request.cancel()
         checked.finish()
+
+    def part(self, key, etag, size, start, end):
+        expected = end + 1 - start
+        for attempt in range(3):
+            res = self.client.get_object(Bucket=self.bucket, Key=key, IfMatch=etag,
+                                         Range=f"bytes={start}-{end}")
+            body = res["Body"]
+            try:
+                require(res["ResponseMetadata"]["HTTPStatusCode"] == 206
+                        and res["ContentLength"] == expected and res.get("ETag") == etag
+                        and res.get("ContentRange") == f"bytes {start}-{end}/{size}",
+                        "invalid checkpoint range")
+                # botocore retries failures before it hands back a response.
+                # Retry a truncated response only while no bytes from this
+                # range have been sent to the restore process.
+                try:
+                    data = body.read()
+                    if len(data) != expected:
+                        raise OSError("truncated checkpoint range")
+                    return data
+                except self.stream_errors:
+                    if attempt == 2:
+                        raise
+            finally:
+                body.close()
+            time.sleep(.1 * 2**attempt)
 
 
 def run(binary, db, *args):

@@ -15,11 +15,22 @@ class Running:
 
 
 class Recovery(unittest.TestCase):
+    @patch("storage.PART_BYTES",3)
+    def test_transfer_tracks_all_ranges_even_if_out_of_order(self):
+        transfer=cold.Transfer(time.monotonic())
+        for part in ("bytes=6-6","bytes=0-2","bytes=0-2"):
+            transfer.record(part)
+        with self.assertRaisesRegex(ValueError,"byte ranges"):
+            transfer.timing(7)
+        transfer.record("bytes=3-5")
+        self.assertEqual(transfer.timing(7)["ranges"],3)
+
     def test_file_fixture_handles_overlapping_and_open_ranges(self):
         with TemporaryDirectory() as tmp:
             data=Path(tmp)/"object"
             data.write_bytes(b"abcdefgh")
             request=Fixture.__new__(Fixture)
+            request.command="GET"
             request.identity=lambda:("key",{})
             request.server=type("Server",(),{"objects":{"key":data}})()
             responses=[]

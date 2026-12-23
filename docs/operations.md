@@ -183,6 +183,8 @@ Keep `cosmos-edge` on the archive service's `PATH`, or set `EDGE_BINARY` to its 
 
 Use separate R2 buckets and credentials. Only the public archive can have a CDN domain. Keep the checkpoint signing key private on the publisher and pin its public key on each replica. The boto3 backend uses [R2's HTTPS S3 endpoint](https://developers.cloudflare.com/r2/examples/aws/boto3/), `R2_ENDPOINT`, `R2_BUCKET` and standard AWS credential discovery.
 
+The replica fetches indexed checkpoints using [conditional R2 range reads](https://developers.cloudflare.com/r2/api/s3/api/). It pins the object version from HEAD, verifies each range and keeps up to eight 8 MiB parts in flight or waiting for the decoder. Size and ETag checks protect the transfer. The signed manifest, frame digests and whole-object digest authenticate the checkpoint before installation.
+
 ```sh
 umask 077
 openssl genpkey -algorithm ed25519 -out "$PRIVATE/checkpoint.key"

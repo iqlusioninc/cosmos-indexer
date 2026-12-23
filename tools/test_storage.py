@@ -5,15 +5,76 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+from threading import Event
 import unittest
 from unittest.mock import patch
 
 from replica import recover
-from storage import (Directory, MANIFEST, SizedWriter, canonical, map_bytes, max_index, publish,
+from storage import (Directory, MANIFEST, R2, SizedWriter, canonical, map_bytes, max_index, publish,
                      restore, run, signature, upload_archive)
 
 
 class Checkpoints(unittest.TestCase):
+    def fake_r2(self, get):
+        from types import SimpleNamespace
+        store = R2.__new__(R2)
+        store.bucket = "private"
+        store.stream_errors = (OSError,)
+        store.client = SimpleNamespace(head_object=lambda **_:dict(ContentLength=37,ETag='"signed"'),
+                                       get_object=get)
+        return store
+
+    @patch("storage.PART_BYTES",3)
+    @patch("storage.time.sleep")
+    def test_ordered_stream_with_slow_and_truncated_parts(self,_):
+        later=Event()
+        received=[]
+        closed=[]
+        raw=bytes(range(37))
+        def get(Bucket,Key,Range,IfMatch):
+            self.assertEqual((Bucket,Key,IfMatch),("private","copy",'"signed"'))
+            begin,end=map(int,Range.removeprefix("bytes=").split("-"))
+            self.assertTrue(end==min(36,begin+2) and begin%3==0)
+            received.append(begin)
+            if begin==0:
+                self.assertTrue(later.wait(3))
+                self.assertLess(max(received),24)
+            if begin==3:
+                later.set()
+            part=raw[begin:end+1]
+            if begin==9 and received.count(9)==1:
+                part=part[:1]
+            body=io.BytesIO(part)
+            closed.append(body)
+            return dict(ResponseMetadata=dict(HTTPStatusCode=206),Body=body,ETag=IfMatch,
+                        ContentRange=f"bytes {begin}-{end}/37",ContentLength=end+1-begin)
+        out=io.BytesIO()
+        self.fake_r2(get).stream("copy",out,37)
+        self.assertEqual(out.getvalue(),raw)
+        self.assertEqual(sorted(received),sorted([*range(0,37,3),9]))
+        self.assertTrue(all(b.closed for b in closed))
+
+    @patch("storage.time.sleep")
+    def test_range_download_rejects_inconsistent_headers_and_repeated_failure(self,sleep):
+        for changes in [dict(ETag='"drift"'),dict(ContentLength=36),dict(ContentRange="bytes 1-37/38"),
+                        dict(ResponseMetadata=dict(HTTPStatusCode=200)),dict(Body=io.BytesIO(b"short"))]:
+            received=[]
+            def get(**_):
+                data=dict(ResponseMetadata=dict(HTTPStatusCode=206),Body=io.BytesIO(b"x"*37),
+                          ETag='"signed"',ContentLength=37,ContentRange="bytes 0-36/37")
+                data.update(changes)
+                if "Body" in changes:
+                    data["Body"]=io.BytesIO(b"short")
+                received.append(data["Body"])
+                return data
+            out=io.BytesIO()
+            with self.assertRaisesRegex((ValueError,OSError),"checkpoint range"):
+                self.fake_r2(get).stream("copy",out,37)
+            self.assertEqual(out.getvalue(),b"")
+            self.assertTrue(all(body.closed for body in received))
+            self.assertEqual(len(received),3 if "Body" in changes else 1)
+        self.assertEqual(sleep.call_count,2)
+
     @patch.dict(os.environ, EDGE_BINARY="target/debug/cosmos-edge")
     def test_republish_identical_payload_with_distinct_zstd_frames(self):
         with tempfile.TemporaryDirectory() as d:

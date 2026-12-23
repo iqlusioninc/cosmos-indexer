@@ -13,6 +13,7 @@ from pathlib import Path
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from threading import Lock
 import time
 from unittest.mock import patch
 
@@ -24,6 +25,29 @@ ROOT=Path(__file__).resolve().parents[1]
 BRIDGE=ROOT/"services/jetstream/target/release"
 STREAM="synthetic-capacity-v1"
 PORT=18080
+
+
+class Transfer:
+    def __init__(self,started):
+        self.started=started
+        self.lock=Lock()
+        self.ranges=set()
+        self.last=0
+
+    def record(self,part):
+        with self.lock:
+            self.ranges.add(part)
+            self.last=time.monotonic()-self.started
+            n=len(self.ranges)
+            if n==1 or n%50==0:
+                print(f"TLS fixture served {n} checkpoint ranges in {self.last:.3f}s",flush=True)
+
+    def timing(self,size):
+        from storage import PART_BYTES
+        expected={f"bytes={i}-{min(i+PART_BYTES,size)-1}" for i in range(0,size,PART_BYTES)}
+        with self.lock:
+            require(expected==self.ranges,"unexpected checkpoint byte ranges")
+            return dict(ranges=len(expected),last_range_sent_s=round(self.last,3))
 
 
 def objects(dataset, info, key):
@@ -49,10 +73,21 @@ def measure(proc,db,info,started):
     restored=healthy=None
     last=info["snapshot_seq"]
     probe=0
+    progress=started
+    next_report=started+10
     while time.monotonic()-started < 450:
         require(proc.poll() is None,"replica supervisor exited")
         if restored is None and (db/"data.mdb").is_file():
             restored=time.monotonic()-started
+            progress=time.monotonic()
+            print(f"Checkpoint installed in {restored:.3f}s, waiting for {tip-last} frames",flush=True)
+        now=time.monotonic()
+        if now>=next_report:
+            print(f"Recovery after {now-started:.1f}s, installed={restored is not None}, seq={last}/{tip}",
+                  flush=True)
+            next_report=now+30
+        if now-progress>90:
+            raise TimeoutError(f"no recovery progress, installed={restored is not None}, seq={last}/{tip}")
         time.sleep(.05)
         try:
             status,_=call(PORT)
@@ -64,6 +99,8 @@ def measure(proc,db,info,started):
                     if line.startswith("cosmos_edge_") and "{" not in line)
         seq=int(values["cosmos_edge_applied_seq"])
         require(last<=seq<=tip,"replica cursor diverged")
+        if seq!=last:
+            progress=time.monotonic()
         last=seq
         if status==200:
             require(tip-seq<15,"premature health admission")
@@ -99,6 +136,7 @@ def exercise(dataset, parents):
         server,storage=stack.enter_context(endpoint(root))
         server.objects=objects(dataset,info,root/"checkpoint.key")
         for name,parent in parents:
+            print("Starting recovery on",name,flush=True)
             with TemporaryDirectory(dir=parent) as tmp:
                 db=Path(tmp)/"reader"
                 variables=dict(env("replica"),**storage)
@@ -108,9 +146,12 @@ def exercise(dataset, parents):
                     CHECKPOINT_PUBLIC_KEY=str(root/"checkpoint.pem"),
                     EDGE_CHECKPOINT_DIRECT="1" if name=="disk" else "0")
                 started=time.monotonic()
+                transfer=Transfer(started)
+                server.on_range=transfer.record
                 proc=start([sys.executable,"tools/replica.py"],variables)
                 try:
                     result=measure(proc,db,info,started)
+                    result.update(transfer.timing((dataset/"copy.zst").stat().st_size))
                     print("Recovery",json.dumps(dict(result,storage=name,accounts=info["accounts"],
                         frames=info["frames"],mutations=info["mutations"],
                         checkpoint_bytes=(dataset/"copy.zst").stat().st_size),sort_keys=True),flush=True)
@@ -124,7 +165,7 @@ def main():
     cli.add_argument("--disk",type=Path,help="scratch parent for a direct I/O replay")
     cli.add_argument("--memory",type=Path,help="operator-provided tmpfs scratch parent")
     args=cli.parse_args()
-    parents=[(name,path.resolve(strict=True)) for name,path in (("disk",args.disk),("memory",args.memory)) if path]
+    parents=[(name,path.resolve(strict=True)) for name,path in (("memory",args.memory),("disk",args.disk)) if path]
     if not parents:
         cli.error("select at least one scratch parent")
     # Only use credentials, certificates and server addresses created here.
