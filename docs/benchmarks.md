@@ -69,7 +69,7 @@ time EDGE_DB="$work/cold" EDGE_CHECKPOINT_WORKERS=4 \
 
 ## TCP and browser measurements
 
-Use the [mixed benchmark](../src/tests/mixed.rs) to run the HTTP server, a 1,000-balance-updates-per-second writer and an independent LMDB reader on one machine. The client uses node 26 and shares that machine. All subscriptions select actual synthetic accounts. The writer updates a shared account observed by 1% of streams and 99 additional accounts every 100 ms, rotating through 25 chains. A separate sampler times random complete reads only when every subscription is open. The Node load process issues 100 full HTTP requests and validates all 25 chains. Those HTTP times include client scheduling.
+Use the [mixed benchmark](../src/tests/mixed.rs) to run the HTTP server, a 1,000-balance-updates-per-second writer and an independent LMDB reader on one machine. The client uses Node 26 and shares that machine. All subscriptions select actual synthetic accounts. The writer updates a shared account observed by 1% of streams and 99 additional accounts every 100 ms, rotating through 25 chains. A separate sampler times random complete reads only when every subscription is open. The Node load process issues 100 full HTTP requests and validates all 25 chains. Those HTTP times include client scheduling. New runs add a concurrent worker issuing 20 requests per second with its own event loop. Compare the `independent` sample against the subscriber loop and the server's `cosmos_edge_sync_seconds` histogram. The test also requires zero staking rescans for this balance-only workload.
 
 ```sh
 ulimit -Sn 65536

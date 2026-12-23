@@ -251,6 +251,90 @@ async fn http_and_sse() -> Result<()> {
     Ok(())
 }
 
+#[tokio::test]
+async fn sse_coalesces_balance_changes_without_losing_validator_subscriptions() -> Result<()> {
+    use axum::{body::Body, http::Request};
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+    let dir = tempfile::tempdir()?;
+    let app = App {
+        options: Default::default(),
+        db: Arc::new(Db::open(dir.path())?),
+        feed: Default::default(),
+    };
+    app.feed.lock().unwrap().tip = Some((0, Instant::now()));
+    let mut body = routes(app.clone())
+        .oneshot(Request::post("/v1/stream").body(Body::from(request().encode_to_vec()))?)
+        .await?
+        .into_body();
+    async fn event(body: &mut Body, seq: u64) -> Result<()> {
+        let got = tokio::time::timeout(Duration::from_secs(1), body.frame())
+            .await?
+            .context("stream closed")??
+            .into_data()
+            .unwrap();
+        assert_eq!(got, format!("event: sync\ndata: {seq}\n\n"));
+        Ok(())
+    }
+    let commit = |f: BlockFrame| commit_frame(&app, f, 0);
+    let stake = |seq, shares: &str| {
+        let mut f = frame(seq);
+        f.changes[0].staking.push(Stake {
+            validator: vec![7; 20],
+            kind: "DELEGATION".into(),
+            denom_id: 1,
+            shares: shares.to_owned(),
+            ..Default::default()
+        });
+        f
+    };
+    let rate = |seq: u64| {
+        let mut f = frame(seq);
+        f.changes.clear();
+        f.val_rates.push(ValRewardRate {
+            chain_id: 1,
+            validator: vec![7; 20],
+            denom_id: 1,
+            reward_ratio: seq.to_string().into_bytes(),
+            ..Default::default()
+        });
+        f
+    };
+    let counts = || {
+        let f = app.feed.lock().unwrap();
+        (f.stream_rescans, f.listeners.len())
+    };
+    commit(frame(1))?;
+    event(&mut body, 1).await?;
+    assert_eq!(counts(), (0, 2));
+    // Update the delegation, a balance, then the new rate before polling.
+    // The stream must refresh its interests and catch up to the latest view.
+    commit(stake(2, "100"))?;
+    commit(frame(3))?;
+    commit(rate(4))?;
+    event(&mut body, 4).await?;
+    assert_eq!(counts(), (1, 3));
+    commit(rate(5))?;
+    event(&mut body, 5).await?;
+    assert_eq!(counts(), (1, 3));
+    commit(stake(6, ""))?;
+    commit(rate(7))?;
+    event(&mut body, 7).await?;
+    assert_eq!(counts(), (2, 2));
+    commit(rate(8))?;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(10), body.frame())
+            .await
+            .is_err()
+    );
+    commit(frame(9))?;
+    event(&mut body, 9).await?;
+    assert_eq!(counts(), (2, 2));
+    drop(body);
+    assert_eq!(counts(), (2, 0));
+    Ok(())
+}
+
 #[test]
 #[ignore = "synthetic benchmark"]
 fn lookup_benchmark() -> Result<()> {

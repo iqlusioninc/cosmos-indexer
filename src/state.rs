@@ -85,6 +85,8 @@ fn rate_key(chain: &[u8], validator: &[u8], denom: u32) -> Vec<u8> {
 pub struct Changes {
     // Address keys have 16 bytes. Validator keys have 26 bytes.
     pub keys: BTreeSet<Vec<u8>>,
+    // Only these owners may have changed their set of validator watches.
+    pub staking: BTreeSet<Vec<u8>>,
     pub broadcast: bool,
 }
 
@@ -174,6 +176,9 @@ fn write(
                     && addresses.insert(c.addr_key.clone()),
                 "invalid or repeated account"
             );
+            if !c.staking.is_empty() {
+                changed.staking.insert(c.addr_key.clone());
+            }
             write_account(tx, c, &id, f.height, seq, archive_dir)?;
         }
         changed.keys = addresses;

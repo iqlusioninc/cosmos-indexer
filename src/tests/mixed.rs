@@ -153,11 +153,12 @@ pub(super) fn run(
             p(99)
         );
         let mut report = String::new();
-        app.feed
-            .lock()
-            .unwrap()
-            .commit_time
-            .report(&mut report, "commit");
+        {
+            let feed = app.feed.lock().unwrap();
+            ensure!(feed.stream_rescans == 0, "unexpected live staking rescan");
+            feed.commit_time.report(&mut report, "commit");
+            feed.sync_time.report(&mut report, "sync");
+        }
         println!("{report}");
         Ok(())
     });

@@ -277,6 +277,7 @@ async fn metrics(State(a): State<App>) -> Result<String, Code> {
         ("summaries_total", f.summaries),
         ("sync_bytes_total", f.sync_bytes),
         ("stream_opens_total", f.next),
+        ("stream_rescans_total", f.stream_rescans),
         ("lmdb_file_bytes", file_bytes),
         ("lmdb_map_bytes", map_bytes),
         ("future_observations_total", f.skew),

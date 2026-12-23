@@ -23,6 +23,8 @@ Send `application/x-protobuf`. Sync and stream bodies have a 1 KiB limit and req
 4. `UNCHANGED` preserves holdings. Advance the persisted cursor even when other accounts generated those frames. A client ahead of the replica receives an error and keeps its state. Never silently rewind a wallet to make a retry succeed.
 5. Subscribe with the last committed request. The edge registers interests in accounts and their validators, checking the watermark across registration. A notification means that a sync may be necessary. Use the persisted cursor, never the event sequence, for the next POST. Intermediate notifications may coalesce. Cancel on hide, retry after expiry or disconnect, and show the cached timestamp until revalidated.
 
+The feed remembers the latest staking change for each subscription even when a balance or rate notification arrives before the subscriber wakes up. It only rescans the subscriber's staking rows when those interests might have changed. `cosmos_edge_stream_rescans_total` counts registration refreshes after the initial lookup.
+
 ### Portfolio metadata in one sync
 
 Set `include_denoms` for the standard POST. Supply up to 128 distinct, ascending `known_denom_ids` from the portfolio cache with its exact `known_denom_dict_ver`. A first read sends none. When `denoms_current` is true, merge `denoms` by ID into the local view. The response includes any missing assets referenced by the returned balances, staking and collateral, plus changes since the requested version for the cached IDs. This also handles a lifecycle change with no account mutations. Do not save a subset as a full dictionary. An unchanged response needs no extra rows.

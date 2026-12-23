@@ -4,6 +4,7 @@ import http from "node:http";
 import {setTimeout as pause} from "node:timers/promises";
 import {randomBytes} from "node:crypto";
 import {readFileSync} from "node:fs";
+import {isMainThread,parentPort,Worker} from "node:worker_threads";
 import {decode,encode,unhex} from "../extension/src/wire.ts";
 
 const requested=Number(process.env.CONNECTIONS??50000);
@@ -51,13 +52,11 @@ function open(i){
     request.end(body);
   });
 }
-async function mixedLoad(){
-  // The client and the many open streams share an event loop. This is an
-  // end-to-end loopback sample under contention, including client scheduling.
+async function syncs(count){
   const times=[];
   const start=performance.now();
   let last=0n;
-  for(let i=0;i<100;i++){
+  for(let i=0;i<count;i++){
     const account=keys?owner((i*2039)%requested):hub;
     const full=encode("SyncRequest",{addr_keys:[account],include_history:true,include_journeys:true});
     const time=performance.now();
@@ -71,23 +70,44 @@ async function mixedLoad(){
     if(keys && result.chains.length!==25)throw new Error("Missing chains");
     last=result.global_seq;
     times.push(performance.now()-time);
-    await pause(Math.max(0,start+(i+1)*hold*10-performance.now()));
+    await pause(Math.max(0,start+(i+1)*hold*1000/count-performance.now()));
   }
   times.sort((a,b)=>a-b);
-  return {hot,notified:notified.size,full_reads:times.length,p50_ms:times[49],p99_ms:times[98]};
+  const p=percent=>times[Math.ceil(count*percent/100)-1];
+  return {full_reads:times.length,p50_ms:p(50),p99_ms:p(99),max_ms:times.at(-1)};
 }
-const start=performance.now();
-try{
-  for(let offset=0;offset<requested;offset+=200){
-    await Promise.all(Array.from({length:Math.min(requested-offset,200)},(_,i)=>open(offset+i)));
-    if(closed)throw new Error("Stream dropped during ramp");
+async function mixedLoad(){
+  // Retain the original 100 samples on the subscriber event loop. A second
+  // JS isolate can measure the same endpoint without dispatching any SSE.
+  const probe=new Worker(new URL(import.meta.url));
+  const independent=new Promise((resolve,reject)=>{
+    let report;
+    probe.once("message",m=>{report=m});
+    probe.once("error",reject);
+    probe.once("exit",code=>{
+      if(code===0 && report)resolve(report);
+      else reject(new Error("Independent HTTP probe failed"));
+    });
+  });
+  const [main,isolated]=await Promise.all([syncs(100),independent]);
+  return {hot,notified:notified.size,...main,independent:isolated};
+}
+if(!isMainThread){
+  parentPort.postMessage(await syncs(20*hold));
+}else{
+  const start=performance.now();
+  try{
+    for(let offset=0;offset<requested;offset+=200){
+      await Promise.all(Array.from({length:Math.min(requested-offset,200)},(_,i)=>open(offset+i)));
+      if(closed)throw new Error("Stream dropped during ramp");
+    }
+    const ramp_ms=performance.now()-start;
+    measuring=true;
+    const traffic=hot?await mixedLoad():await pause(hold*1000);
+    console.log(JSON.stringify({requested,accepted,open:all.size,closed,events,ramp_ms,hold_seconds:hold,traffic}));
+    if(closed || all.size!==requested || accepted!==requested || notified.size!==hot)process.exitCode=1;
+  }finally{
+    stopping=true;
+    for(const req of all)req.destroy();
   }
-  const ramp_ms=performance.now()-start;
-  measuring=true;
-  const traffic=hot?await mixedLoad():await pause(hold*1000);
-  console.log(JSON.stringify({requested,accepted,open:all.size,closed,events,ramp_ms,hold_seconds:hold,traffic}));
-  if(closed || all.size!==requested || accepted!==requested || notified.size!==hot)process.exitCode=1;
-}finally{
-  stopping=true;
-  for(const req of all)req.destroy();
 }

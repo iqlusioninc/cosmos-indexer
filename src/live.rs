@@ -3,6 +3,14 @@
 use super::*;
 use std::collections::BTreeSet;
 
+#[derive(Clone, Copy)]
+pub(super) struct Notice {
+    sequence: u64,
+    // A later balance change may replace an unread staking notification.
+    // Remember the last change that could have altered the watched set.
+    staking_sequence: u64,
+}
+
 #[derive(Default)]
 pub struct Feed {
     pub started: metrics::Started,
@@ -11,7 +19,8 @@ pub struct Feed {
     pub sync_bytes: u64,
     pub tip: Option<(u64, Instant)>,
     pub applied: u64,
-    pub listeners: HashMap<Vec<u8>, HashMap<u64, watch::Sender<u64>>>,
+    pub(super) listeners: HashMap<Vec<u8>, HashMap<u64, watch::Sender<Notice>>>,
+    pub stream_rescans: u64,
     pub active: usize,
     pub next: u64,
     pub syncs: u64,
@@ -43,17 +52,29 @@ impl Feed {
         if let Some((tip, _)) = &mut self.tip {
             *tip = (*tip).max(seq);
         }
-        let send = |listeners: &HashMap<u64, watch::Sender<u64>>| {
+        let send = |key: &[u8], listeners: &HashMap<u64, watch::Sender<Notice>>| {
+            let staking = changes.staking.contains(key);
             for sender in listeners.values() {
-                sender.send_replace(seq);
+                sender.send_if_modified(|notice| {
+                    if notice.sequence == seq && (!staking || notice.staking_sequence == seq) {
+                        return false;
+                    }
+                    notice.sequence = seq;
+                    if staking {
+                        notice.staking_sequence = seq;
+                    }
+                    true
+                });
             }
         };
         if changes.broadcast {
-            self.listeners.values().for_each(send);
+            for (key, group) in &self.listeners {
+                send(key, group);
+            }
         } else {
             for key in changes.keys {
                 if let Some(group) = self.listeners.get(&key) {
-                    send(group);
+                    send(&key, group);
                 }
             }
         }
@@ -65,8 +86,8 @@ struct Subscription {
     id: u64,
     interests: BTreeSet<Vec<u8>>,
     addr_keys: Vec<Vec<u8>>,
-    sender: watch::Sender<u64>,
-    rx: watch::Receiver<u64>,
+    sender: watch::Sender<Notice>,
+    rx: watch::Receiver<Notice>,
 }
 
 fn unlink(f: &mut Feed, k: &[u8], id: u64) {
@@ -90,7 +111,10 @@ impl Subscription {
         f.active += 1;
         f.next += 1;
         let id = f.next;
-        let (sender, rx) = watch::channel(f.applied);
+        let (sender, rx) = watch::channel(Notice {
+            sequence: f.applied,
+            staking_sequence: 0,
+        });
         drop(f);
         Ok(Self {
             app,
@@ -119,6 +143,9 @@ impl Subscription {
             if f.applied > seq {
                 continue;
             }
+            if !self.interests.is_empty() {
+                f.stream_rescans += 1;
+            }
             for key in self.interests.difference(&next) {
                 unlink(&mut f, key, self.id);
             }
@@ -132,6 +159,17 @@ impl Subscription {
             return Ok(f.applied);
         }
         Err(Code::SERVICE_UNAVAILABLE)
+    }
+
+    fn next_notice(&mut self) -> Option<Notice> {
+        // A broadcast can touch several keys on this subscription, including
+        // a late staking key. Take the complete notice after notify releases
+        // the feed lock, so we can't consume half of an update.
+        let f = self.app.feed.lock().unwrap();
+        if !f.ready() {
+            return None;
+        }
+        Some(*self.rx.borrow_and_update())
     }
 }
 impl Drop for Subscription {
@@ -162,8 +200,15 @@ pub async fn stream(
             }
             match tokio::time::timeout(Duration::from_secs(2),sub.rx.changed()).await{
                 Ok(Ok(()))=>{
-                    let Ok(next)=sub.refresh().await else {break};
-                    current=next;
+                    let Some(notice)=sub.next_notice() else {break};
+                    if notice.staking_sequence>current {
+                        let Ok(next)=sub.refresh().await else {break};
+                        current=next;
+                    } else {
+                        // A validator-rate or balance change cannot introduce a
+                        // new validator. No read transaction per subscriber.
+                        current=current.max(notice.sequence);
+                    }
                 }
                 // Send a heartbeat only after a fresh feed check. A half-open
                 // connection must become visible to clients before LB drain.
