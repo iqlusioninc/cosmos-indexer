@@ -2,6 +2,8 @@
 
 ## Local measurements
 
+On December 23 the [packed balance format](protocol.md#lmdb-and-immutable-objects) reduced the varied 5 million-account, 125 million-balance database from 10,425,212,928 to 3,520,012,288 bytes. Loading took 217.23 s on four logical CPUs of the same development host. Local lookups measured 6.46 µs p50 and 16.32 µs p99. A full response was 1,106 bytes. The 2,124,772,091-byte checkpoint took 9.14 s to create and 2.27 s to restore from a local file with direct I/O. This run omitted recent history, network transport and tail replay. The new reader also restored the earlier signed 22.65 GB wallet database in 11.22 s from a local directory and kept its original layout and sequence 25,000.
+
 These are two development runs on 2026-12-22. Both used an Intel Xeon Gold 6334 Linux x86-64 host with about 125 GiB of RAM, CPU affinity restricted to logical CPUs 0–3 and the release profile. The second run followed changes to integer encoding. Filesystem caching, background load and build revisions can change tails. Neither run imposed a 16 GiB memory limit.
 
 | Workload | First run | Second run |
@@ -124,6 +126,8 @@ The [loopback CCTP run](https://github.com/iqlusioninc/cosmos-indexer/actions/ru
 
 ## Replay seven days of synthetic blocks
 
+The [full seven-round run with layout 2](results/replay-v2.jsonl) finished in 8,400 s on four logical CPUs with temporary storage in memory. It committed 3,427,200 frames covering 604,800,000 balance mutations, 60,480,000 summaries and 10,080 IBC outcomes. All 3,500,000 chain-balance checks and 1,209,180 page checks passed. The seven reader replacements each replayed 5,100 frames and took 3.75–4.51 s including local restore. Each sample involved 10,000 synthetic wallets. The final reader occupied 99.65 MB. These recovery times apply only to that small reader.
+
 [The workload](../src/tests/accelerated.rs) advances chain timestamps in 600 ms steps. One synthetic chain produces a block every step and 24 others every ten steps. Each simulated second represents 1,000 bank mutations and 100 account summaries on average. IBC success, refund and timeout rotate once a minute. Balances, unsealed history and compressed page contents are checked against independently tracked expectations.
 
 ```sh
@@ -146,6 +150,8 @@ The [two-reader run](https://github.com/iqlusioninc/cosmos-indexer/actions/runs/
 * Run `python3 tools/soak.py --chains 1,2,3` on a replica under controlled synthetic load. Specify **every** enabled chain for launch. The default duration is seven days. It checks availability, height progression, lag, heartbeat and agreement between counter deltas and sequence changes. Retain the daily audit results too. An interrupted or stale sample fails the run.
 
 ## Node and recovery tests
+
+A [public Hub sample](https://github.com/iqlusioninc/cosmos-indexer/actions/runs/51218750485/job/158203251276) covered four transactions in blocks 34,457,080 and 34,457,081. The [two-block audit](operations.md#replay-a-pair-of-committed-blocks) selected two of seven affected bank keys. All four height-matched wallet amounts agreed with SDK Balance queries over ABCI. This sample shares an RPC provider across both query paths.
 
 These results used disposable, one-validator networks on loopback. The [lab](../tools/chain_lab.py) exports state at height 4, takes a signed checkpoint, starts three TLS brokers, opens the wallet stream and transfers, delegates and unbonds. The larger test sends 105 bank multisends to 10,500 distinct recipients. It replaces the entire reader from the original checkpoint and replays the broker tail while blocks continue. The SDK then compares all 106 sender transaction hashes with the two sealed pages and the six-entry head. The restored reader's bank balances are compared to `AllBalances` at matching heights.
 

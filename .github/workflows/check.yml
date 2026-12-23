@@ -63,6 +63,10 @@ jobs:
         env:
           SOURCE_RPC: https://rpc.cosmos.directory/cosmoshub
         run: target/debug/cosmos-source audit-block config/chains.json 1
+      - name: Report public block coverage across the candidate networks
+        if: contains(github.event.head_commit.message, '[networks]')
+        timeout-minutes: 30
+        run: python3 tools/audit_networks.py --directory --report-only
       - name: Read full portfolios during writes and active SSE subscriptions
         run: |
           ulimit -Sn 4096

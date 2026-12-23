@@ -14,7 +14,7 @@ const NO_TLS: u32 = 0x200000;
 const CREATE: u32 = 0x40000;
 const NEXT: u32 = 8;
 const SET_RANGE: u32 = 17;
-const SCHEMA: u64 = 2;
+const SCHEMA: u64 = 3;
 /// Shared bound for LMDB and both sides of checkpoint transfers. LMDB
 /// reserves virtual address space and allocates actual pages on demand.
 pub fn map_size() -> Result<usize> {
@@ -109,7 +109,7 @@ const NAMES: [&CStr; 12] = [
     c"recent",
 ];
 
-pub struct Db(Ptr, [u32; NAMES.len()], std::path::PathBuf, usize);
+pub struct Db(Ptr, [u32; NAMES.len()], std::path::PathBuf, usize, u64);
 // LMDB documents that an environment and its committed DBI handles may be
 // shared. Tx and Cursor retain raw pointers and are deliberately !Send.
 unsafe impl Send for Db {}
@@ -152,7 +152,7 @@ impl Db {
         let mut db = unsafe {
             let mut env = null_mut();
             check(mdb_env_create(&mut env))?;
-            let db = Self(env, ids, file, limit);
+            let db = Self(env, ids, file, limit, SCHEMA);
             check(mdb_env_set_mapsize(env, limit))?;
             check(mdb_env_set_maxdbs(env, NAMES.len() as u32))?;
             check(mdb_env_set_maxreaders(env, 1024))?;
@@ -172,12 +172,17 @@ impl Db {
         };
         db.1 = ids;
         let mut tx = db.begin(true)?;
-        match tx.number(b"schema")? {
-            SCHEMA => (),
+        let existing = tx.number(b"schema")?;
+        match existing {
+            SCHEMA | 2 => (),
             0 => tx.put(Table::Sys, b"schema", &SCHEMA.to_be_bytes())?,
             _ => anyhow::bail!("unknown LMDB schema"),
         }
         tx.commit()?;
+        // Opening or restoring v2 must never silently change its format.
+        if existing != 0 {
+            db.4 = existing;
+        }
         Ok(db)
     }
 
@@ -208,6 +213,10 @@ impl Db {
 }
 
 impl Tx<'_> {
+    pub(crate) fn packed_balances(&self) -> bool {
+        self.1.4 == SCHEMA
+    }
+
     fn id(&self, table: Table) -> u32 {
         self.1.1[table as usize]
     }

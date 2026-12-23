@@ -7,6 +7,7 @@ use crate::{
 };
 use anyhow::{Result, ensure};
 use prost::Message;
+pub(crate) mod balances;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
@@ -326,17 +327,8 @@ fn write_account(
     archive_dir: Option<&Path>,
 ) -> Result<()> {
     let prefix = [c.addr_key.as_slice(), chain].concat();
-    let mut unique = BTreeSet::new();
-    let mut deleted = false;
-    for b in c.balances {
-        ensure!(
-            b.denom_id > 0 && amount(&b.amount).is_ok() && unique.insert(b.denom_id),
-            "invalid or duplicate balance"
-        );
-        let key = [prefix.as_slice(), &b.denom_id.to_be_bytes()].concat();
-        deleted |= b.amount == [0; 16];
-        tx.put(Table::Balance, &key, &tagged(b.amount, seq))?;
-    }
+    let mut deleted =
+        balances::update(tx, &c.addr_key, u16::from_be_bytes(*chain), seq, c.balances)?;
     for s in c.subaccounts {
         ensure!(s.denom_id > 0 && s.nonce.len() == 12 && s.scale <= 36);
         ensure!(
@@ -388,12 +380,17 @@ fn floor_key(owner: &[u8]) -> Vec<u8> {
 fn trim_deletions(tx: &mut Tx<'_>, owner: &[u8]) -> Result<()> {
     const MAX: usize = 64;
     let mut deleted = Vec::new();
-    for table in [Table::Balance, Table::Subaccount, Table::Staking] {
+    balances::visit(tx, owner, None, |chain, denom, raw, seq| {
+        if raw == [0; 16] {
+            deleted.push((seq, Table::Balance, balances::key(owner, chain, denom)));
+        }
+        Ok(())
+    })?;
+    for table in [Table::Subaccount, Table::Staking] {
         tx.scan(table, owner, |k, v| {
             let seq = seq_of(v)?;
             let raw = &v[..v.len() - 8];
             let removed = match table {
-                Table::Balance => raw == [0; 16],
                 Table::Subaccount => Subaccount::decode(raw)?.total == [0; 16],
                 Table::Staking => Stake::decode(raw)?.shares.is_empty(),
                 _ => unreachable!(),
@@ -411,9 +408,15 @@ fn trim_deletions(tx: &mut Tx<'_>, owner: &[u8]) -> Result<()> {
     let cut = deleted.len() - MAX / 2;
     let key = floor_key(owner);
     let floor = tx.number(&key)?.max(deleted[cut - 1].0);
+    let mut coins = BTreeSet::new();
     for (_, table, k) in &deleted[..cut] {
-        tx.delete(*table, k)?;
+        if matches!(table, Table::Balance) {
+            coins.insert(balances::parse(k)?);
+        } else {
+            tx.delete(*table, k)?;
+        }
     }
+    balances::remove(tx, owner, coins)?;
     tx.put(Table::Sys, &key, &floor.to_be_bytes())
 }
 
@@ -449,7 +452,22 @@ pub fn watch_keys(db: &Db, keys: &[Vec<u8>]) -> Result<(u64, BTreeSet<Vec<u8>>)>
 
 fn read_account(tx: &Tx<'_>, key: &[u8], since: u64, out: &mut SyncResponse) -> Result<()> {
     let mut chains = BTreeMap::new();
-    for table in [Table::Balance, Table::Subaccount, Table::Staking] {
+    balances::visit(tx, key, None, |chain, denom_id, raw, seq| {
+        if seq > since && (since != 0 || raw != [0; 16]) {
+            let id = u32::from(chain);
+            let delta = chains.entry(id).or_insert_with(|| ChainDelta {
+                addr_key: key.to_vec(),
+                chain_id: id,
+                ..Default::default()
+            });
+            delta.balances.push(Balance {
+                denom_id,
+                amount: raw.to_vec(),
+            });
+        }
+        Ok(())
+    })?;
+    for table in [Table::Subaccount, Table::Staking] {
         tx.scan(table, key, |k, v| {
             if seq_of(v)? <= since {
                 return Ok(true);
@@ -463,14 +481,6 @@ fn read_account(tx: &Tx<'_>, key: &[u8], since: u64, out: &mut SyncResponse) -> 
                 ..Default::default()
             });
             match table {
-                Table::Balance => {
-                    if since != 0 || amount(value)?.1 != [0; 16] {
-                        delta.balances.push(Balance {
-                            denom_id: u32::from_be_bytes(k[18..22].try_into()?),
-                            amount: value.to_vec(),
-                        });
-                    }
-                }
                 Table::Subaccount => {
                     let s = Subaccount::decode(value)?;
                     if since != 0 || amount(&s.total)?.1 != [0; 16] {

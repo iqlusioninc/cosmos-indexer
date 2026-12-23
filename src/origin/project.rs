@@ -3,11 +3,7 @@ use super::{
     registry::{Chain, Denoms, Registry},
     staking,
 };
-use crate::{
-    db::{Table, Tx},
-    state,
-    wire::*,
-};
+use crate::{db::Tx, state, wire::*};
 use anyhow::{Context, Result, ensure};
 use prost::Message;
 use std::collections::{BTreeMap, BTreeSet};
@@ -212,25 +208,22 @@ fn fallback(
     );
     for (addr, coins) in &b.bank {
         let owner = chain.key(addr)?;
-        let prefix = [&owner[..], &(chain.id as u16).to_be_bytes()].concat();
-        let c = account(out, chain.id, owner);
+        let c = account(out, chain.id, owner.clone());
         let mut seen = BTreeSet::new();
         for (raw, text) in coins {
             let id = denoms.id(chain.id, raw)?;
             balance(c, id, parse_integer(text)?)?;
             seen.insert(id);
         }
-        tx.scan(Table::Balance, &prefix, |k, v| {
-            ensure!(k.len() == 22 && matches!(v.len(), 24 | 40));
-            let id = u32::from_be_bytes(k[18..22].try_into()?);
+        state::balances::visit(tx, &owner, Some(chain.id.try_into()?), |_, id, value, _| {
             let raw = &denoms.lookup(id)?.raw_denom;
             if !seen.contains(&id)
                 && !chain.contracts.values().any(|name| name == raw)
-                && v[..v.len() - 8] != [0; 16]
+                && value != [0; 16]
             {
                 balance(c, id, vec![0; 16])?;
             }
-            Ok(true)
+            Ok(())
         })?;
     }
     Ok(())

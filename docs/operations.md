@@ -148,6 +148,10 @@ The check verifies the chain ID, parent link and both result heights, then decod
 
 With `SOURCE_GRPC` the reference is `AllBalances` at the same height. Without it the check calls [the SDK Balance query](https://github.com/cosmos/cosmos-sdk/blob/v0.50.13/proto/cosmos/bank/v1beta1/query.proto) over ABCI on the selected RPC. Responses from one provider test decoding and consistency only. For old Comet forks, set `COMET_BASE64_EVENTS=1` to force base64 attributes or `0` to disable detection. This isolated run samples native bank keys even for fallback profiles. It skips contract reads and live subscriptions. It cannot replace a complete seed, the daily auditor or a light client.
 
+For a fleet, run `python3 tools/audit_networks.py --endpoints targets.local.json`. The private file maps numeric IDs to objects such as `{"1":{"rpc":"http://127.0.0.1:26657","grpc":"http://127.0.0.1:9090"}}`. Optional `height` and `legacy` fields pin a block and encoding. Use `--bin bin/cosmos-source` with the Linux package. The default exit status requires at least one sampled balance per selected network.
+
+For a small public sample, `python3 tools/audit_networks.py --directory 1 2` selects the Hub and Osmosis through [Cosmos Directory](https://github.com/eco-stake/cosmos-directory). Omitting the IDs requests each candidate sequentially. The proxy may select different nodes for different calls. Use `--report-only` to collect partial coverage. Balance, parent and height mismatches still fail, as does a run with no matched balances. Check the per-chain status and repeat failed probes on trusted infrastructure before enabling a profile.
+
 ### Audit a historical CCTP transfer
 
 Pick a completed Injective EVM transaction with a single USDC mint from Ethereum, Arbitrum, Base or Solana. Use the [EVM transaction hash](https://docs.injective.network/developers-evm/network-information) on chain 1776. A Cosmos transaction hash identifies a different envelope. The command accepts no signing material. It makes read requests and leaves the queue and databases untouched.
