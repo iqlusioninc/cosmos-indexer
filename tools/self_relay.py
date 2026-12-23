@@ -32,9 +32,9 @@ def reference(record):
     return int(record["height"]), record["hash"]
 
 
-def plan_relay(mode, record, signer, fee, gas, out, endpoints=None, legacy=False, config=route.CONFIG):
+def prepare_plan(mode, record, signer, fee, gas, endpoints=None, legacy=False, config=route.CONFIG):
     require(mode in ("recv", "ack", "timeout"), "unknown relay action")
-    require(not out.exists() and not out.is_symlink() and out.parent.is_dir(), "use a fresh output directory")
+    packet.fee_amount(fee,gas)
     require(isinstance(record, dict) and set(record) == {"source_id","channel","sequence","packet","ack"} and
             type(record["source_id"]) is int and isinstance(record["channel"], str) and
             positive(record["sequence"]), "invalid wallet reference")
@@ -54,7 +54,12 @@ def plan_relay(mode, record, signer, fee, gas, out, endpoints=None, legacy=False
     checked = packet.prepare(packet.Endpoint(src), packet.Endpoint(dst), original, mode, signer, raw_ack)
     require(checked["network"] == signing["network"] and checked["chain_id"] == signing["id"],
             "unexpected signing network")
-    review, unsigned = packet.priced(checked, fee, gas)
+    return packet.priced(checked, fee, gas)
+
+
+def plan_relay(mode, record, signer, fee, gas, out, endpoints=None, legacy=False, config=route.CONFIG):
+    require(not out.exists() and not out.is_symlink() and out.parent.is_dir(), "use a fresh output directory")
+    review, unsigned = prepare_plan(mode,record,signer,fee,gas,endpoints,legacy,config)
     # Exclude endpoint maps, which may contain private RPC credentials.
     with TemporaryDirectory(dir=out.parent) as tmp:
         stage = Path(tmp)

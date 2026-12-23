@@ -7,6 +7,7 @@ import {fromBase64,reviewSigned,packetReference,Pending,RejectedTransaction,tran
 import {authorize,connect,forget} from "./session.ts";
 import {enablePanel,watchVisible} from "./views.ts";
 import type {HistoryBucket,TxSummary} from "./schema.ts";
+import type {Reference} from "./planner.ts";
 
 const $=<T extends HTMLElement=HTMLElement>(id:string)=>document.getElementById(id) as T;
 const tabs=Array.from(document.querySelectorAll<HTMLButtonElement>("nav button"));
@@ -23,6 +24,7 @@ type Review={chain:number;tx:Uint8Array;effects:Map<string,bigint>;gas:bigint;ha
 let reviewed:Review|undefined;
 let submission:{chain:number;hash:string}|undefined;
 let revision=0;
+let localPlan:{close:()=>void;refresh:()=>void}|undefined;
 let proofAttempt=new AbortController();
 const pages=new Map<string,HistoryBucket>();
 const profiles=new BroadcastChannel("cosmos-indexer:profiles");
@@ -132,6 +134,11 @@ function transfers(p:Portfolio){
           setTimeout(()=>URL.revokeObjectURL(url),10000);
         };
         list.append(button);
+        if(config.relayHost && config.chains[data.source_id]?.channels?.["transfer/"+data.channel]){
+          const prepare=line("button","Prepare relay") as HTMLButtonElement;
+          prepare.onclick=()=>void openPlanner(data).catch(report);
+          list.append(prepare);
+        }
       }
     }
   }
@@ -173,6 +180,7 @@ function previous(id:Uint8Array,number:bigint,container:HTMLElement){
 }
 function render(p:Portfolio,fresh:boolean){
   wallet=p;
+  localPlan?.refresh();
   pending.reconcile(p);
   if(submission)showInclusion(p);
   $("overview").hidden=false;
@@ -257,6 +265,18 @@ function clearRelay(){
   $("receipt").textContent="";
   $("receipt").dataset.settled="no";
 }
+async function openPlanner(record:Reference){
+  const profile=wallet?.profile.id;
+  const current=()=>!!wallet && wallet.profile.id===profile && !wallet.profile.privateMode &&
+    [...wallet.active,...wallet.recent].some(j=>JSON.stringify(packetReference(j))===JSON.stringify(record));
+  const planner=await import("./planner.js");
+  check(wallet && current() && page==="transfers","Packet status changed. Check Transfers again.");
+  localPlan?.close();
+  page="relay";
+  $("connect").textContent="Relay access";
+  render(wallet,$("live").dataset.fresh==="yes");
+  localPlan=planner.open(config,record,current,clearRelay,()=>revision);
+}
 function relayError(error:unknown){
   if(error instanceof Error && error.name==="AbortError")return;
   $("receipt").textContent=error instanceof Error && !(error instanceof SyntaxError) && !(error instanceof TypeError)?
@@ -269,6 +289,7 @@ function loadLocal(kind:"plan"|"signed"){
     const file=input.files?.[0];
     input.value="";
     if(!file)return;
+    if(kind==="plan")localPlan?.close();
     clearRelay();
     const rev=revision;
     const text=$<HTMLTextAreaElement>(kind);
@@ -394,6 +415,7 @@ async function broadcast(){
 }
 
 function discard(){
+  localPlan?.close();
   stop();wallet=undefined;pages.clear();pending.records.clear();submission=undefined;
   document.querySelectorAll<HTMLInputElement|HTMLTextAreaElement>("textarea,input:not([type=checkbox])").forEach(e=>e.value="");
   list.replaceChildren();
@@ -442,6 +464,7 @@ async function main(){
       const p=empty({id:crypto.randomUUID(),keys:distinct,network:config.api,privateMode:$<HTMLInputElement>("private").checked});
       await client.cache.reset(p);
       profiles.postMessage("changed");
+      localPlan?.close();
       pending.records.clear();pages.clear();clearRelay();
       document.querySelectorAll("textarea").forEach(e=>e.value="");
       $("verified").textContent="";
@@ -475,7 +498,10 @@ async function main(){
   };
   loadLocal("plan");loadLocal("signed");
   $("review").onsubmit=event=>{event.preventDefault();void review().catch(relayError);};
-  $("review").oninput=clearRelay;
+  $("review").oninput=event=>{
+    if(event.target===$("plan"))localPlan?.close();
+    clearRelay();
+  };
   $("simulate").onclick=()=>void simulate();
   $("send").onclick=()=>void broadcast();
   document.addEventListener("visibilitychange",()=>document.hidden?stop():start());

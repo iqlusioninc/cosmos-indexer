@@ -2,8 +2,9 @@
 // delivery, acknowledgement and timeout. All network calls reach the local API.
 import assert from "node:assert/strict";
 import {createHash,createHmac,randomBytes} from "node:crypto";
-import {readFileSync} from "node:fs";
-import {join} from "node:path";
+import {copyFileSync,mkdirSync,readFileSync} from "node:fs";
+import {basename,join} from "node:path";
+import {execFileSync} from "node:child_process";
 import {createInterface} from "node:readline";
 import {chromium} from "playwright";
 import {formatUnits} from "../src/portfolio.ts";
@@ -21,6 +22,7 @@ assert.equal(config.chains[101].network,"ibclab-1");
 assert.equal(config.chains[102].network,"ibclab-2");
 const context=await chromium.launchPersistentContext(join(root,"browser"),{
   channel:"chromium",headless:true,viewport:{width:395,height:580},
+  env:{...process.env,HOME:root,XDG_CONFIG_HOME:join(root,"xdg")},
   args:["--disable-extensions-except="+dist,"--load-extension="+dist]
 });
 const page=await context.newPage();
@@ -40,6 +42,17 @@ async function setup(){
   const worker=context.serviceWorkers()[0]??await context.waitForEvent("serviceworker",{timeout:12000});
   const url=new URL(worker.url());
   assert.equal(url.protocol,"chrome-extension:");
+  if(config.relayHost){
+    const verifier=execFileSync("which",["cosmos-verify"],{encoding:"utf8"}).trim();
+    const file=execFileSync("python3",["tools/relay_host.py","--extension-id",url.hostname,
+      "--config",root,"--endpoints",join(root,"endpoints.json"),"--out",join(root,"helper"),
+      "--verifier",verifier],{encoding:"utf8"}).trim();
+    // Keep the registration and extension ID in this lab's disposable user
+    // data directory. Never write into a real browser profile.
+    const hosts=join(root,"browser","NativeMessagingHosts");
+    mkdirSync(hosts,{recursive:true});
+    copyFileSync(file,join(hosts,basename(file)));
+  }
   await page.goto("chrome-extension://"+url.hostname+"/popup.html");
   // This lab supplies an ephemeral session instead of a public issuer.
   const expiry=Math.floor(Date.now()/1000)+420;
@@ -88,12 +101,40 @@ async function observe([,seq,stage],state){
   console.error("MV3 exported",ref.ack?"acknowledgement":"send","for packet",seq);
   return {ref};
 }
+async function prepare(action){
+  assert.ok(config.relayHost);
+  const expected=data(action+"/plan.json");
+  const before=calls.length;
+  await page.click("[data-page=transfers]");
+  await page.getByRole("button",{name:"Prepare relay",exact:true}).click();
+  await page.selectOption("#packet-action",action);
+  await page.fill("#relay-signer",expected.message.signer);
+  await page.fill("#relay-fee",expected.fee.amount+expected.fee.denom);
+  await page.fill("#relay-gas",expected.fee.gas_limit);
+  await page.click("#prepare-packet");
+  await page.waitForFunction(()=>!document.querySelector("#prepare-packet").disabled,null,{timeout:40000});
+  assert.ok(await page.isVisible("#prepared-files"),await page.textContent("#prepare-status"));
+  assert.deepEqual(JSON.parse(await page.inputValue("#plan")),expected);
+  for(const kind of ["plan","unsigned"]){
+    const pending=page.waitForEvent("download");
+    await page.click("#save-"+kind);
+    const file=await pending;
+    assert.equal(file.suggestedFilename(),kind+".json");
+    assert.deepEqual(JSON.parse(readFileSync(await file.path(),"utf8")),data(action+"/"+kind+".json"));
+    if(kind==="unsigned")await file.saveAs(join(root,action,"browser-unsigned.json"));
+    await file.delete();
+  }
+  assert.equal(calls.length,before);
+  console.error("Native messaging returned a verified unsigned",action,"matching the CLI");
+  return {matched:true};
+}
 async function submit(action){
   assert.ok(["recv","ack","timeout"].includes(action));
   const plan=data(action+"/plan.json");
   const hash=createHash("sha256").update(Buffer.from(read(action+"/signed.b64"),"base64")).digest("hex");
   await page.click("[data-page=relay]");
   for(const [field,name] of [["plan","plan.json"],["signed","signed.b64"]]){
+    if(config.relayHost && field==="plan")continue;
     await page.setInputFiles("#"+field+"-file",join(root,action,name));
     await page.waitForFunction(([id,value])=>document.getElementById(id).value===value,
                               [field,read(action+"/"+name)]);
@@ -191,7 +232,7 @@ try{
     const {args,control}=JSON.parse(line);
     const done=args[0]==="finish";
     const result=done?await finish():args[0]==="observe"?await observe(args,control):
-      args[0]==="verify"?await verify():await submit(args[1]);
+      args[0]==="verify"?await verify():args[0]==="prepare"?await prepare(args[1]):await submit(args[1]);
     assert.deepEqual(errors,[]);
     console.log(JSON.stringify(result));
     if(done)break;

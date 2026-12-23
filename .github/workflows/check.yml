@@ -259,7 +259,9 @@ jobs:
       - name: Deliver and time out packets across two Gaia networks with independent witnesses
         if: github.event_name == 'pull_request' || contains(github.event.head_commit.message, '[ibc]')
         timeout-minutes: 8
-        run: /usr/bin/python3 -u tools/ibc_lab.py "$RUNNER_TEMP/gaiad" "$RUNNER_TEMP/hermes" --browser
+        env:
+          LOCAL_HELPER: ${{ contains(github.event.head_commit.message, '[native]') && '--native' || '' }}
+        run: /usr/bin/python3 -u tools/ibc_lab.py "$RUNNER_TEMP/gaiad" "$RUNNER_TEMP/hermes" --browser ${LOCAL_HELPER}
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         if: contains(github.event.head_commit.message, '[ibc-osmo]')
         with:

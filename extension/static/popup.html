@@ -63,7 +63,33 @@
     </details>
     <section id="relay" hidden>
       <div class="inline"><h2>Relay an IBC packet</h2><a href="popup.html#relay" id="open-tab" target="_blank" rel="noreferrer">Open in a tab</a></div>
-      <p class="note">Use the local relay tool to verify a packet and prepare a plan. Sign with your wallet. Never import keys, a seed phrase or a keyring file.</p>
+      <p id="relay-guide" class="note">Use the local relay tool to verify a packet and prepare a plan. Sign with your wallet. Never import keys, a seed phrase or a keyring file.</p>
+      <section id="local-prepare" hidden>
+        <div class="inline">
+          <h3 id="packet-label"></h3>
+          <button class="ghost" id="cancel-prepare" type="button">Use files only</button>
+        </div>
+        <form id="prepare" autocomplete="off">
+          <label for="packet-action">Operation</label>
+          <select id="packet-action" required></select>
+          <label for="relay-signer" id="signer-label">Public signer address</label>
+          <input id="relay-signer" type="text" required maxlength="90" spellcheck="false">
+          <div class="inline">
+            <label>Fee in base units <input id="relay-fee" type="text" required maxlength="167" spellcheck="false"></label>
+            <label>Gas limit <input id="relay-gas" type="text" inputmode="numeric" required maxlength="20"></label>
+          </div>
+          <p class="note">The local helper checks packet state and proofs with your configured nodes. They can see which packet you check. Enter public information only.</p>
+          <button class="primary" id="prepare-packet">Check proof and prepare</button>
+        </form>
+        <p id="prepare-status" role="status"></p>
+        <div id="prepared-files" hidden>
+          <div class="inline">
+            <button id="save-unsigned" type="button">Save unsigned.json</button>
+            <button id="save-plan" type="button" class="ghost">Save plan.json</button>
+          </div>
+          <p class="note">Review the message and fee in your signer. Sign unsigned.json there, then load the signed transaction below. Never share your keys.</p>
+        </div>
+      </section>
       <form id="review">
         <div class="inline">
           <label for="plan">Relay plan JSON</label>

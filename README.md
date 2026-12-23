@@ -48,6 +48,8 @@ Save packet references in Transfers or use the [source chain, channel and sequen
 
 [Follow the self-relay guide](docs/relay.md) to prepare a receive, acknowledgement or unordered timeout with [one local command](tools/self_relay.py). The guide also covers updating a client. No server needs your seed phrase. The operator can disable transaction submission entirely.
 
+With the [optional Linux helper](docs/relay.md#optional-linux-helper-for-chrome), **Transfers → Prepare relay** checks a proof and creates an unsigned signing file locally. To see an already completed packet without sending funds, [replay a real delivery](docs/relay.md#check-a-completed-delivery) through three disposable brokers and the wallet SDK with `--state --wallet`.
+
 ## Data flow
 
 ```mermaid

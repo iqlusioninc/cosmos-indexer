@@ -11,7 +11,8 @@ export interface Config {
   cdn:string;
   auth:string;
   proofs:boolean;
-  chains:Record<number,{network:string;hrp:string;coin:number}>;
+  relayHost?:boolean;
+  chains:Record<number,{network:string;hrp:string;coin:number;channels?:Record<string,number>}>;
 }
 
 export type Authorize=(scope:"read"|"relay")=>Promise<Record<string,string>>;

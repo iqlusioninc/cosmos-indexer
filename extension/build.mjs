@@ -24,7 +24,9 @@ const backup = EDGE_BACKUP_URL && endpoint(EDGE_BACKUP_URL);
 validateBackup(api,backup);
 const origins = [...new Set([api,cdn,auth,backup].filter(Boolean))];
 const registry = JSON.parse(readFileSync(CHAIN_REGISTRY));
-const chains = Object.fromEntries(registry.chains.map(c=>[c.id,{network:c.network,hrp:c.hrp,coin:c.coin_type}]));
+const relayHost = process.env.WITH_RELAY_HOST==="1";
+const chains = Object.fromEntries(registry.chains.map(c=>[c.id,{network:c.network,hrp:c.hrp,coin:c.coin_type,
+  ...(relayHost?{channels:c.channels??{}}:{})}]));
 const dist=output??resolve("dist");
 if(!output)rmSync(dist,{recursive:true,force:true});
 // A caller-supplied output must be fresh. Never clear a custom path.
@@ -37,7 +39,7 @@ const manifest = {
   action:{default_popup:"popup.html",default_title:"Cosmos Indexer"},
   ...(auth?{background:{service_worker:"background.js",type:"module"}}:{}),
   side_panel:{default_path:"sidepanel.html"},
-  permissions:auth?["sidePanel","identity","storage"]:["sidePanel"],
+  permissions:["sidePanel",...(auth?["identity","storage"]:[]),...(relayHost?["nativeMessaging"]:[])],
   host_permissions:origins.map(origin=>new URL(origin).protocol+"//"+new URL(origin).hostname+"/*"),
   content_security_policy:{extension_pages:
     "script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; connect-src 'self' "+origins.join(" ")+"; base-uri 'none'; frame-src 'none'; style-src 'self';"}
@@ -51,7 +53,7 @@ if(proofs){
     {cwd:"../services/proofs",env:{...process.env,GOOS:"js",GOARCH:"wasm"},stdio:"inherit"});
   cpSync(resolve(goRoot,"lib/wasm/wasm_exec.js"),resolve(dist,"wasm_exec.js"));
 }
-const config=JSON.stringify({api,backup,cdn,auth,chains,proofs});
+const config=JSON.stringify({api,backup,cdn,auth,chains,proofs,relayHost});
 writeFileSync(resolve(dist,"config.json"),config);
 // Keep the SDK modules individually importable by tools and integration tests.
 for (const file of readdirSync("src").filter(f=>f.endsWith(".ts") && !f.endsWith(".d.ts"))) {
@@ -65,7 +67,7 @@ for (const entry of ["startup","popup"]){
     entryPoints:["src/"+entry+".ts"],outfile:resolve(dist,entry+".js"),
     bundle:true,platform:"browser",format:entry==="startup"?"iife":"esm",
     target:"chrome123",minifySyntax:true,minifyWhitespace:true,
-    define:{__COSMOS_CONFIG:config},
+    define:{__COSMOS_CONFIG:config},external:["./planner.js"],
   });
 }
 execFileSync("zig",["build-exe","key.zig","-target","wasm32-freestanding","-O","ReleaseSmall",

@@ -30,6 +30,9 @@ class Bundle(unittest.TestCase):
             help_text=subprocess.check_output([launcher,"--help"],cwd=path,text=True)
             self.assertIn("--packet",help_text)
             self.assertIn("--journey",help_text)
+            host=launcher.parent/"tools/relay_host.py"
+            output=subprocess.check_output(["python3","-EBs",host,"--help"],cwd=path,text=True)
+            self.assertIn("--extension-id",output)
 
     def test_exact_files_integrity_and_reproducible_header(self):
         with tempfile.TemporaryDirectory() as tmp:

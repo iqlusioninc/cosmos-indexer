@@ -19,14 +19,14 @@ BINS = ["cosmos-"+b for b in ("edge","origin","source","audit","stream","adr038"
 FILES = [
     "LICENSE","SECURITY.md","edge.proto","Cargo.toml","Cargo.lock","services/jetstream/Cargo.lock",
     "services/adr038/go.mod","services/adr038/go.sum","services/proofs/go.mod","services/proofs/go.sum",
-    "docs/operations.md","docs/protocol.md","docs/relay.md","docs/benchmarks.md",
+    "docs/linux.md","docs/operations.md","docs/protocol.md","docs/relay.md","docs/benchmarks.md",
     "examples/registry.json","examples/blocks.jsonl","examples/route.json","examples/public-sample.json",
     "examples/holder-sample.json",
     "config/chains.json","config/routes.json","config/provenance.json",
     "tools/dydx_dump.go","tools/r2-requirements.txt","tools/requirements.txt",
     *[f"tools/{i}.py" for i in (
         "address","audit_networks","broker_smoke","build_daemon","chain_lab","events","ibc_lab","ibc_sample","node","packet","proofs",
-        "packet_state","relay","replica","route","seed","self_relay","soak","storage","update_client","writer_backup")],
+        "packet_state","relay","relay_host","replica","route","seed","self_relay","soak","storage","update_client","writer_backup")],
     *[f"extension/src/{i}.ts" for i in ("cache","client","key","portfolio","readers","relay","schema","wire")],
     *[f"extension/tests/{i}.mjs" for i in ("chain","ibc-lab","ibc-sample","history-lab","evm-lab")],
     "deploy/jetstream/BLOCKS.json","deploy/jetstream/OBSERVATIONS.json",

@@ -157,11 +157,16 @@ def prepare(source, dest, packet, mode, signer, ack=None):
     return dict(chain_id=target.config["id"], network=target.network, message=msg)
 
 
-def unsigned(plan, fee, gas):
-    require(fee and gas and 0 < gas < 2**64, "specify a positive --gas-limit and --fee")
+def fee_amount(fee, gas):
+    require(isinstance(fee,str) and type(gas) is int and 0 < gas < 2**64,
+            "specify a positive --gas-limit and --fee")
     match = re.fullmatch(r"([1-9][0-9]{0,38})([a-zA-Z][a-zA-Z0-9/._:-]{2,127})", fee)
     require(match, "enter a positive fee in base units, for example 2500uatom")
-    amount = [{"denom": match[2], "amount": match[1]}]
+    return {"denom": match[2], "amount": match[1]}
+
+
+def unsigned(plan, fee, gas):
+    amount = [fee_amount(fee,gas)]
     return {"body": {"messages": [plan["message"]], "memo": "", "timeout_height": "0",
                      "extension_options": [], "non_critical_extension_options": []},
             "auth_info": {"signer_infos": [], "fee": {"amount": amount, "gas_limit": str(gas),

@@ -14,6 +14,8 @@ def package(root, output):
             "expected the built MV3 extension")
     require(manifest["side_panel"]["default_path"] == "sidepanel.html" and "sidePanel" in manifest["permissions"],
             "expected the built MV3 side panel")
+    require(("nativeMessaging" in manifest["permissions"]) == bool(config.get("relayHost")),
+            "local relay permission and configuration disagree")
     allowed = {"config.json", "key.wasm", "manifest.json", "popup.html", "sidepanel.html", "popup.css"}
     allowed.update(p.stem + ".js" for p in (root.parent / "src").glob("*.ts") if not p.name.endswith(".d.ts"))
     if config["proofs"]:

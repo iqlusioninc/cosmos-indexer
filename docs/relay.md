@@ -38,6 +38,38 @@ work=$(mktemp -d)
 
 Use your own synchronized nodes or explicitly trusted gateways. The signing chain's REST response supplies the root from its on-chain client. A dishonest endpoint can give you a false view of the route, client and proof root. Use independently checked endpoints, verify the transaction in a trusted signer and protect the local work directory.
 
+### Optional Linux helper for Chrome
+
+Build an extension with `WITH_RELAY_HOST=1` using the [deployment instructions](operations.md#regional-ingress-and-wallet) and your reviewed chain registry. This adds the [Chrome native messaging permission](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging). Other builds use the file workflow below. Check the extension ID on `chrome://extensions` after loading the unpacked build. Only grant access to an extension you trust.
+
+The helper uses `/usr/bin/python3` 3.11+ and the local `cosmos-verify`. Put both networks in a private endpoint file, for example a Hub and an Osmosis node on separate loopback ports.
+
+```json
+{
+  "cosmoshub-4": {"rpc":"http://127.0.0.1:26657","rest":"http://127.0.0.1:1317"},
+  "osmosis-1": {"rpc":"http://127.0.0.1:27657","rest":"http://127.0.0.1:2317"}
+}
+```
+
+Set `EXTENSION_ID` to that ID. The following builds a private copy in a new directory, then registers its manifest only for your Chrome user. Set `hosts` to `"$HOME/.config/chromium/NativeMessagingHosts"` for Chromium or the matching subdirectory of a custom user data directory. Use the same route catalog as your extension. Pass `--config DIRECTORY` to select your own `chains.json` and `routes.json`.
+
+```sh
+umask 077
+mkdir -p "$HOME/.local/share"
+helper="$HOME/.local/share/cosmos-indexer-relay"
+manifest=$(python3 tools/relay_host.py --out "$helper" --extension-id "$EXTENSION_ID" \
+  --endpoints my-endpoints.local.json --verifier "$(command -v cosmos-verify)") || exit 1
+hosts="$HOME/.config/google-chrome/NativeMessagingHosts"
+mkdir -p "$hosts"
+cp --no-clobber "$manifest" "$hosts/"
+```
+
+Open **Transfers → Prepare relay**. Pick receive or timeout for an in-flight packet. A recorded acknowledgement selects the return operation. Enter the relayer's **public address**, a fee in base units such as `2500uatom` and an explicit gas limit for the indicated chain. Check fees with that network first. Choose **Check proof and prepare**. The helper reads the configured nodes and checks the proof. It has no signing or broadcast operation. A node can observe the packet queries.
+
+Save `unsigned.json` and `plan.json`. Compare the message, route, fee, gas limit and signer before [signing locally](#4-sign-locally-and-review). The popup retains the plan while open. Load the signed file for separate review, simulation and broadcast. Recheck if another relayer acts first. If the client is behind, follow the [client update procedure](#if-the-counterparty-client-is-behind).
+
+To unregister, remove only `org.iqlusion.cosmos_indexer_relay.json` from that browser's `NativeMessagingHosts` directory. The helper is a copy. Rebuild in a fresh directory and review the new manifest before replacing a registration when updating binaries, endpoints, routes or extension ID.
+
 ## 2. Recover the packet
 
 Open **Transfers → Save packet references**. The action appears for sends in flight and destination acknowledgements that have not reached the source. Timed-out, refunded and already acknowledged packets have no export action. A cached status can be stale. Always confirm current eligibility with the planner. Keep the resulting file private. Set `JOURNEY` to its local path. The default generated route assumes local source RPC and REST ports 26657 and 1317 and destination ports 36657 and 11317. Override them with `--endpoints my-endpoints.local.json`, keyed by the full network names, each with `rpc` and `rest` fields. Use HTTPS or loopback.
@@ -195,6 +227,8 @@ Add `--osmosis /absolute/path/to/osmosisd` for a Gaia sender and an Osmosis rece
 To check the real popup in a source checkout with Zig 0.15.2 and Node.js 26, place `cosmos-header` on PATH and run `(cd extension && npm ci --ignore-scripts && ./node_modules/.bin/playwright install chromium --with-deps)`. Add `--browser` to the Python command. This compiles the proof engine for WebAssembly and installs an unpacked build in a temporary browser profile. The test supplies a local session for the two test chains. It clicks through packet downloads, imports the locally signed files, checks transaction details, simulates and broadcasts. The public identity service is outside this test.
 
 The browser exercise pins an early block hash from the lab's own node. It checks the later application header with a second node, then verifies the received voucher and the absence of a native balance at that same historical height. Finally the browser intercepts the downloaded proof, changes the claimed balance and requires the wallet to reject it. This test's witness runs on the same machine. Production deployments need independently trusted infrastructure.
+
+Use `--native` to enable the local helper in the disposable browser profile. The lab compares each browser plan and unsigned download to the CLI output, signs only the matching download with a disposable account and then follows the normal simulation and broadcast steps. Your browser profile is untouched.
 
 ## Test against two local chains
 

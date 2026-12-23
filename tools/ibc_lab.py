@@ -314,15 +314,17 @@ def start_indexer(root,stack,chains):
 
 class Wallet:
     """Compare the popup with a fresh independent SDK sync after each stage."""
-    def __init__(self, root, stack, browser):
+    def __init__(self, root, stack, browser, native=False):
         self.root = root
         self.browser = None
+        self.native = native
         if browser:
             api = endpoint(PORT)
             go_root = subprocess.check_output(["go","env","GOROOT"],text=True).strip()
             subprocess.run(["node","extension/build.mjs","--out-dir",root/"extension"],check=True,timeout=120,
                            env=dict(os.environ, EDGE_URL=api, CDN_URL=api, AUTH_URL=api, EDGE_BACKUP_URL="",
-                                    WITH_PROOFS="1",GOROOT=go_root,CHAIN_REGISTRY=str(root/"registry.json")))
+                                    WITH_PROOFS="1",WITH_RELAY_HOST="1" if native else "0",
+                                    GOROOT=go_root,CHAIN_REGISTRY=str(root/"registry.json")))
             proc = subprocess.Popen(["node","extension/tests/ibc-browser.mjs",root],
                                     stdin=subprocess.PIPE,stdout=subprocess.PIPE,start_new_session=True)
             self.browser = proc
@@ -375,7 +377,14 @@ def relay(wallet, action, target, record):
                     "--signer",target.relayer,"--fee",target.amount(3),"--gas-limit",str(GAS),
                     "--out",dest,"--config",root,"--endpoints",root/"endpoints.json"],
                    check=True,timeout=60)
-    signed = target.signed(dest/"unsigned.json")
+    unsigned = dest/"unsigned.json"
+    if wallet.native:
+        require(wallet("prepare",action)==dict(matched=True),"different browser plan")
+        download=dest/"browser-unsigned.json"
+        require(json.loads(download.read_bytes())==json.loads(unsigned.read_bytes()),
+                "browser and CLI signing inputs disagree")
+        unsigned=download
+    signed = target.signed(unsigned)
     value = target.cli("tx","encode",str(signed)).decode()
     base64.b64decode(value,validate=True)
     (dest/"signed.b64").write_text(value)
@@ -417,14 +426,14 @@ def verify_voucher(root, wallet, dest, received, bond):
     require(wallet("verify")==dict(verified=2,rejected=1),"unexpected proof result")
 
 
-def exercise(root, stack, gaiad, hermes, browser=False, osmosis=None):
+def exercise(root, stack, gaiad, hermes, browser=False, osmosis=None, native=False):
     chains = [Local(root/"0",stack,gaiad,0),
               Local(root/"1",stack,osmosis or gaiad,1,"osmosis" if osmosis else "gaia")]
     a,b = chains
     print("Starting local IBC test from",a.name,"to",b.name,flush=True)
     open_channel(root,hermes,chains)
     start_indexer(root,stack,chains)
-    wallet = Wallet(root,stack,browser)
+    wallet = Wallet(root,stack,browser,native)
     before = wallet("observe","initial")
     require(int(before["from"]) > 10000000 and before["to"] == "0","unexpected initial portfolio")
     sent,_,pending = transfer(wallet,a,b,7,1,240)
@@ -483,12 +492,14 @@ if __name__ == "__main__":
                         help="use the instrumented Osmosis binary on the receiving side")
     parser.add_argument("--browser",action="store_true",
                         help="from a source checkout, run the MV3 UI in a temporary Chromium profile")
+    parser.add_argument("--native",action="store_true",
+                        help="also generate and sign the popup download with a disposable local helper")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
         root = Path(tmp)
         try:
             exercise(root,stack,args.gaiad.resolve(strict=True),args.hermes.resolve(strict=True),
-                     args.browser,args.osmosis)
+                     args.browser or args.native,args.osmosis,args.native)
         except Exception:
             for log in sorted(root.glob("*/**/*.log")):
                 contents = log.read_text(errors="replace")
