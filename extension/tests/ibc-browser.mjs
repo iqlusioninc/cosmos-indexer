@@ -16,6 +16,7 @@ const config=data("extension/config.json");
 assert.equal(config.api,api);
 assert.equal(config.cdn,api);
 assert.equal(config.auth,api);
+assert.equal(config.proofs,true);
 assert.equal(config.chains[101].network,"ibclab-1");
 assert.equal(config.chains[102].network,"ibclab-2");
 const context=await chromium.launchPersistentContext(join(root,"browser"),{
@@ -118,6 +119,56 @@ async function submit(action){
   console.error("MV3 reviewed, simulated, broadcast and confirmed",action);
   return {hash};
 }
+async function verify(){
+  const {header,voucher,bond}=data("proof-input.json");
+  const address=data("addresses.json")[1];
+  const hits=[];
+  await balances(last);
+  await page.click("#verify summary");
+  await page.fill("#header",JSON.stringify(header));
+  const path=api+"/proofs/*";
+  let alter=false;
+  await page.route(path,async route=>{
+    const request=route.request();
+    const url=new URL(request.url());
+    assert.match(url.pathname,/^\/proofs\/[a-f0-9]{64}\.json$/);
+    assert.equal(url.search,"");
+    assert.equal(request.headers().authorization,undefined);
+    hits.push(url.pathname);
+    if(!alter)return route.continue();
+    const response=await route.fetch();
+    const proof=await response.json();
+    // Keep the key, height and IAVL proof, replace only the claimed amount.
+    proof.value=Buffer.from("9000000").toString("base64");
+    await route.fulfill({response,json:proof});
+  });
+  const claim=async (denom,amount)=>{
+    await page.fill("#owner",address);
+    await page.fill("#denom",denom);
+    assert.equal(await page.textContent("#verified"),"");
+    await page.click("#proof-form button");
+    await page.waitForFunction(()=>{
+      const text=document.querySelector("#verified").textContent;
+      return text.length>0 && !text.startsWith("Checking");
+    });
+    assert.equal(await page.inputValue("#owner"),"");
+    const result=await page.textContent("#verified");
+    if(alter)assert.equal(result,"ICS-23 proof rejected");
+    else assert.equal(result,"Verified "+header.network+" at state height "+(BigInt(header.height)-1n)+
+                      " · "+amount+" "+denom+" (base units)");
+  };
+  await claim(voucher,"7000000");
+  await claim(bond,"0");
+  alter=true;
+  await claim(voucher);
+  await page.unroute(path);
+  assert.equal(hits.length,3);
+  assert.equal(hits[0],hits[2]);
+  assert.notEqual(hits[0],hits[1]);
+  console.error("MV3 verified voucher membership and native absence at height",
+                Number(header.height)-1,"and rejected a changed CDN amount");
+  return {verified:2,rejected:1};
+}
 async function finish(){
   assert.deepEqual(errors,[]);
   assert.equal(calls.length,6);
@@ -138,7 +189,8 @@ try{
   for await (const line of createInterface({input:process.stdin})){
     const {args,control}=JSON.parse(line);
     const done=args[0]==="finish";
-    const result=done?await finish():args[0]==="observe"?await observe(args,control):await submit(args[1]);
+    const result=done?await finish():args[0]==="observe"?await observe(args,control):
+      args[0]==="verify"?await verify():await submit(args[1]);
     assert.deepEqual(errors,[]);
     console.log(JSON.stringify(result));
     if(done)break;

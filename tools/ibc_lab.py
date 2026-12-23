@@ -21,6 +21,7 @@ from broker_smoke import call, eventually, start_cluster, stop
 from chain_lab import Chain, EDGE, ORIGIN, PORT, STREAM
 import node
 from packet import Endpoint, timestamp_ns, unsigned
+from proofs import seal_balance
 from replica import recover
 from storage import Directory, canonical, publish, require, run
 from update_client import prepare_update
@@ -230,6 +231,9 @@ trust_threshold = '1/3'
 def start_indexer(root,stack,chains):
     entries, exports = [], []
     for idx,chain in enumerate(chains):
+        # Pin an early block from our own disposable node before the indexer
+        # starts. The later root must come from a verified light-client header.
+        chain.anchor = json.loads((chain.spool/f"{4:020d}.json").read_bytes())["hash"]
         _, data = chain.seed_data()
         exports.append(data)
         configure(chain.home/"config",chain.index)
@@ -280,9 +284,10 @@ class Wallet:
         self.browser = None
         if browser:
             api = endpoint(PORT)
+            go_root = subprocess.check_output(["go","env","GOROOT"],text=True).strip()
             subprocess.run(["node","extension/build.mjs","--out-dir",root/"extension"],check=True,timeout=120,
                            env=dict(os.environ, EDGE_URL=api, CDN_URL=api, AUTH_URL=api, EDGE_BACKUP_URL="",
-                                    WITH_PROOFS="0",CHAIN_REGISTRY=str(root/"registry.json")))
+                                    WITH_PROOFS="1",GOROOT=go_root,CHAIN_REGISTRY=str(root/"registry.json")))
             proc = subprocess.Popen(["node","extension/tests/ibc-browser.mjs",root],
                                     stdin=subprocess.PIPE,stdout=subprocess.PIPE,start_new_session=True)
             self.browser = proc
@@ -348,6 +353,24 @@ def transfer(wallet, sender, destination, coins, seq, lifetime):
     return h,deadline,wallet_state
 
 
+def verify_voucher(root, wallet, dest, received, bond):
+    height = received+1
+    rpc = dest.nodes["rpc"]
+    eventually(lambda: dest.height(True) > height, 60)
+    header = json.loads(subprocess.check_output(["cosmos-header","-chain",dest.network,
+        "-primary",rpc,"-witness",endpoint(dest.witness),"-trust-period","15m",
+        "-trust-height","4","-trust-hash",dest.anchor,"-height",str(height)],timeout=95))
+    require(header["network"]==dest.network and int(header["height"])==height, "wrong proof header")
+    trace = f"transfer/{CHANNEL}/{bond}".encode()
+    voucher = "ibc/"+hashlib.sha256(trace).hexdigest().upper()
+    raw = decode(dest.owner,dest.hrp)
+    # The receiving account has only the voucher and no native STAKE.
+    for denom, absent in [(voucher, False),(dest.bond, True)]:
+        seal_balance(rpc,header,raw,denom,root/"archive",absent)
+    (root/"proof-input.json").write_bytes(canonical(dict(header=header,voucher=voucher,bond=dest.bond)))
+    require(wallet("verify")==dict(verified=2,rejected=1),"unexpected proof result")
+
+
 def exercise(root, stack, gaiad, hermes, browser=False):
     chains = [Local(root/str(i),stack,gaiad,i) for i in range(2)]
     a,b = chains
@@ -385,6 +408,8 @@ def exercise(root, stack, gaiad, hermes, browser=False):
             and refunded["uid"]==pending["uid"] and refunded["ref"] is None,
             "expected a single committed source refund")
     print("3 STAKE timeout refund committed, destination unchanged",flush=True)
+    if browser:
+        verify_voucher(root,wallet,b,received,a.bond)
     wallet.finish()
 
 

@@ -58,3 +58,4 @@ footer {color:var(--muted);padding:15px 18px;font-size:11px;letter-spacing:.15px
 details {margin-top:16px}
 summary {cursor:pointer;font-weight:600;color:var(--teal);font-size:13px}
 #list details {margin:6px 0 12px} #list details small {margin:6px 0} #list summary {font-size:12px}
+#verified {overflow-wrap:anywhere;font-size:13px;line-height:1.45}

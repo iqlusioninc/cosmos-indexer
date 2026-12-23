@@ -22,6 +22,7 @@ type Review={chain:number;tx:Uint8Array;effects:Map<string,bigint>;gas:bigint;ha
 let reviewed:Review|undefined;
 let submission:{chain:number;hash:string}|undefined;
 let revision=0;
+let proofAttempt=new AbortController();
 const pages=new Map<string,HistoryBucket>();
 
 function notice(message:string){
@@ -207,12 +208,18 @@ function render(p:Portfolio,fresh:boolean){
   }
 }
 function stop(){
+  clearProof();
   active.abort();
   active=new AbortController();
   revision++;
   reviewed=undefined;
   $("simulation").hidden=true;
   $("send").hidden=true;
+}
+function clearProof(){
+  proofAttempt.abort();
+  proofAttempt=new AbortController();
+  $("verified").textContent="";
 }
 function start(){
   stop();
@@ -426,9 +433,12 @@ async function main(){
     $("connect").textContent=page==="relay"?"Relay access":"Connect";
     if(wallet)render(wallet,$("live").dataset.fresh==="yes");
   };
+  $("proof-form").oninput=clearProof;
   $("proof-form").onsubmit=event=>{
     event.preventDefault();
-    $("verified").textContent="";
+    clearProof();
+    const signal=proofAttempt.signal;
+    $("verified").textContent="Checking historical proof…";
     void (async()=>{
       check(wallet,"Wallet missing");
       const header=JSON.parse($<HTMLTextAreaElement>("header").value);
@@ -436,9 +446,12 @@ async function main(){
       const owner=$<HTMLTextAreaElement>("owner");
       const address=owner.value.trim();
       owner.value="";
-      const amount=await verifyBalance(config,wallet,header,address,denom,active.signal);
-      $("verified").textContent="Verified at state height "+(BigInt(header.height)-1n)+" · "+amount+" "+denom+" (base units)";
-    })().catch(report);
+      const amount=await verifyBalance(config,wallet,header,address,denom,signal);
+      if(!signal.aborted)$("verified").textContent="Verified "+header.network+" at state height "+
+        (BigInt(header.height)-1n)+" · "+amount+" "+denom+" (base units)";
+    })().catch(e=>{
+      if(!signal.aborted)$("verified").textContent=e instanceof Error?e.message:"Unable to verify proof";
+    });
   };
   loadLocal("plan");loadLocal("signed");
   $("review").onsubmit=event=>{event.preventDefault();void review().catch(relayError);};

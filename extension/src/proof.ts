@@ -2,7 +2,7 @@
 // proof bytes but cannot select the root, store, key, or claimed amount.
 import {check,hex,unhex} from "./wire.ts";
 import {hasher,rawAddress} from "./key.ts";
-import type {Config} from "./client.ts";
+import {bytes,type Config} from "./client.ts";
 import type {Portfolio} from "./portfolio.ts";
 
 export interface Header{network:string; height:string; app_hash:string;}
@@ -48,7 +48,9 @@ export function verifyProof(verify:Verifier,header:Header,key:Uint8Array,proof:P
 export async function verifyBalance(config:Config,p:Portfolio,header:Header,address:string,denom:string,signal:AbortSignal){
   check(config.proofs && !p.profile.privateMode,"Verification unavailable in this mode");
   const chain=Object.values(config.chains).find(c=>c.network===header.network);
-  check(chain && /^[1-9]\d{0,18}$/.test(header.height) && BigInt(header.height)>1n,"Invalid pinned header");
+  check(chain && typeof header.height==="string" && /^[1-9]\d{0,18}$/.test(header.height) &&
+    BigInt(header.height)>1n && typeof header.app_hash==="string" && /^[a-f0-9]{64}$/i.test(header.app_hash),
+    "Invalid pinned header");
   check(/^[!-~]{1,256}$/.test(denom),"Invalid raw denomination");
   const raw=rawAddress(address);
   const derive=await hasher();
@@ -60,6 +62,7 @@ export async function verifyBalance(config:Config,p:Portfolio,header:Header,addr
   const response=await fetch(config.cdn+"/proofs/"+id+".json",
     {signal:AbortSignal.any([signal,AbortSignal.timeout(10000)]),redirect:"error",credentials:"omit"});
   check(response.ok,"Proof unavailable at this height");
-  const proof:Proof=await response.json();
+  const proof:Proof=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(await bytes(response,524288)));
+  signal.throwIfAborted();
   return verifyProof(verify,header,key,proof);
 }

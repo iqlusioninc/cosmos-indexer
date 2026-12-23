@@ -16,7 +16,7 @@ export interface Config {
 
 export type Authorize=(scope:"read"|"relay")=>Promise<Record<string,string>>;
 
-async function bytes(response:Response,limit=8*1024*1024):Promise<Uint8Array>{
+export async function bytes(response:Response,limit=8*1024*1024):Promise<Uint8Array>{
   check(response.ok && response.body,"HTTP "+response.status);
   const reader=response.body.getReader();
   const pieces:Uint8Array[]=[];

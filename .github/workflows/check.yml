@@ -204,7 +204,7 @@ jobs:
           echo "3582136824ac1984c8884b310c63940a1489f091fa45faca38ed80e5dfe7d51b  $RUNNER_TEMP/hermes.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/hermes.tar.gz" -C "$RUNNER_TEMP" hermes
           mkdir -p target/relay
-          for cmd in verify update; do
+          for cmd in verify header update; do
             (cd services/proofs && go build -mod=readonly -trimpath -o "../../target/relay/cosmos-$cmd" "./cmd/$cmd")
           done
           export PATH="$PWD/target/relay:$PATH"

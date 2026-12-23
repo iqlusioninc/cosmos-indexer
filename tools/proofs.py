@@ -87,6 +87,17 @@ def object_id(header, store, key):
                                      str(header["height"]), store, key.hex()])).hexdigest()
 
 
+def seal_balance(rpc, header, raw, denom, root, absent=False):
+    require(len(raw) in (20, 32) and 1 <= len(denom) <= 256, "invalid address or denom")
+    key = bytes([2, len(raw)]) + raw + denom.encode("ascii")
+    result = fetch(rpc, header, "bank", key, absent)
+    file = root / "proofs" / (object_id(header, "bank", key) + ".json")
+    file.parent.mkdir(parents=True, exist_ok=True)
+    with file.open("xb") as output:
+        output.write(canonical(result))
+    return file
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("header", type=argparse.FileType())
@@ -97,13 +108,7 @@ def main():
     args = parser.parse_args()
     header = json.load(args.header)
     raw = bytes.fromhex(os.environ["PROOF_ADDRESS_HEX"])
-    require(len(raw) in (20, 32) and 1 <= len(args.denom) <= 256, "invalid address or denom")
-    key = bytes([2, len(raw)]) + raw + args.denom.encode("ascii")
-    result = fetch(args.rpc, header, "bank", key, args.absent)
-    file = args.root / "proofs" / (object_id(header, "bank", key) + ".json")
-    file.parent.mkdir(parents=True, exist_ok=True)
-    with file.open("xb") as output:
-        output.write(canonical(result))
+    file = seal_balance(args.rpc, header, raw, args.denom, args.root, args.absent)
     print(file.name)
 
 

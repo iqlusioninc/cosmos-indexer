@@ -45,7 +45,7 @@ const proofs = process.env.WITH_PROOFS==="1";
 if(proofs){
   const goRoot=process.env.GOROOT;
   if(!goRoot)throw new Error("Set GOROOT to the directory returned by go env GOROOT");
-  execFileSync("go",["build","-trimpath","-o",resolve(dist,"proof.wasm"),"./cmd/wasm"],
+  execFileSync("go",["build","-mod=readonly","-trimpath","-o",resolve(dist,"proof.wasm"),"./cmd/wasm"],
     {cwd:"../services/proofs",env:{...process.env,GOOS:"js",GOARCH:"wasm"},stdio:"inherit"});
   cpSync(resolve(goRoot,"lib/wasm/wasm_exec.js"),resolve(dist,"wasm_exec.js"));
 }

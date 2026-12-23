@@ -182,6 +182,7 @@ impl Demo {
 pub(super) fn local_objects(router: Router, root: PathBuf) -> Router {
     let history = root.join("history");
     let denoms = root.join("denoms");
+    let proofs = root.join("proofs");
     router
         .route(
             "/denoms/{file}",
@@ -197,7 +198,7 @@ pub(super) fn local_objects(router: Router, root: PathBuf) -> Router {
                     {
                         return Err(Code::BAD_REQUEST);
                     }
-                    public_file(denoms, file, None).await
+                    public_file(denoms, file, None, "application/x-protobuf").await
                 },
             ),
         )
@@ -210,7 +211,22 @@ pub(super) fn local_objects(router: Router, root: PathBuf) -> Router {
                         return Err(Code::BAD_REQUEST);
                     }
                     let expected = hex::decode(hash).map_err(|_| Code::BAD_REQUEST)?;
-                    public_file(history, file, Some(expected)).await
+                    public_file(history, file, Some(expected), "application/x-protobuf").await
+                },
+            ),
+        )
+        .route(
+            "/proofs/{file}",
+            get(
+                move |axum::extract::Path(file): axum::extract::Path<String>| async move {
+                    // The name hashes the lookup tuple. The wallet verifies the
+                    // contents against a separately pinned application root.
+                    let id = file.strip_suffix(".json").ok_or(Code::BAD_REQUEST)?;
+                    if id.len() != 64 || !id.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+                    {
+                        return Err(Code::BAD_REQUEST);
+                    }
+                    public_file(proofs, file, None, "application/json").await
                 },
             ),
         )
@@ -220,6 +236,7 @@ async fn public_file(
     dir: PathBuf,
     file: String,
     digest: Option<Vec<u8>>,
+    media: &'static str,
 ) -> Result<impl IntoResponse, Code> {
     let body = tokio::task::spawn_blocking(move || {
         let path = dir.join(file);
@@ -238,7 +255,7 @@ async fn public_file(
     // A fresh lab can reuse a dictionary version from a prior invocation.
     Ok((
         [
-            (header::CONTENT_TYPE, "application/x-protobuf"),
+            (header::CONTENT_TYPE, media),
             (header::CACHE_CONTROL, "no-store"),
         ],
         body,
@@ -297,6 +314,8 @@ async fn demo_roundtrip() -> Result<()> {
         "/denoms/v01.pb",
         "/history/index.pb",
         "/history/%2E%2E%2Fsecret",
+        "/proofs/index.json",
+        "/proofs/%2E%2E%2Fsecret",
     ] {
         assert!(
             router
@@ -307,6 +326,23 @@ async fn demo_roundtrip() -> Result<()> {
                 .is_client_error()
         );
     }
+    let proof_dir = d.archive.join("proofs");
+    std::fs::create_dir_all(&proof_dir)?;
+    let name = format!("{}.json", "a".repeat(64));
+    let url = format!("/proofs/{name}");
+    let object = proof_dir.join(&name);
+    std::fs::write(&object, b"{}")?;
+    let get_proof = || {
+        router
+            .clone()
+            .oneshot(Request::get(&url).body(Body::empty()).unwrap())
+    };
+    let reply = get_proof().await?;
+    assert_eq!(reply.status(), 200);
+    assert_eq!(reply.headers()[header::CONTENT_TYPE], "application/json");
+    std::fs::remove_file(&object)?;
+    std::os::unix::fs::symlink(d.archive.join("denoms/v1.pb"), object)?;
+    assert_eq!(get_proof().await?.status(), 404);
     let mut q = SyncRequest {
         addr_keys: vec![
             state::address(118, &[17; 20])?,
