@@ -13,11 +13,12 @@ fn prefixed(address: &[u8]) -> Vec<u8> {
     [&[address.len() as u8][..], address].concat()
 }
 
+pub(super) fn balance_key(owner: &[u8], denom: &str) -> Vec<u8> {
+    [&[2][..], &prefixed(owner), denom.as_bytes()].concat()
+}
+
 fn bank_key(owner: &[u8], denom: &str, keys: &mut Keys) {
-    keys.insert((
-        "bank",
-        [&[2][..], &prefixed(owner), denom.as_bytes()].concat(),
-    ));
+    keys.insert(("bank", balance_key(owner, denom)));
 }
 
 fn bank(chain: &Chain, event: &Event, who: &str, keys: &mut Keys) -> Result<()> {

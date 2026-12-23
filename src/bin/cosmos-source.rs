@@ -13,6 +13,21 @@ use std::{
 #[tokio::main]
 async fn main() -> Result<()> {
     let mode = args().nth(1).unwrap_or_default();
+    if mode == "audit-ibc" {
+        let values: Vec<_> = args().skip(2).collect();
+        let (path, params) = values
+            .split_first()
+            .ok_or_else(|| anyhow::anyhow!("expected audit-ibc REGISTRY ..."))?;
+        let report = audit_block::ibc::check(
+            Registry::load(Path::new(path))?,
+            &var("SOURCE_RPC")?,
+            &var("DESTINATION_RPC")?,
+            params,
+        )
+        .await?;
+        println!("{}", serde_json::to_string(&report)?);
+        return Ok(());
+    }
     if mode == "audit-block" {
         ensure!(
             (4..=5).contains(&args().len()),
@@ -80,6 +95,8 @@ async fn main() -> Result<()> {
         }
         "evm" => external::evm(var("CCTP_DOMAIN")?.parse()?, &spool, start, &url, &ws).await,
         "solana" => external::solana(&spool, start, &url, &ws).await,
-        _ => anyhow::bail!("expected comet | evm | solana | iris | audit-cctp | audit-block"),
+        _ => anyhow::bail!(
+            "expected comet | evm | solana | iris | audit-cctp | audit-block | audit-ibc"
+        ),
     }
 }

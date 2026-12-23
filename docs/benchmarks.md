@@ -35,6 +35,8 @@ Choose CPUs in your allowed set. Reserve at least 40 GiB of temporary storage. F
 
 ## Effect of recent history
 
+The layout 3 repeat with 122,499,136 unsealed summaries occupied 15,767,232,512 bytes. A full portfolio read with history took 13.71 µs p50 and 27.76 µs p99. The local checkpoint was 8,665,630,318 bytes and took 38.62 s to create. Restore took 8.58 s from the compressed file and 11.14 s through the signed directory-store path. The smaller database still needs more memory headroom than the balance-only run, and its compressed size remains dominated by transaction history.
+
 On the same host and CPU affinity, `BENCH_PROFILE=wallet` at 5 million accounts generated 125 million varying balances, sorted hashed address keys and 0–49 unsealed transaction summaries per wallet. The 122,499,136 summaries have pseudorandom 32-byte transaction hashes. This is a synthetic high-occupancy workload. It does not estimate how many actual users transact on every chain.
 
 | Metric | Varied balances | Same balances with recent history |

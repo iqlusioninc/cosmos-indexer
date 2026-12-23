@@ -17,6 +17,8 @@ use serde::Serialize;
 
 const SAMPLE: usize = 2;
 
+pub mod ibc;
+
 #[derive(Serialize)]
 pub struct Report {
     pub chain_id: u32,
@@ -144,8 +146,8 @@ impl Observation {
             "reader returned a different block"
         );
         let mut value = None;
-        for c in &view.chains {
-            ensure!(c.chain_id == chain_id && c.addr_key == self.account);
+        for c in view.chains.iter().filter(|c| c.chain_id == chain_id) {
+            ensure!(c.addr_key == self.account);
             for coin in &c.balances {
                 let meta = view
                     .denoms
@@ -200,14 +202,7 @@ fn select_height(
     Ok((height, legacy))
 }
 
-pub async fn check(
-    mut registry: Registry,
-    id: u32,
-    requested: Option<u64>,
-    url: &str,
-    grpc: Option<&Node>,
-    encoding: Option<&str>,
-) -> Result<Report> {
+fn for_sample(registry: &mut Registry, id: u32) -> Result<Chain> {
     let chain = registry
         .chains
         .iter_mut()
@@ -221,7 +216,62 @@ pub async fn check(
         chain.comet_staking = false;
     }
     chain.contracts.clear();
-    let chain = chain.clone();
+    Ok(chain.clone())
+}
+
+struct Replay {
+    writer: Origin,
+    reader: Db,
+    seq: u64,
+    // Drop the databases before removing their private directory.
+    _tmp: tempfile::TempDir,
+}
+
+impl Replay {
+    fn open(registry: Registry) -> Result<Self> {
+        let tmp = tempfile::tempdir()?;
+        Ok(Self {
+            writer: Origin::open(
+                &tmp.path().join("origin"),
+                registry,
+                tmp.path().join("archive"),
+            )?,
+            reader: Db::open(&tmp.path().join("reader"))?,
+            seq: 0,
+            _tmp: tmp,
+        })
+    }
+
+    fn commit(&mut self, mut block: Block, samples: &[Observation]) -> Result<usize> {
+        let (id, h) = (block.chain_id, block.height);
+        block
+            .changes
+            .extend(samples.iter().map(|s| s.change.clone()));
+        let seq = self.seq + 1;
+        let frame = self
+            .writer
+            .prepare(seq, Input::Block(block))?
+            .context("missing frame")?;
+        let payload = replication::stamp(seq, &frame.encode_to_vec())?;
+        state::apply(&self.reader, BlockFrame::decode(&payload[..])?)?;
+        self.writer.confirm(seq)?;
+        for row in samples {
+            row.verify(&self.reader, id, h)?;
+        }
+        self.seq = seq;
+        Ok(frame.journeys.len())
+    }
+}
+
+pub async fn check(
+    mut registry: Registry,
+    id: u32,
+    requested: Option<u64>,
+    url: &str,
+    grpc: Option<&Node>,
+    encoding: Option<&str>,
+) -> Result<Report> {
+    let chain = for_sample(&mut registry, id)?;
     let source = Source {
         http: rpc::http()?,
         url,
@@ -257,32 +307,16 @@ pub async fn check(
     });
     keys.truncate(SAMPLE);
     report.bank_keys_sampled = keys.len();
-    let tmp = tempfile::tempdir()?;
-    let writer = Origin::open(
-        &tmp.path().join("origin"),
-        registry,
-        tmp.path().join("archive"),
-    )?;
-    let db = Db::open(&tmp.path().join("reader"))?;
-    for (seq, mut block) in [(1, previous), (2, latest)] {
+    let mut replay = Replay::open(registry)?;
+    for block in [previous, latest] {
         let h = block.height;
         let mut samples = vec![];
         for key in &keys {
             let row = Observation::read(&source, &chain, h, key).await?;
-            block.changes.push(row.change.clone());
             samples.push(row);
         }
-        let frame = writer
-            .prepare(seq, Input::Block(block))?
-            .context("missing frame")?;
-        report.journey_updates += frame.journeys.len();
-        let payload = replication::stamp(seq, &frame.encode_to_vec())?;
-        state::apply(&db, BlockFrame::decode(&payload[..])?)?;
-        writer.confirm(seq)?;
-        for row in samples {
-            row.verify(&db, id, h)?;
-            report.balance_comparisons += 1;
-        }
+        report.journey_updates += replay.commit(block, &samples)?;
+        report.balance_comparisons += samples.len();
     }
     Ok(report)
 }

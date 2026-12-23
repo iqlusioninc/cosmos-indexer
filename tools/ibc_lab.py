@@ -18,7 +18,7 @@ import time
 
 from address import decode
 from broker_smoke import call, eventually, start_cluster, stop
-from chain_lab import Chain, EDGE, ORIGIN, PORT, STREAM
+from chain_lab import Chain, EDGE, ORIGIN, PORT, SOURCE, STREAM
 import node
 from packet import Endpoint, timestamp_ns, unsigned
 from proofs import seal_balance
@@ -387,11 +387,21 @@ def exercise(root, stack, gaiad, hermes, browser=False):
     require(credited["to"]=="7000000" and credited["ref"]["ack"]["height"]==str(received),
             "incorrect destination balance or ack reference")
     a.update(b,received)
-    relay(wallet,"ack",a,credited["ref"])
+    acknowledged = relay(wallet,"ack",a,credited["ref"])
     finished = wallet("observe","1","COMPLETED","yes")
     require(finished["to"]=="7000000" and finished["ref"] is None and
             pending["uid"]==credited["uid"]==finished["uid"], "duplicate or unacknowledged journey")
     print("7 STAKE delivered exactly once, acknowledged under one wallet journey",flush=True)
+    eventually(lambda: a.height() > acknowledged)
+    check = json.loads(subprocess.check_output(
+        [SOURCE, "audit-ibc", root/"registry.json", str(a.id), CHANNEL, CHANNEL, "1",
+         str(sent),str(received),str(acknowledged)],
+        env=dict(PATH=os.environ["PATH"], HOME=str(root), NO_PROXY="127.0.0.1,localhost",
+                 SOURCE_RPC=endpoint(a.rpc_port), DESTINATION_RPC=endpoint(b.rpc_port)),
+        timeout=60))
+    require(check["credit_matches"] and check["wallet_checks"] == 6
+            and check["blocks"] == acknowledged - sent + 3, "incomplete IBC audit")
+    print("Isolated IBC replay verified",check,flush=True)
 
     # Withhold a second receive, prove non-receipt after expiration, then
     # check the actual bank refund. Relayer fees use a separate signer.

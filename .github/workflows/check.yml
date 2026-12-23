@@ -67,6 +67,13 @@ jobs:
         if: contains(github.event.head_commit.message, '[networks]')
         timeout-minutes: 30
         run: python3 tools/audit_networks.py --directory --report-only
+      - name: Reconcile a recent public Hub to Osmosis packet against committed balances
+        if: contains(github.event.head_commit.message, '[ibc-mainnet]')
+        timeout-minutes: 5
+        env:
+          SOURCE_RPC: https://rpc.cosmos.directory/cosmoshub
+          DESTINATION_RPC: https://rpc.cosmos.directory/osmosis
+        run: python3 tools/ibc_sample.py 1 channel-141
       - name: Read full portfolios during writes and active SSE subscriptions
         run: |
           ulimit -Sn 4096

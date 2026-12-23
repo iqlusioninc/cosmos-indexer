@@ -137,6 +137,25 @@ python3 tools/update_client.py "$work/route.json" destination "$CLIENT_ID" "$PRO
 
 The helper checks the trusted next validator hash and the later signed header with the witness. Review, sign and submit this separate [client update](https://github.com/cosmos/ibc-go/blob/main/modules/light-clients/07-tendermint/update.go) with the chain CLI. The popup deliberately accepts only packet operations. After inclusion, rebuild the packet proof, refresh account sequence and sign again. Expired or frozen clients need chain-specific recovery procedures.
 
+## Check a completed delivery
+
+For a read-only check from the source tree, build `cosmos-source` and set `SOURCE_RPC` and `DESTINATION_RPC` to trusted CometBFT endpoints. The [Linux indexer bundle](linux.md) also includes the checker. Use `bin/cosmos-source` for the executable or pass `--bin bin/cosmos-source` to the search tool in that bundle.
+
+```sh
+python3 tools/ibc_sample.py 1 channel-141
+```
+
+This example selects a recent plain Hub to Osmosis delivery. The [route catalog](../config/routes.json) supplies the channels. The transaction search uses the latest 2,000 heights on each node, considers at most three acknowledgement candidates and skips memos. Add `--sequence NUMBER` to select a particular recent packet. The search step requires transaction indexes.
+
+If you already know the heights, skip the search. The following command also works when transaction indexing is disabled. The heights refer to the send on the Hub, receipt on Osmosis and acknowledgement on the Hub, in that order.
+
+```sh
+target/debug/cosmos-source audit-ibc config/chains.json 1 channel-141 channel-0 \
+  "$SEQUENCE" "$SEND_HEIGHT" "$RECEIVE_HEIGHT" "$ACK_HEIGHT"
+```
+
+The checker decodes the actual committed blocks and transaction results, replaying the complete source interval and two destination blocks in a temporary reader. It checks the packet bytes, sender and recipient wallet views, receipt reference and final acknowledgement. It compares the bank KV values before and after the receipt with SDK Balance queries at the same heights. A plain success must credit exactly the packet amount. A transaction that spends that credit immediately or another transfer to the same recipient in the same block may fail this test. Use a packet acknowledged within 64 source blocks with a synchronous successful acknowledgement. These checks rely on trusted RPC responses and do not sign or relay anything.
+
 ## Relay between running Gaia networks
 
 Use the extracted Linux operator package, [Gaia v29.2.1](https://github.com/cosmos/gaia/releases/tag/v29.2.1), [Hermes v1.13.3](https://github.com/informalsystems/hermes/releases/tag/v1.13.3) and the local pipeline dependencies listed in the package README. Keep the node and relayer outside any production home. From the extracted directory run
