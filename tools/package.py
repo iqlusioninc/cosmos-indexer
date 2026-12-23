@@ -12,7 +12,9 @@ def package(root, output):
     config = json.loads((root / "config.json").read_bytes())
     require(manifest["manifest_version"] == 3 and manifest["action"]["default_popup"] == "popup.html",
             "expected the built MV3 extension")
-    allowed = {"config.json", "key.wasm", "manifest.json", "popup.html", "popup.css"}
+    require(manifest["side_panel"]["default_path"] == "sidepanel.html" and "sidePanel" in manifest["permissions"],
+            "expected the built MV3 side panel")
+    allowed = {"config.json", "key.wasm", "manifest.json", "popup.html", "sidepanel.html", "popup.css"}
     allowed.update(p.stem + ".js" for p in (root.parent / "src").glob("*.ts") if not p.name.endswith(".d.ts"))
     if config["proofs"]:
         allowed.update(("wasm_exec.js","proof.wasm"))

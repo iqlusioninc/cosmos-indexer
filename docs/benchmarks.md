@@ -2,6 +2,8 @@
 
 ## Local measurements
 
+The current reader export appends sorted rows from one consistent LMDB read transaction to a clean database. It leaves the writer's private tables behind. This [implementation](../src/db.rs) reduced a 5 million-account checkpoint with 125 million varied balances to **1,204,922,066 bytes**. On four logical CPUs (4–7) of the development host below, the live database occupied 3,520,012,288 bytes. Loading took 215.4 s and lookups took 6.50 µs p50 and 16.63 µs p99. Export took 8.11 s. Local direct I/O restore took 1.34 s and signed directory restore took 1.54 s. The restored database occupied 2,109,370,368 bytes. The host also ran a replay on separate cores. The smaller [hosted runner](#tcp-and-browser-measurements) had slower storage.
+
 On December 23 the [packed balance format](protocol.md#lmdb-and-immutable-objects) reduced the varied 5 million-account, 125 million-balance database from 10,425,212,928 to 3,520,012,288 bytes. Loading took 217.23 s on four logical CPUs of the same development host. Local lookups measured 6.46 µs p50 and 16.32 µs p99. A full response was 1,106 bytes. The 2,124,772,091-byte checkpoint took 9.14 s to create and 2.27 s to restore from a local file with direct I/O. This run omitted recent history, network transport and tail replay. The new reader also restored the earlier signed 22.65 GB wallet database in 11.22 s from a local directory and kept its original layout and sequence 25,000.
 
 These are two development runs on 2026-12-22. Both used an Intel Xeon Gold 6334 Linux x86-64 host with about 125 GiB of RAM, CPU affinity restricted to logical CPUs 0–3 and the release profile. The second run followed changes to integer encoding. Filesystem caching, background load and build revisions can change tails. Neither run imposed a 16 GiB memory limit.
@@ -34,6 +36,8 @@ STREAMS=50000 taskset -c 0-3 cargo test --locked --release \
 Choose CPUs in your allowed set. Reserve at least 40 GiB of temporary storage. For a smoke run use `ACCOUNTS=10000` and omit `BENCH_CHECKPOINT`. Measure a real checkpoint from request start until `/healthz` becomes ready. Retain download, verification, decompression, tail size, replay time and total wall time separately.
 
 ## Effect of recent history
+
+Using the same 122,499,136 summaries as the layout 3 test below, the sorted reader export produced a 13,239,713,792-byte database and a **7,725,107,385-byte** compressed checkpoint. Publication to a local directory with an Ed25519 signature took 76.12 s. Verified restore to sequence 25,000 took 9.29 s. That leaves little time for a download and tail replay on a 15 s budget. Transferring those compressed bytes alone within 15 s requires over 4.1 Gbit/s before protocol overhead. Allow space for staging and the previous checkpoint during replacement.
 
 The layout 3 repeat with 122,499,136 unsealed summaries occupied 15,767,232,512 bytes. A full portfolio read with history took 13.71 µs p50 and 27.76 µs p99. The local checkpoint was 8,665,630,318 bytes and took 38.62 s to create. Restore took 8.58 s from the compressed file and 11.14 s through the signed directory-store path. The smaller database still needs more memory headroom than the balance-only run, and its compressed size remains dominated by transaction history.
 
@@ -72,6 +76,10 @@ time EDGE_DB="$work/cold" EDGE_CHECKPOINT_WORKERS=4 \
 ```
 
 ## TCP and browser measurements
+
+The [sorted export run on four vCPUs and 16 GB RAM](https://github.com/iqlusioninc/cosmos-indexer/actions/runs/51222135681/job/158214517155) loaded five million accounts across 25 chains, with varied balances and no history. It exported the 1.20 GB checkpoint in 20.65 s and restored it from **local disk in 10.08 s**. An [earlier run with the same balance layout](https://github.com/iqlusioninc/cosmos-indexer/actions/runs/51220051834/job/158207575600) took 16.91 s to restore the 2.12 GB checkpoint. Both exclude object storage, broker replay and health admission.
+
+All **50,000** loopback streams stayed up for the minute after the 40.93 s ramp. All 500 subscribers following a shared balance got updates. At 999.8 mutations/s, 28,356 complete local reads took **8.12 µs p50 and 18.85 µs p99**. The independent HTTP client measured 0.76 ms p50 and 5.27 ms p99 across 1,200 requests. The client sharing the subscriber event loop measured 8.20 ms p50 and 21.99 ms p99 across 100 requests. Peak resident memory reported by the timing utility was 4,488,712 KiB.
 
 Use the [mixed benchmark](../src/tests/mixed.rs) to run the HTTP server, a 1,000-balance-updates-per-second writer and an independent LMDB reader on one machine. The client uses Node 26 and shares that machine. All subscriptions select actual synthetic accounts. The writer updates a shared account observed by 1% of streams and 99 additional accounts every 100 ms, rotating through 25 chains. A separate sampler times random complete reads only when every subscription is open. The Node load process issues 100 full HTTP requests and validates all 25 chains. Those HTTP times include client scheduling. New runs add a concurrent worker issuing 20 requests per second with its own event loop. Compare the `independent` sample against the subscriber loop and the server's `cosmos_edge_sync_seconds` histogram. The test also requires zero staking rescans for this balance-only workload.
 
@@ -153,6 +161,8 @@ The [two-reader run](https://github.com/iqlusioninc/cosmos-indexer/actions/runs/
 
 ## Node and recovery tests
 
+The [second public sample](results/networks-51222135681.jsonl) retried 13 networks with [individual public RPC endpoints](../examples/public-sample.json). Six supplied 24 more matching bank comparisons. Across the two samples, **92 comparisons matched across 23 networks**. The second pass also had three blocks without bank activity, two HTTP errors, one invalid response and one unsuccessful replay. The [job log](https://github.com/iqlusioninc/cosmos-indexer/actions/runs/51222135681/job/158214517662) includes a separate unsuccessful packet search. These are small compatibility checks. They do not qualify an adapter for production.
+
 A [public Hub sample](https://github.com/iqlusioninc/cosmos-indexer/actions/runs/51218750485/job/158203251276) covered four transactions in blocks 34,457,080 and 34,457,081. The [two-block audit](operations.md#replay-a-pair-of-committed-blocks) selected two of seven affected bank keys. All four height-matched wallet amounts agreed with SDK Balance queries over ABCI. This sample shares an RPC provider across both query paths.
 
 A [public directory run](https://github.com/iqlusioninc/cosmos-indexer/actions/runs/51220051834/job/158207575332) replayed two blocks on 23 of 30 candidate networks. All 68 balance comparisons on 17 networks matched. Six had no bank events in the selected block, five returned HTTP errors and two failed at the transport layer. The [per-network results](results/networks-51220051834.jsonl) distinguish those outcomes. Event-selected keys may belong to modules. This checks wire and state compatibility on a tiny sample.
@@ -175,6 +185,8 @@ Commit timings cover live blocks after the initial three transactions, including
 To reproduce, run `./lab gaia /absolute/path/to/gaiad --full-sample` from the Linux package or `python3 tools/chain_lab.py gaia /absolute/path/to/gaiad --full-sample` from a checkout with debug builds of the server, plugin and broker bridge. Use the [operator instructions](operations.md#node-setup) for the Osmosis and dYdX overlays. The workflow pins the versions and dependencies. The registry's mainnet profiles remain disabled.
 
 ## Cosmos SDK and IBC integration
+
+The [independent packet replay](https://github.com/iqlusioninc/cosmos-indexer/actions/runs/51221169138/job/158211314365) used two local Gaia networks. It read 13 committed blocks from the nodes, including send at source height 66, receipt at destination height 63 and acknowledgement at source height 76. The reader passed six sender and receiver checks and the recipient balance rose by exactly seven base units. The same browser test relayed a separate three-unit timeout and checked the refund. The replay accepts explicit heights even with transaction indexing disabled.
 
 The [four-node run after enabling spool notifications](https://github.com/iqlusioninc/cosmos-indexer/actions/runs/51214919033) matched another 40,000 balances. From first observation to commit, 120/120 Gaia, 120/120 Osmosis, 119/120 dYdX and 115/117 Injective blocks landed within 200 ms. Average times were 25, 23, 35 and 59 ms respectively. These were independent local test networks.
 

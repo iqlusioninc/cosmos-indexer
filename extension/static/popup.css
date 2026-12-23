@@ -59,3 +59,20 @@ details {margin-top:16px}
 summary {cursor:pointer;font-weight:600;color:var(--teal);font-size:13px}
 #list details {margin:6px 0 12px} #list details small {margin:6px 0} #list summary {font-size:12px}
 #verified {overflow-wrap:anywhere;font-size:13px;line-height:1.45}
+#endpoint {min-width:0;overflow-wrap:anywhere;text-align:right}
+@media(max-width:394px){
+  body{width:100%}
+  main,header,footer{padding-inline:12px}
+  header{gap:4px}
+  .brand{font-size:14px}
+  .brand svg{width:24px;height:24px;margin-right:1px}
+  nav button{font-size:12px;padding:11px 4px}
+  .ghost{padding-inline:6px}
+}
+@media(max-width:345px){
+  header{flex-wrap:wrap;height:auto;min-height:52px;padding-block:7px}
+  #hero{padding:12px}
+  nav{flex-wrap:wrap}
+  .inline{flex-wrap:wrap}
+  #hero h1{font-size:23px}
+}

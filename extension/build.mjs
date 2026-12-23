@@ -30,12 +30,14 @@ if(!output)rmSync(dist,{recursive:true,force:true});
 // A caller-supplied output must be fresh. Never clear a custom path.
 mkdirSync(dist);
 cpSync("static",dist,{recursive:true});
+cpSync(resolve(dist,"popup.html"),resolve(dist,"sidepanel.html"));
 const manifest = {
   manifest_version:3, version:"0.2.0", minimum_chrome_version:"123",
   name:"Cosmos Indexer",description:"View a watch-only Cosmos portfolio and relay signed IBC transactions.",
   action:{default_popup:"popup.html",default_title:"Cosmos Indexer"},
   ...(auth?{background:{service_worker:"background.js",type:"module"}}:{}),
-  permissions:auth?["identity","storage"]:[],
+  side_panel:{default_path:"sidepanel.html"},
+  permissions:auth?["sidePanel","identity","storage"]:["sidePanel"],
   host_permissions:origins.map(origin=>new URL(origin).protocol+"//"+new URL(origin).hostname+"/*"),
   content_security_policy:{extension_pages:
     "script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; connect-src 'self' "+origins.join(" ")+"; base-uri 'none'; frame-src 'none'; style-src 'self';"}

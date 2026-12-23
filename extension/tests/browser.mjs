@@ -122,10 +122,51 @@ try{
     summary[key]={n:values.length,p50:p(.5),p95:p(.95)};
   }
   console.log("Cached opens",JSON.stringify(summary));
-  await context.setOffline(false);
+  // Use the actual extension documents in Chromium. Pin the popup as
+  // visible because the test driver switches tabs when opening the panel.
   await page.click("#settings");
-  await page.click("#forget");
-  await page.locator("#forget").waitFor({state:"hidden"});
+  await context.setOffline(false);
+  await page.evaluate(()=>Object.defineProperty(document,"hidden",{configurable:true,get:()=>false}));
+  await page.locator("#open-panel").waitFor();
+  const path=await page.evaluate(async()=>{
+    const manifest=chrome.runtime.getManifest();
+    const options=await chrome.sidePanel.getOptions({});
+    return [manifest.side_panel.default_path,options.path,typeof chrome.sidePanel.open];
+  });
+  assert.deepEqual(path,["sidepanel.html","sidepanel.html","function"]);
+  const streams=[];
+  context.on("request",r=>{
+    if(r.url()===api+"/v1/stream" && r.method()==="POST")streams.push(r.frame().url().split("/").at(-1));
+  });
+  await page.click("#cancel");
+  await page.locator('#live[data-fresh="yes"]').waitFor();
+  const panel=await context.newPage();
+  panel.on("pageerror",err=>errors.push(err.message));
+  await panel.setViewportSize({width:320,height:740});
+  await panel.goto("chrome-extension://"+id+"/"+path[0]);
+  await panel.locator('#live[data-fresh="yes"]').waitFor();
+  assert.equal(await panel.locator("#open-panel").isHidden(),true);
+  assert.ok(await panel.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  const holding='[elementtiming="holding"] b';
+  const previous=await panel.locator(holding).innerText();
+  await panel.waitForFunction(([selector,old])=>document.querySelector(selector)?.innerText!==old,[holding,previous]);
+  assert.deepEqual(streams,["popup.html"]);
+  // Entering settings releases the stream lock, which promotes a visible
+  // panel. Removing the account there invalidates both documents.
+  const promoted=panel.waitForRequest(r=>r.url()===api+"/v1/stream");
+  await page.click("#settings");
+  await promoted;
+  assert.deepEqual(streams,["popup.html","sidepanel.html"]);
+  await panel.click("#settings");
+  const changed=page.waitForEvent("domcontentloaded");
+  await panel.click("#forget");
+  await changed;
+  await panel.locator("#forget").waitFor({state:"hidden"});
+  await page.locator("#addresses").waitFor();
+  assert.equal(await page.locator("#list").innerText(),"");
+  assert.equal(await panel.locator("#list").innerText(),"");
+  await panel.close();
+  console.log("Verified Chrome side panel, shared stream, handoff and account removal");
   await page.reload();
   await page.locator("#addresses").waitFor();
   await page.goto(pathToFileURL(join(process.cwd(),"../target/cosmos-indexer-costs.html")).href);

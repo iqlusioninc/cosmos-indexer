@@ -200,8 +200,8 @@ export class Client {
     return next;
   }
 
-  // One live request per visible popup. Each notification is a hint, never a
-  // replacement for the watermark saved atomically with its balances.
+  // Visible views share one stream via watchVisible. Each hint relies on the
+  // watermark saved atomically with its balances.
   async watch(start:Portfolio,signal:AbortSignal,paint:(p:Portfolio)=>void,offline:(reason:string)=>void){
     let p=start,backoff=500,minimum=p.seq;
     while(!signal.aborted){

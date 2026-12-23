@@ -23,7 +23,7 @@ cosmos1zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3pahzj0
 0x1111111111111111111111111111111111111111
 ```
 
-3. Watch the Hub balance change every two seconds. Inspect exchange collateral and Transfers, then load an older 50-transaction page in History.
+3. Watch the Hub balance change every two seconds. Use **Open in side panel** to keep it visible. The popup and panel share one live stream per profile. Inspect exchange collateral and Transfers, then load an older 50-transaction page in History.
 4. Stop the demo and reopen the popup. It retains the cached portfolio and marks it as cached. Forget the profile before restarting the demo, which starts a fresh sequence.
 
 The demo binds only to `127.0.0.1:8080` and never broadcasts. For a socket-free run, project three recorded observations, replay them and inspect the resulting sequence.
@@ -73,7 +73,7 @@ flowchart LR
 | State collection | [SDK plugin](services/adr038), [fallback and log listeners](src/source), [seed importer](tools/seed.py), [parity auditor](src/audit.rs) |
 | Cross-chain tracking | [Injective and dYdX](src/origin/project.rs), [IBC and CCTP reducer](src/origin/correlation.rs), [scenario tests](tests/origin.rs) |
 | Deployment | [Brokers and services](deploy/ansible), [Cloudflare](deploy/cloudflare), [access issuer](deploy/issuer), [monitoring](deploy/monitoring) |
-| Wallet | [TypeScript SDK and MV3 popup](extension), [relay planner](tools/packet.py), [browser test](extension/tests/browser.mjs) |
+| Wallet | [TypeScript SDK and MV3 popup](extension), [side panel and shared stream](extension/src/views.ts), [relay planner](tools/packet.py), [browser test](extension/tests/browser.mjs) |
 | Expansion and verification | [30 candidate networks](config/chains.json), [50 ICS-20 channel pairs](config/routes.json), [proof engines](services/proofs), [soak monitor](tools/soak.py) |
 
 [Protocol and privacy](docs/protocol.md) · [Operator guide](docs/operations.md) · [Benchmarks and launch gates](docs/benchmarks.md) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md)

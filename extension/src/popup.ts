@@ -5,6 +5,7 @@ import {check,hex,unsigned} from "./wire.ts";
 import {bonded,empty,formatUnits,lifecycle,rateId,reward,type Portfolio} from "./portfolio.ts";
 import {fromBase64,reviewSigned,packetReference,Pending,RejectedTransaction,transactionHash,type RelayPlan} from "./relay.ts";
 import {authorize,connect,forget} from "./session.ts";
+import {enablePanel,watchVisible} from "./views.ts";
 import type {HistoryBucket,TxSummary} from "./schema.ts";
 
 const $=<T extends HTMLElement=HTMLElement>(id:string)=>document.getElementById(id) as T;
@@ -24,6 +25,7 @@ let submission:{chain:number;hash:string}|undefined;
 let revision=0;
 let proofAttempt=new AbortController();
 const pages=new Map<string,HistoryBucket>();
+const profiles=new BroadcastChannel("cosmos-indexer:profiles");
 
 function notice(message:string){
   $("notice").textContent=message;
@@ -225,7 +227,7 @@ function start(){
   stop();
   if(!wallet || editing || document.hidden)return;
   const signal=active.signal;
-  void client.watch(wallet,signal,p=>{if(!signal.aborted)render(p,true);},why=>{
+  void watchVisible(client,wallet,signal,p=>{if(!signal.aborted)render(p,true);},why=>{
     if(signal.aborted)return;
     $("live").dataset.fresh="no";
     $("live").textContent=wallet?.seq?"Cached":"Offline";
@@ -391,21 +393,38 @@ async function broadcast(){
   }
 }
 
+function discard(){
+  stop();wallet=undefined;pages.clear();pending.records.clear();submission=undefined;
+  document.querySelectorAll<HTMLInputElement|HTMLTextAreaElement>("textarea,input:not([type=checkbox])").forEach(e=>e.value="");
+  list.replaceChildren();
+  for(const id of ["summary","updated","network","verified"])$(id).textContent="";
+  clearRelay();manage(true);
+}
+profiles.onmessage=({data})=>{
+  if(data==="connected"){start();return;}
+  if(data!=="changed")return;
+  discard();
+  location.reload();
+};
 async function main(){
   const {cache,saved}=await window.walletStartup;
   client=new Client(config,cache,authorize(config));
+  void enablePanel($<HTMLButtonElement>("open-panel"),report).catch(report);
   $("endpoint").textContent=new URL(config.api).host;
   $("connect").hidden=!config.auth;
-  $("connect").onclick=()=>{void connect(page==="relay").then(start).catch(report);};
+  $("connect").onclick=()=>{void connect(page==="relay").then(()=>{
+    profiles.postMessage("connected");
+    start();
+  }).catch(report);};
   $("settings").onclick=()=>manage(true);
   $("cancel").onclick=()=>manage(false);
-  $("forget").onclick=async()=>{
-    stop();wallet=undefined;pages.clear();pending.records.clear();
-    await client.cache.reset();await forget(config);
-    document.querySelectorAll("textarea").forEach(e=>e.value="");
-    $("verified").textContent="";
-    clearRelay();manage(true);
-  };
+  $("forget").onclick=()=>void (async()=>{
+    stop();
+    await client.cache.reset();
+    profiles.postMessage("changed");
+    discard();
+    await forget(config);
+  })().catch(report);
   $("profile").onsubmit=event=>{
     event.preventDefault();
     void (async()=>{
@@ -422,6 +441,7 @@ async function main(){
       const distinct=[...new Map(keys.map(k=>[hex(k),k])).values()];
       const p=empty({id:crypto.randomUUID(),keys:distinct,network:config.api,privateMode:$<HTMLInputElement>("private").checked});
       await client.cache.reset(p);
+      profiles.postMessage("changed");
       pending.records.clear();pages.clear();clearRelay();
       document.querySelectorAll("textarea").forEach(e=>e.value="");
       $("verified").textContent="";

@@ -1,0 +1,13 @@
+{"balance_comparisons":0,"bank_keys_sampled":0,"bank_keys_seen":0,"block_events":0,"chain_id":2,"height":78808221,"journey_updates":0,"status":"no_bank_events","transactions":0}
+{"balance_comparisons":0,"bank_keys_sampled":0,"bank_keys_seen":0,"block_events":94,"chain_id":3,"height":119102216,"journey_updates":0,"status":"no_bank_events","transactions":11}
+{"balance_comparisons":4,"bank_keys_sampled":2,"bank_keys_seen":6,"block_events":207,"chain_id":4,"height":197204496,"journey_updates":0,"status":"matched","transactions":23}
+{"chain_id":8,"status":"http_error"}
+{"balance_comparisons":0,"bank_keys_sampled":0,"bank_keys_seen":0,"block_events":0,"chain_id":11,"height":66923804,"journey_updates":0,"status":"no_bank_events","transactions":0}
+{"balance_comparisons":4,"bank_keys_sampled":2,"bank_keys_seen":3,"block_events":110,"chain_id":12,"height":44972039,"journey_updates":0,"status":"matched","transactions":0}
+{"chain_id":13,"status":"http_error"}
+{"balance_comparisons":4,"bank_keys_sampled":2,"bank_keys_seen":6,"block_events":142,"chain_id":14,"height":30751518,"journey_updates":0,"status":"matched","transactions":2}
+{"chain_id":16,"status":"invalid_response"}
+{"balance_comparisons":4,"bank_keys_sampled":2,"bank_keys_seen":2,"block_events":110,"chain_id":20,"height":26757568,"journey_updates":0,"status":"matched","transactions":1}
+{"balance_comparisons":4,"bank_keys_sampled":2,"bank_keys_seen":6,"block_events":115,"chain_id":22,"height":18751630,"journey_updates":0,"status":"matched","transactions":1}
+{"chain_id":23,"status":"check_failed"}
+{"balance_comparisons":4,"bank_keys_sampled":2,"bank_keys_seen":2,"block_events":62,"chain_id":27,"height":30358733,"journey_updates":0,"status":"matched","transactions":1}
