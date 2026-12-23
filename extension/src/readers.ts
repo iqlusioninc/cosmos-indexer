@@ -32,7 +32,7 @@ export class Readers {
   async read<T>(path:string,body:Uint8Array|undefined,headers:Record<string,string>,
                 signal:AbortSignal,consume:(response:Response)=>Promise<T>):Promise<T>{
     const stream=path==="/v1/stream";
-    if(body?!(stream || path==="/v1/sync"):!/^\/v1\/bucket\/[0-9a-f]{5}$/.test(path))
+    if(body?!(stream || path==="/v1/sync" || path==="/v1/authority"):!/^\/v1\/bucket\/[0-9a-f]{5}$/.test(path))
       throw new Error("Invalid read route");
     const origins=[this.primary];
     if(this.backup){
@@ -60,6 +60,8 @@ export class Readers {
         if(!response.ok){
           void response.body?.cancel().catch(()=>{});
           if(response.status===404 && !body)throw new Error("Prefix group unavailable. Exact keys were not sent.");
+          if(path==="/v1/authority" && response.status===404)throw new Error("Permissions unavailable for this chain or height");
+          if(path==="/v1/authority" && response.status===409)throw new Error("Permissions changed. Restart this list.");
           throw new Error("HTTP "+response.status);
         }
         const result=await consume(response);

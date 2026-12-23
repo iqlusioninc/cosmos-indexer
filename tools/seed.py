@@ -16,7 +16,8 @@ import tempfile
 
 from address import decode, encode
 from packet import timestamp_ns
-from proofs import varint
+import seed_authority
+from seed_authority import number, blob, prefixed
 from storage import canonical, require
 
 MODULES = {
@@ -27,27 +28,11 @@ MODULES = {
 }
 
 
-def number(tag, value):
-    n = int(value)
-    require(0 <= n < 2**64, "invalid uint64")
-    return varint(tag << 3) + varint(n)
-
-
-def blob(tag, value):
-    if isinstance(value, str):
-        value = value.encode()
-    return varint(tag << 3 | 2) + varint(len(value)) + value
-
-
 def decimal(value):
     require(isinstance(value, str) and re.fullmatch(r"[0-9]{1,78}(?:\.[0-9]{1,18})?", value),
             "invalid SDK decimal")
     whole, _, fraction = value.partition(".")
     return str(int(whole + fraction.ljust(18, "0")))
-
-
-def prefixed(raw):
-    return bytes([len(raw)]) + raw
 
 
 def dydx_record(item, chain):
@@ -95,7 +80,9 @@ def sdk_records(kind, item, chain):
         return b"".join(blob(1, blob(1, c["denom"]) + blob(2, decimal(c["amount"])))
                         for c in values)
 
-    if kind == "deposits":
+    if kind in seed_authority.PATHS:
+        yield seed_authority.record(kind, item, chain["hrp"])
+    elif kind == "deposits":
         yield injective_record(item, chain)
     elif kind == "subaccounts":
         yield dydx_record(item, chain)
@@ -155,6 +142,8 @@ def sdk_rows(path, chain, tip):
               "injective": ("exchange.balances", "deposits")}.get(chain["adapter"])
     custom_path = "app_state." + custom[0] if custom else None
     custom_seen = False
+    required = {"app_state." + seed_authority.PATHS[m]:m for m in chain.get("authority", [])}
+    paths.update({p+".item":m for p,m in required.items()})
     if custom:
         paths[custom_path + ".item"] = custom[1]
     if path.stat().st_size < (16 << 20):
@@ -162,6 +151,8 @@ def sdk_rows(path, chain, tip):
         for prefix,kind in paths.items():
             _, module, field, _ = prefix.split(".")
             rows=fields["app_state"].get(module,{}).get(field)
+            if isinstance(rows, list):
+                required.pop(prefix[:-5], None)
             if custom and kind == custom[1]:
                 custom_seen = isinstance(rows, list)
             for item in rows or []:
@@ -172,6 +163,8 @@ def sdk_rows(path, chain, tip):
         with path.open("rb") as file:
             it=ijson.parse(file)
             for prefix,event,value in it:
+                if event == "start_array":
+                    required.pop(prefix, None)
                 if prefix == custom_path and event == "start_array":
                     custom_seen = True
                 if prefix in ("chain_id","initial_height"):
@@ -184,22 +177,32 @@ def sdk_rows(path, chain, tip):
                         if sub==prefix and kind=="end_map":
                             break
                     yield from sdk_records(paths[prefix],builder.value,chain)
+    require(not required, "missing authority export arrays " + ", ".join(required))
     if custom:
         require(custom_seen, "missing " + custom[1] + " export")
     require(fields["chain_id"]==chain["network"] and int(fields["initial_height"])==tip["height"]+1,
             "expected a matching non-zero-height SDK export at H with initial_height H+1")
 
 
-def raw_rows(path):
+def raw_rows(path, modules=()):
+    complete = False
     with path.open() as data:
         for line in data:
+            require(not complete, "data after authority capture seal")
             row=json.loads(line)
+            if set(row) == {"authority_modules"}:
+                require(row["authority_modules"] == list(modules), "wrong authority modules in KV dump")
+                complete = True
+                continue
             require(not row.get("delete"),"seed must contain live entries")
             yield row["store"],bytes.fromhex(row["key"]),bytes.fromhex(row["value"])
+    require(not modules or complete, "KV dump missing final authority_modules record")
 
 
-def ordering(store, key):
+def ordering(store, key, modules=()):
     # Distribution history must be available before the first delegation read.
+    if seed_authority.PREFIXES.get((store, key[0])) in modules:
+        return 9
     if store=="distribution":
         return {5:1, 8:2, 6:3, 4:5}.get(key[0])
     if store=="staking":
@@ -220,15 +223,20 @@ def convert(chain,tip,input_path,fmt,output,chunk=2000,contracts=None):
     require(bool(contracts)==bool(chain.get("contracts")), "contract export must match registry")
     require(fmt in ("sdk","kv"),"unknown format")
     require(fmt=="sdk" or chain["adapter"] != "comet","use SDK bank export for Comet fallback")
+    modules = chain.get("authority", [])
+    require(isinstance(modules, list) and modules == sorted(set(modules))
+            and set(modules) <= seed_authority.PATHS.keys(), "invalid authority scope")
     count=0
     digest=hashlib.sha256()
     def emit(**fields):
         nonlocal count
+        if modules:
+            fields["authority_modules"] = modules
         line=canonical(dict(type="block",**tip,**fields))+b"\n"
         output.write(line)
         digest.update(line)
         count+=1
-    rows = sdk_rows(input_path, chain, tip) if fmt=="sdk" else raw_rows(input_path)
+    rows = sdk_rows(input_path, chain, tip) if fmt=="sdk" else raw_rows(input_path, modules)
     with tempfile.TemporaryDirectory() as tmp, closing(sqlite3.connect(Path(tmp)/"state")) as db:
         # All writes are to a disposable sort file, never the source snapshot.
         db.execute("PRAGMA journal_mode=OFF")
@@ -237,11 +245,15 @@ def convert(chain,tip,input_path,fmt,output,chunk=2000,contracts=None):
         active=Counter()
         for store,key,value in rows:
             require(key,"empty store key")
-            order=ordering(store,key)
+            order=ordering(store,key,modules)
             if order is None:
                 continue
             db.execute("INSERT INTO state VALUES(?,?,?,?)",(order,store,key,value))
-            active[store]+=1
+            if order != 9:
+                active[store]+=1
+            elif store == "acc":
+                active["acc"]+=1
+        require("auth" not in modules or active["acc"] > 0, "missing auth accounts in export")
         require(active["bank"]>0, "no bank balances in export")
         if chain["adapter"] != "comet" or chain.get("comet_staking"):
             require(active["staking"]>0 and active["distribution"]>0,"missing staking or distribution records")
@@ -263,9 +275,9 @@ def convert(chain,tip,input_path,fmt,output,chunk=2000,contracts=None):
                 bank.setdefault(raw,{})[key[2+size:].decode("ascii")]=value.decode("ascii")
             if bank:
                 emit(bank={encode(chain["hrp"],k):v for k,v in bank.items()})
-        if chain["adapter"] != "comet" or chain.get("comet_staking"):
+        if chain["adapter"] != "comet" or chain.get("comet_staking") or modules:
             changes=[]
-            where = " WHERE store IN ('staking','distribution')" if chain["adapter"] == "comet" else ""
+            where = " WHERE store != 'bank'" if chain["adapter"] == "comet" else ""
             for store,key,value in db.execute("SELECT store,key,value FROM state"+where+" ORDER BY priority,store,key"):
                 changes.append(dict(store=store,key=key.hex(),value=value.hex()))
                 if len(changes)>=chunk:

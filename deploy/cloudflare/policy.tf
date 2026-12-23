@@ -16,7 +16,7 @@ resource "cloudflare_ruleset" "firewall" {
     action = "block"
     expression = trimspace(<<-RULE
       (${local.api_match} and not (
-        (http.request.method eq "POST" and http.request.uri.path in {"/v1/sync" "/v1/stream"}) or
+        (http.request.method eq "POST" and http.request.uri.path in {"/v1/sync" "/v1/stream" "/v1/authority"}) or
         (http.host eq "${local.api}" and http.request.method eq "POST" and http.request.uri.path in {"/v1/simulate" "/v1/broadcast"}) or
         (http.request.method eq "GET" and (http.request.uri.path eq "/healthz" or starts_with(http.request.uri.path, "/v1/bucket/")))
       )) or (http.host eq "${local.cdn}" and not http.request.method in {"GET" "HEAD"})

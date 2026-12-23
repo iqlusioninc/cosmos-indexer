@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 type KV struct {
@@ -32,17 +33,75 @@ type SDKResult struct {
 	Data  []byte `json:"data"`
 }
 type Block struct {
-	Observed   int64       `json:"observed_ms,omitempty"`
-	Type       string      `json:"type"`
-	Chain      uint16      `json:"chain_id"`
-	Network    string      `json:"network"`
-	Height     int64       `json:"height"`
-	Time       int64       `json:"time_ms"`
-	Hash       string      `json:"hash"`
-	Events     []Event     `json:"events,omitempty"`
-	Executions []Execution `json:"executions,omitempty"`
-	SDKResults []SDKResult `json:"sdk_results,omitempty"`
-	Changes    []KV        `json:"changes,omitempty"`
+	Observed         int64       `json:"observed_ms,omitempty"`
+	Type             string      `json:"type"`
+	Chain            uint16      `json:"chain_id"`
+	Network          string      `json:"network"`
+	Height           int64       `json:"height"`
+	Time             int64       `json:"time_ms"`
+	Hash             string      `json:"hash"`
+	Events           []Event     `json:"events,omitempty"`
+	Executions       []Execution `json:"executions,omitempty"`
+	SDKResults       []SDKResult `json:"sdk_results,omitempty"`
+	AuthorityModules []string    `json:"authority_modules,omitempty"`
+	AuthorityTxs     []SDKResult `json:"authority_txs,omitempty"`
+	Changes          []KV        `json:"changes,omitempty"`
+}
+
+func authorityModules(value string) ([]string, error) {
+	if value == "" {
+		return nil, nil
+	}
+	modules := strings.Split(value, ",")
+	for i, name := range modules {
+		switch name {
+		case "auth", "authz", "feegrant", "withdraw":
+		default:
+			return nil, fmt.Errorf("invalid authority module %q", name)
+		}
+		if i > 0 && name <= modules[i-1] {
+			return nil, fmt.Errorf("authority modules must be unique and sorted")
+		}
+	}
+	return modules, nil
+}
+
+// Cheap prefilter in the synchronous node callback. The origin checks the
+// transaction hash, protobuf envelopes and committed events before attribution.
+func selectAuthority(modules []string, tx []byte) bool {
+	for _, name := range modules {
+		switch name {
+		case "auth":
+			if bytes.Contains(tx, []byte("/cosmos.auth.v1beta1.MsgRotatePubKey")) ||
+				bytes.Contains(tx, []byte("/cosmos.auth.v1beta1.MsgChangePubKey")) {
+				return true
+			}
+		case "authz":
+			if bytes.Contains(tx, []byte("/cosmos.authz.v1beta1.Msg")) {
+				return true
+			}
+		case "feegrant":
+			if bytes.Contains(tx, []byte("/cosmos.feegrant.v1beta1.Msg")) {
+				return true
+			}
+		case "withdraw":
+			if bytes.Contains(tx, []byte("/cosmos.distribution.v1beta1.MsgSetWithdrawAddress")) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func authorityStore(modules []string, store string, prefix byte) bool {
+	for _, name := range modules {
+		if name == "auth" && store == "acc" && prefix == 1 ||
+			name == "authz" && store == name && prefix == 1 ||
+			name == "feegrant" && store == name && prefix == 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // Each node writes its own local spool. The forwarder unlinks a block only

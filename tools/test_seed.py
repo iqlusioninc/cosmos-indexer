@@ -7,6 +7,7 @@ import tempfile
 import unittest
 
 from address import encode,decode
+import authority_fixture as authority
 from seed import convert,decimal
 from storage import run
 
@@ -39,6 +40,70 @@ class Seed(unittest.TestCase):
                 }
             }
         }
+
+    def test_authority_seed_explicit_scope_nested_limits_and_expiration(self):
+        self.assertEqual(authority.SAMPLE.read_bytes(), authority.fixture())
+        chain = self.config["chains"][0]
+        chain["authority"] = ["auth","authz","feegrant","withdraw"]
+        self.config["chains"][4]["enabled"] = False
+        state = self.export["app_state"]
+        grants = [
+            {"@type":"/cosmos.staking.v1beta1.StakeAuthorization",
+             "authorization_type":"AUTHORIZATION_TYPE_DELEGATE",
+             "max_tokens":dict(denom="uatom",amount="20"),"deny_list":{"address":[self.validator]}},
+            {"@type":"/ibc.applications.transfer.v1.TransferAuthorization",
+             "allocations":[dict(source_port="transfer",source_channel="channel-1",
+                                 spend_limit=[dict(denom="uatom",amount="90")],
+                                 allow_list=["receiver"],allowed_packet_data=["memo"])]},
+            {"@type":"/cosmos.authz.v1beta1.GenericAuthorization","msg":"/cosmos.gov.v1.MsgVote"},
+            {"@type":"/custom.Authorization","msg_type_url":"/custom.Msg","value":"AQID"},
+        ]
+        state["auth"] = {"accounts":[{"@type":"/cosmos.auth.v1beta1.BaseAccount","address":self.owner,
+                                      "pub_key":authority.key(0)}]}
+        pair = dict(granter=self.owner,grantee=authority.OPERATOR)
+        state["authz"] = {"authorization":[dict(**pair,authorization=a,expiration="2030-01-01T00:00:00Z")
+                                            for a in grants]}
+        state["authz"]["authorization"].append(dict(**pair,expiration="2020-01-01T00:00:00Z",
+            authorization={"@type":"/cosmos.authz.v1beta1.GenericAuthorization","msg":authority.SEND}))
+        state["distribution"]["delegator_withdraw_infos"] = [
+            dict(delegator_address=self.owner,withdraw_address=authority.RECIPIENT)]
+        sdk = self.path/"export.json"
+        sdk.write_text(json.dumps(self.export))
+        with self.assertRaisesRegex(ValueError, "missing authority export"):
+            convert(chain,self.tip,sdk,"sdk",io.BytesIO())
+        periodic = {"@type":"/cosmos.feegrant.v1beta1.PeriodicAllowance",
+                    "period":"3600.25s","period_reset":"2030-03-04T01:02:03Z",
+                    "basic":{"spend_limit":[]}, "period_spend_limit":[dict(denom="uatom",amount="40")],
+                    "period_can_spend":[dict(denom="uatom",amount="3")]}
+        state["feegrant"] = {"allowances":[dict(**pair,allowance={
+            "@type":"/cosmos.feegrant.v1beta1.AllowedMsgAllowance","allowance":periodic,
+            "allowed_messages":[authority.SEND]})]}
+        sdk.write_text(json.dumps(self.export))
+        out = io.BytesIO()
+        convert(chain,self.tip,sdk,"sdk",out,chunk=1)
+        config = self.path/"registry.json"
+        config.write_text(json.dumps(self.config))
+        db = self.path/"origin"
+        subprocess.run(["target/debug/cosmos-origin","seed",config,db,self.path/"archive"],
+                       input=out.getvalue(),check=True)
+        edge = "target/debug/cosmos-edge"
+        key = list(bytes.fromhex(run(edge,db,"key","118","11"*20)))
+        response = json.loads(subprocess.check_output([edge,"query"], env=dict(os.environ,EDGE_DB=str(db)),
+            input=json.dumps(dict(addr_keys=[key],include_authority=True)),text=True))["authority"][0]
+        self.assertTrue(response["chains"][0]["seeded"])
+        self.assertEqual(response["keys"][0]["natural_address"],authority.natural(0))
+        self.assertEqual(response["withdrawals"][0]["recipient"],authority.RECIPIENT)
+        by_msg = {g["message_type"]:g for g in response["granted"]}
+        self.assertEqual(len(by_msg),5)
+        self.assertNotIn(authority.SEND,by_msg)
+        self.assertTrue(by_msg["/custom.Msg"]["opaque"])
+        self.assertEqual(by_msg["/custom.Msg"]["opaque_value"],[1,2,3])
+        self.assertEqual(by_msg["/cosmos.staking.v1beta1.MsgDelegate"]["limits"][0]["deny"],[self.validator])
+        ibc = by_msg["/ibc.applications.transfer.v1.MsgTransfer"]["limits"][0]
+        self.assertEqual((ibc["channel"],ibc["allow"],ibc["memos"]),("channel-1",["receiver"],["memo"]))
+        self.assertEqual(by_msg[""]["period_ms"],3600250)
+        self.assertEqual(by_msg[""]["limits"][2]["coins"][0]["amount"],"3")
+        self.assertEqual(by_msg[""]["allowed_messages"],[authority.SEND])
 
     def test_end_to_end_chunked_sdk_and_fallback_seed(self):
         sdk=self.path/"sdk.json"

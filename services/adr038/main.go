@@ -19,12 +19,13 @@ import (
 )
 
 type listener struct {
-	mu      sync.Mutex
-	dir     string
-	network string
-	id      uint16
-	pending *Block
-	evm     bool
+	mu        sync.Mutex
+	dir       string
+	network   string
+	id        uint16
+	pending   *Block
+	evm       bool
+	authority []string
 }
 
 var _ store.ABCIListener = (*listener)(nil)
@@ -51,12 +52,16 @@ func (l *listener) ListenFinalizeBlock(_ context.Context, req abci.RequestFinali
 		return fmt.Errorf("wrong transaction result count at height %d", req.Height)
 	}
 	b := &Block{Type: "block", Chain: l.id, Network: l.network, Height: req.Height,
-		Time: req.Time.UnixMilli(), Hash: hex.EncodeToString(req.Hash), Events: events(res.Events)}
+		AuthorityModules: l.authority,
+		Time:             req.Time.UnixMilli(), Hash: hex.EncodeToString(req.Hash), Events: events(res.Events)}
 	for i, result := range res.TxResults {
 		if result == nil {
 			return fmt.Errorf("missing result for transaction %d", i)
 		}
 		hash := sha256.Sum256(req.Txs[i])
+		if result.Code == 0 && selectAuthority(l.authority, req.Txs[i]) {
+			b.AuthorityTxs = append(b.AuthorityTxs, SDKResult{Index: uint32(i), Data: append([]byte(nil), req.Txs[i]...)})
+		}
 		if l.evm && result.Code == 0 && len(result.Data) > 0 {
 			b.SDKResults = append(b.SDKResults, SDKResult{Index: uint32(i), Data: append([]byte(nil), result.Data...)})
 		}
@@ -80,8 +85,12 @@ func (l *listener) ListenCommit(_ context.Context, _ abci.ResponseCommit, change
 		}
 		switch kv.StoreKey {
 		case "bank", "staking", "distribution", "exchange", "subaccounts", "ibc", "wasm", "evm":
-			block.Changes = append(block.Changes, KV{Store: kv.StoreKey, Key: hex.EncodeToString(kv.Key), Value: hex.EncodeToString(kv.Value), Delete: kv.Delete})
+		default:
+			if !authorityStore(l.authority, kv.StoreKey, kv.Key[0]) {
+				continue
+			}
 		}
+		block.Changes = append(block.Changes, KV{Store: kv.StoreKey, Key: hex.EncodeToString(kv.Key), Value: hex.EncodeToString(kv.Value), Delete: kv.Delete})
 	}
 	if err := persist(l.dir, block); err != nil {
 		return err
@@ -96,7 +105,11 @@ func main() {
 	if err != nil || id == 0 || dir == "" || network == "" {
 		log.Fatal("set INDEXER_CHAIN_ID, INDEXER_NETWORK and INDEXER_SPOOL")
 	}
-	l := &listener{dir: dir, network: network, id: uint16(id), evm: os.Getenv("INDEXER_EVM_RESULTS") == "1"}
+	modules, err := authorityModules(os.Getenv("INDEXER_AUTHORITY"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	l := &listener{dir: dir, network: network, id: uint16(id), evm: os.Getenv("INDEXER_EVM_RESULTS") == "1", authority: modules}
 	plugin.Serve(&plugin.ServeConfig{HandshakeConfig: streaming.Handshake,
 		Plugins:    map[string]plugin.Plugin{"abci": &streaming.ListenerGRPCPlugin{Impl: l}},
 		GRPCServer: plugin.DefaultGRPCServer})

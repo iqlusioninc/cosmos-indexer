@@ -70,6 +70,13 @@ def stage(profile, config, output, retention, capture=None):
             if key in app.get(section,{}):
                 settings[section, key] = value
     keys = ["bank", "staking", "distribution", "ibc", "wasm"]
+    modules = profile.get("authority", [])
+    if modules and profile["adapter"] == "injective":
+        require(bool(profile.get("comet_authority")) == (not streaming),
+                "mark event-directed Injective authority as partial with comet_authority")
+    require(isinstance(modules, list) and modules == sorted(set(modules))
+            and set(modules) <= {"auth", "authz", "feegrant", "withdraw"}, "invalid authority capture")
+    keys += [("acc" if m == "auth" else m) for m in modules if m != "withdraw"]
     keys += {"injective":["exchange","evm"],"dydx":["subaccounts"]}.get(profile["adapter"],[])
     if streaming or "abci" in app.get("streaming", {}):
         settings.update({("streaming.abci","plugin"):"abci" if streaming else "",
@@ -96,6 +103,8 @@ def stage(profile, config, output, retention, capture=None):
            "INDEXER_SPOOL=/var/lib/cosmos-indexer/spool"]
     if streaming:
         env.append("COSMOS_SDK_ABCI=/opt/cosmos-indexer/cosmos-adr038")
+        if modules:
+            env.append("INDEXER_AUTHORITY=" + ",".join(modules))
         if profile["adapter"] == "injective":
             env.append("INDEXER_EVM_RESULTS=1")
     output.mkdir(mode=0o700,parents=True,exist_ok=False)

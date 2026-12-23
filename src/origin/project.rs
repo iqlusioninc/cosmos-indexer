@@ -199,11 +199,15 @@ fn fallback(
     out: &mut Portfolio,
 ) -> Result<()> {
     ensure!(
-        b.changes.is_empty()
-            || chain.comet_staking
-                && b.changes
-                    .iter()
-                    .all(|kv| matches!(kv.store.as_str(), "staking" | "distribution")),
+        b.changes.iter().all(|kv| match kv.store.as_str() {
+            "staking" => chain.comet_staking,
+            "distribution" =>
+                chain.comet_staking || (chain.tracks("withdraw") && kv.key.starts_with("03")),
+            "acc" => chain.tracks("auth") && kv.key.starts_with("01"),
+            "authz" => chain.tracks("authz") && kv.key.starts_with("01"),
+            "feegrant" => chain.tracks("feegrant") && kv.key.starts_with("00"),
+            _ => false,
+        }),
         "unexpected KV input for Comet fallback"
     );
     for (addr, coins) in &b.bank {
@@ -342,7 +346,9 @@ fn project(
         seed || required == received,
         "missing height-pinned contract read"
     );
-    let signals = events::collect(registry, chain, &b, &mut out)?;
+    frame.authority = super::authority::project(tx, chain, &b, &kv, seed)?;
+    let signals =
+        events::collect_with_authority(registry, chain, &b, &mut out, frame.authority.first())?;
     frame.journeys = correlation::correlate(tx, signals, b.time_ms, b.height)?;
     frame.changes = out.into_values().collect();
     Ok(frame)

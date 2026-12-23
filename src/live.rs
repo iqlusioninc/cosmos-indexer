@@ -89,6 +89,7 @@ struct Subscription {
     id: u64,
     interests: BTreeSet<Vec<u8>>,
     addr_keys: Vec<Vec<u8>>,
+    authority: bool,
     sender: watch::Sender<Notice>,
     rx: watch::Receiver<Notice>,
 }
@@ -124,6 +125,7 @@ impl Subscription {
             id,
             interests: Default::default(),
             addr_keys: q.addr_keys,
+            authority: q.include_authority,
             sender,
             rx,
         })
@@ -135,10 +137,14 @@ impl Subscription {
         for _ in 0..8 {
             let db = self.app.db.clone();
             let keys = self.addr_keys.clone();
-            let (seq, next) = tokio::task::spawn_blocking(move || state::watch_keys(&db, &keys))
-                .await
-                .map_err(|_| Code::INTERNAL_SERVER_ERROR)?
-                .map_err(|_| Code::SERVICE_UNAVAILABLE)?;
+            let (seq, mut next) =
+                tokio::task::spawn_blocking(move || state::watch_keys(&db, &keys))
+                    .await
+                    .map_err(|_| Code::INTERNAL_SERVER_ERROR)?
+                    .map_err(|_| Code::SERVICE_UNAVAILABLE)?;
+            if self.authority {
+                state::authority::subscribe(&mut next, &self.addr_keys);
+            }
             let mut f = self.app.feed.lock().unwrap();
             if !f.ready() {
                 return Err(Code::SERVICE_UNAVAILABLE);

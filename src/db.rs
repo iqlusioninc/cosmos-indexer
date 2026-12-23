@@ -93,8 +93,17 @@ pub enum Table {
     Degraded,
     Origin,
     Recent,
+    AccountKeys,
+    Controlled,
+    KeyHistory,
+    Rotations,
+    Granted,
+    Received,
+    Withdrawal,
+    AuthorityActions,
+    Expiry,
 }
-const NAMES: [&CStr; 12] = [
+const NAMES: [&CStr; 21] = [
     c"sys_meta",
     c"addr_meta",
     c"balances",
@@ -107,6 +116,15 @@ const NAMES: [&CStr; 12] = [
     c"degraded",
     c"origin",
     c"recent",
+    c"account_keys",
+    c"controlled_accounts",
+    c"account_key_history",
+    c"key_rotations",
+    c"permissions_granted",
+    c"permissions_received",
+    c"withdrawal_addresses",
+    c"authority_actions",
+    c"authority_expiry",
 ];
 
 pub struct Db(Ptr, [u32; NAMES.len()], std::path::PathBuf, usize, u64);
@@ -283,7 +301,26 @@ impl Tx<'_> {
         // Hold only the source read transaction for the whole copy. Bound
         // dirty pages in this disposable destination, which is never served.
         for table in [
-            Sys, Meta, Balance, Subaccount, Staking, Rate, Journey, Head, Tip, Degraded, Recent,
+            Sys,
+            Meta,
+            Balance,
+            Subaccount,
+            Staking,
+            Rate,
+            Journey,
+            Head,
+            Tip,
+            Degraded,
+            Recent,
+            AccountKeys,
+            Controlled,
+            KeyHistory,
+            Rotations,
+            Granted,
+            Received,
+            Withdrawal,
+            AuthorityActions,
+            Expiry,
         ] {
             self.scan(table, &[], |key, value| {
                 if matches!(table, Sys) && key == b"raw_seq" {
@@ -321,13 +358,25 @@ impl Tx<'_> {
         &self,
         table: Table,
         prefix: &[u8],
+        visit: impl FnMut(&[u8], &[u8]) -> Result<bool>,
+    ) -> Result<()> {
+        self.scan_from(table, prefix, prefix, visit)
+    }
+
+    /// Seek directly to an inclusive lower bound in this prefix range.
+    pub fn scan_from(
+        &self,
+        table: Table,
+        prefix: &[u8],
+        lower: &[u8],
         mut visit: impl FnMut(&[u8], &[u8]) -> Result<bool>,
     ) -> Result<()> {
+        ensure!(lower.starts_with(prefix), "cursor outside prefix");
         let mut ptr = null_mut();
         check(unsafe { mdb_cursor_open(self.0, self.id(table), &mut ptr) })?;
         let cursor = Cursor(ptr);
-        let mut op = if prefix.is_empty() { 0 } else { SET_RANGE };
-        let mut k = Val::from(prefix);
+        let mut op = if lower.is_empty() { 0 } else { SET_RANGE };
+        let mut k = Val::from(lower);
         let mut v = Val(0, null_mut());
         loop {
             let rc = unsafe { mdb_cursor_get(cursor.0, &mut k, &mut v, op) };

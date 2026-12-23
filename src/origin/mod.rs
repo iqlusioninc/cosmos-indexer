@@ -1,5 +1,6 @@
 //! Durable single-writer origin. The same reducer drives recorded fixtures,
 //! ADR-038 and CometBFT inputs. A pending publication survives process loss.
+pub mod authority;
 pub mod cctp;
 pub mod correlation;
 pub mod events;
@@ -88,6 +89,12 @@ pub struct Block {
     pub executions: Vec<Execution>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sdk_results: Vec<SdkResult>,
+    /// Explicit marker, even when the listener saw no relevant mutations.
+    #[serde(skip_serializing_if = "<[String]>::is_empty")]
+    pub authority_modules: Box<[String]>,
+    /// Selected TxRaw envelopes, private to the chain listener and origin.
+    #[serde(skip_serializing_if = "<[SdkResult]>::is_empty")]
+    pub authority_txs: Box<[SdkResult]>,
     pub events: Vec<Event>,
     /// Complete native balances, keyed by bech32 address. Only for fallback.
     pub bank: BTreeMap<String, BTreeMap<String, String>>,

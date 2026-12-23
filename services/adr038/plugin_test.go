@@ -154,3 +154,20 @@ func TestPluginRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+func TestAuthorityEnvelopeIndicesAndOwnership(t *testing.T) {
+	l := &listener{authority: []string{"authz"}}
+	request := abci.RequestFinalizeBlock{Height: 11, Txs: [][]byte{
+		[]byte("/cosmos.bank.v1beta1.MsgSend"), []byte("/cosmos.authz.v1beta1.MsgGrant"), []byte("/cosmos.authz.v1beta1.MsgExec"),
+	}}
+	response := abci.ResponseFinalizeBlock{TxResults: []*abci.ExecTxResult{{}, {}, {Code: 1}}}
+	if err := l.ListenFinalizeBlock(context.Background(), request, response); err != nil {
+		t.Fatal(err)
+	}
+	request.Txs[1][0] = 'x'
+	txs := l.pending.AuthorityTxs
+	if len(txs) != 1 || txs[0].Index != 1 || string(txs[0].Data) != "/cosmos.authz.v1beta1.MsgGrant" ||
+		len(l.pending.AuthorityModules) != 1 || l.pending.AuthorityModules[0] != "authz" {
+		t.Fatal("incorrect authority capture")
+	}
+}

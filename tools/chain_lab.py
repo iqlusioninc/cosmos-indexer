@@ -328,6 +328,48 @@ def fanout(chain, confirmed):
     return hashes
 
 
+def exercise_permissions(chain, committed, address_key, replica_env):
+    """Run only on the newly generated loopback Gaia network after bank checks."""
+    require(chain.name == "gaia" and chain.network == "localhub-1" and
+            chain.rpc == "tcp://127.0.0.1:26657", "expected the disposable Gaia lab")
+    def read(who):
+        request = dict(addr_keys=[list(bytes.fromhex(address_key(who)))], include_authority=True)
+        result = json.loads(subprocess.check_output([EDGE, "query"], input=canonical(request),
+                                                    env=replica_env, timeout=10))
+        return result["authority"][0]
+    scope = read(chain.owner)
+    require(scope["chains"][0]["seeded"] and scope["chains"][0]["partial"] == (chain.capture=="comet"),
+            "incorrect permission coverage")
+    require(len(scope["keys"]) == 1 and scope["keys"][0]["address"] == chain.owner
+            and scope["keys"][0]["natural_address"] == chain.owner, "missing first signing key")
+    msg = "/cosmos.bank.v1beta1.MsgSend"
+    grant = chain.submit("recipient","authz","grant",chain.sender,"send","--spend-limit",chain.amount(2))
+    committed(grant)
+    committed(chain.submit("recipient","feegrant","grant","recipient",chain.sender,
+                           "--spend-limit",chain.amount(2),"--allowed-messages",msg))
+    committed(chain.submit("recipient","distribution","set-withdraw-addr",chain.sender))
+    signed_by_grantee = chain.root/"authz-send.json"
+    signed_by_grantee.write_bytes(chain.cli("tx","bank","send",chain.owner,chain.sender,chain.amount(1),
+        "--chain-id",chain.network,"--node",chain.rpc,"--keyring-backend","test","--generate-only","-o","json"))
+    executed = chain.submit("validator","authz","exec",str(signed_by_grantee))
+    committed(executed)
+    view = read(chain.owner)
+    by_kind = {row["kind"]:row for row in view["granted"]}
+    require(by_kind["authz"]["limits"][0]["coins"] == [dict(denom=chain.bond, amount="1000000")]
+            and by_kind["feegrant"]["allowed_messages"] == [msg], "grant limits after execution")
+    require(view["withdrawals"][0]["recipient"] == chain.sender, "reward destination")
+    other = read(chain.sender)
+    require(other["received"] == view["granted"], "grant indexes differ")
+    for rows in (view,other):
+        require(any(m["granter"]==chain.owner and m["grantee"]==chain.sender and
+                    m["action"]=="execute" and m["message_type"]==msg and
+                    bytes(m["tx_hash"]).hex()==executed for m in rows["actions"]), "missing delegated transfer")
+    committed(chain.submit("recipient","authz","revoke",chain.sender,msg))
+    require([g["kind"] for g in read(chain.owner)["granted"]] == ["feegrant"] and
+            [g["kind"] for g in read(chain.sender)["received"]] == ["feegrant"], "revoked grant remained active")
+    print("Gaia", chain.capture, "account key, authz spend and revoke, fee allowance and withdrawal checks passed", flush=True)
+
+
 def exercise(root, stack, chain, full_sample=False, serve=False):
     port = 8080 if serve else PORT
     chain.init()
@@ -494,6 +536,8 @@ def exercise(root, stack, chain, full_sample=False, serve=False):
                    AUDIT_ACTIVE_DIR=str(root/"audit"),
                    AUDIT_DAY=str(day), AUDIT_MINIMUM="10000" if full_sample else "2", AUDIT_NODES=str(nodes)),
                    timeout=120, check=True)
+    if chain.profile.get("authority"):
+        exercise_permissions(chain, committed, address_key, env("replica"))
     print(chain.name, chain.capture, "export, TLS replication, wallet changes, restore and bank parity passed",
           dict(seed=height, transfer=sent, delegate=delegated, unbond=unbonded,
                recovered_seq=cut, restore_s=round(elapsed,3)), flush=True)
@@ -515,6 +559,8 @@ if __name__ == "__main__":
     parser.add_argument("binary", type=Path)
     parser.add_argument("--full-sample", action="store_true",
                         help="send to 10,500 local test accounts and require 10,000 bank matches")
+    parser.add_argument("--authority", action="store_true",
+                        help="exercise SDK keys, delegated sends, revocation, fee grants and withdrawal addresses on local Gaia")
     parser.add_argument("--fallback", action="store_true",
                         help="run Gaia or Osmosis without the plugin using Comet, gRPC and SDK staking queries")
     parser.add_argument("--downtime", action="store_true",
@@ -527,6 +573,10 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
         root = Path(tmp)
         chain = Chain(root, stack, args.chain, args.binary, args.evm_lab)
+        if args.authority:
+            require(args.chain=="gaia", "the permissions lab requires Gaia")
+            chain.profile["authority"]=["auth","authz","feegrant","withdraw"]
+            chain.env["INDEXER_AUTHORITY"]=",".join(chain.profile["authority"])
         if args.downtime:
             require(args.chain=="gaia","the downtime lab requires Gaia")
             chain.downtime=True

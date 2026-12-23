@@ -1,11 +1,15 @@
 import type {Portfolio} from "./portfolio.ts";
 import type {DenomMeta} from "./schema.ts";
+import type {Adr36Receipt} from "./adr36.ts";
 
 export interface Cache {
   load():Promise<Portfolio|undefined>;
   reset(wallet?:Portfolio):Promise<void>;
   commit(snapshot:Portfolio,full?:Map<number,DenomMeta>):Promise<boolean>;
   dictionary(network:string,version:number):Promise<Map<number,DenomMeta>|undefined>;
+  // Omit the second argument to read, pass null to clear. This log is
+  // profile-local and never participates in portfolio sync or broadcasts.
+  receipts?(id:string,change?:Adr36Receipt|null):Promise<Adr36Receipt[]>;
 }
 
 export interface WalletCache extends Cache {
@@ -30,13 +34,20 @@ function canCommit(old:Portfolio|undefined,snapshot:Portfolio){
 // edits a UI makes to a returned object cannot affect the next delta.
 export function memoryCache():WalletCache{
   let state:Portfolio|undefined,metadata:Map<number,DenomMeta>|undefined;
+  let log:Adr36Receipt[]=[];
   return {
     async load(){return structuredClone(state);},
     async claim(initial){
       state??=structuredClone(initial);
       return structuredClone(state);
     },
-    async reset(wallet){state=structuredClone(wallet);metadata=undefined;},
+    async reset(wallet){state=structuredClone(wallet);metadata=undefined;log=[];},
+    async receipts(id,change){
+      if(id!==state?.profile.id)throw new Error("Wallet changed");
+      if(change===null)log=[];
+      else if(change)log=[structuredClone(change),...log].slice(0,50);
+      return structuredClone(log);
+    },
     async commit(snapshot,full){
       if(!canCommit(state,snapshot))return false;
       if(state?.dictionary!==snapshot.dictionary)metadata=structuredClone(full);
@@ -46,7 +57,7 @@ export function memoryCache():WalletCache{
     async dictionary(network,version){
       if(state?.profile.network===network && state.dictionary===version)return structuredClone(metadata);
     },
-    close(){state=undefined;metadata=undefined;}
+    close(){state=undefined;metadata=undefined;log=[];}
   };
 }
 
@@ -89,6 +100,21 @@ export async function openCache(slot?:string):Promise<WalletCache>{
     },
     load(){
       return get(connection.transaction("wallet").objectStore("wallet").get("current"));
+    },
+    async receipts(id,change){
+      const tx=connection.transaction("wallet",change===undefined?"readonly":"readwrite");
+      const store=tx.objectStore("wallet");
+      const current=store.get("current"),log=store.get("adr36");
+      let result:Adr36Receipt[]|undefined;
+      log.onsuccess=()=>{
+        if(current.result?.profile.id!==id)return;
+        result=log.result??[];
+        if(change===null){store.delete("adr36");result=[];}
+        else if(change){result=[change,...result!].slice(0,50);store.put(result,"adr36");}
+      };
+      await done(tx);
+      if(!result)throw new Error("Wallet changed");
+      return result;
     },
     reset(wallet){
       const t=connection.transaction(["wallet","denoms"],"readwrite");

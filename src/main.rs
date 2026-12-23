@@ -99,6 +99,37 @@ async fn sync(State(a): State<App>, body: Bytes) -> Result<impl IntoResponse, Co
         encoded,
     ))
 }
+async fn authority(State(a): State<App>, body: Bytes) -> Result<impl IntoResponse, Code> {
+    use state::authority::{self, Lookup};
+    let q = wire::AuthorityRequest::decode(body)
+        .ok()
+        .filter(authority::valid)
+        .ok_or(Code::BAD_REQUEST)?;
+    if !a.feed.lock().unwrap().ready() {
+        return Err(Code::SERVICE_UNAVAILABLE);
+    }
+    let result = tokio::task::spawn_blocking(move || authority::query(&a.db, &q))
+        .await
+        .map_err(|_| Code::INTERNAL_SERVER_ERROR)?
+        .map_err(|_| Code::SERVICE_UNAVAILABLE)?;
+    if !a.feed.lock().unwrap().ready() {
+        return Err(Code::SERVICE_UNAVAILABLE);
+    }
+    let value = match result {
+        Lookup::Unknown => return Err(Code::NOT_FOUND),
+        Lookup::Behind => return Err(Code::SERVICE_UNAVAILABLE),
+        Lookup::Changed => return Err(Code::CONFLICT),
+        Lookup::Found(value) => value,
+    };
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/x-protobuf"),
+            (header::CACHE_CONTROL, "private, no-store"),
+        ],
+        value.encode_to_vec(),
+    ))
+}
+
 fn commit_frame(a: &App, frame: BlockFrame, encoded_len: usize) -> Result<()> {
     let seq = frame.global_seq;
     let start = Instant::now();
@@ -420,6 +451,7 @@ fn routes(app: App) -> Router {
     Router::new()
         .route("/v1/bucket/{prefix}", get(bucket))
         .route("/v1/sync", post(sync))
+        .route("/v1/authority", post(authority))
         .route("/v1/stream", post(stream))
         .layer(DefaultBodyLimit::max(1024))
         .merge(transactions)

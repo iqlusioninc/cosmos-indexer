@@ -44,11 +44,59 @@ fn event(kind: &str, attrs: &[(&str, &str)]) -> Event {
 impl Demo {
     fn new() -> Result<Self> {
         let dir = tempfile::tempdir()?;
-        let registry: Registry = serde_json::from_str(include_str!("../examples/registry.json"))?;
+        let mut registry: Registry =
+            serde_json::from_str(include_str!("../examples/registry.json"))?;
+        let mut sample = include_str!("../examples/authority.jsonl").lines();
+        let Input::Block(before) = serde_json::from_str(sample.next().unwrap())? else {
+            unreachable!()
+        };
+        let Input::Block(mut after) = serde_json::from_str(sample.next().unwrap())? else {
+            unreachable!()
+        };
+        registry
+            .chains
+            .iter_mut()
+            .find(|c| c.id == 1)
+            .unwrap()
+            .authority = before.authority_modules.to_vec();
         let hub = registry.chain(1)?.label(&[17; 20])?;
         let archive = dir.path().join("objects");
+        // Seed the actual writer and export a private-state-free reader.
+        // All demo chain states are empty at 99 except the Hub permissions.
+        let writer = dir.path().join("origin");
+        let reader = dir.path().join("edge");
+        let mut input = Vec::new();
+        for c in registry.chains.iter().filter(|c| c.enabled) {
+            let seed = Block {
+                chain_id: c.id,
+                network: c.network.clone(),
+                height: before.height,
+                time_ms: before.time_ms,
+                hash: before.hash.clone(),
+                authority_modules: c.authority.clone().into(),
+                changes: if c.id == 1 {
+                    before.changes.clone()
+                } else {
+                    Vec::new()
+                },
+                ..Default::default()
+            };
+            let mut chunk = serde_json::to_vec(&Input::Block(seed))?;
+            chunk.push(b'\n');
+            let digest = hex::encode(Sha256::digest(&chunk));
+            input.extend_from_slice(&chunk);
+            serde_json::to_writer(
+                &mut input,
+                &serde_json::json!({
+                    "complete_chain":c.id,"chunks":1,"sha256":digest
+                }),
+            )?;
+            input.push(b'\n');
+        }
+        cosmos_edge::origin::seed(&writer, registry.clone(), archive.clone(), input.as_slice())?;
+        Db::open(&writer)?.begin(false)?.export_reader(&reader)?;
         let app = App {
-            db: Arc::new(Db::open(&dir.path().join("edge"))?),
+            db: Arc::new(Db::open(&reader)?),
             feed: Default::default(),
             options: Default::default(),
         };
@@ -66,14 +114,15 @@ impl Demo {
             hub,
             height: 100,
         };
-        d.submit(
-            1,
-            100,
-            vec![coin("uatom", 42_000_000)],
-            (1..=52)
-                .map(|_| vec![event("transfer", &[("recipient", &d.hub)])])
-                .collect(),
-        )?;
+        after.time_ms = chrono::Utc::now().timestamp_millis() as u64;
+        after.observed_ms = after.time_ms;
+        after.changes.push(coin("uatom", 42_000_000));
+        after.executions.extend((4..=52).map(|i| Execution {
+            hash: hex::encode(Sha256::digest(format!("demo/1/100/{i}"))),
+            events: vec![event("transfer", &[("recipient", &d.hub)])],
+            code: 0,
+        }));
+        d.commit(after)?;
         d.submit(2, 100, vec![coin("uosmo", 83_905_000)], vec![])?;
         d.submit(
             3,
@@ -131,6 +180,7 @@ impl Demo {
         let hash = |i: usize| hex::encode(Sha256::digest(format!("demo/{id}/{height}/{i}")));
         let time_ms = chrono::Utc::now().timestamp_millis() as u64;
         let b = Block {
+            authority_modules: self.registry.chain(id)?.authority.clone().into(),
             chain_id: id,
             network: self.registry.chain(id)?.network.clone(),
             height,
@@ -149,6 +199,9 @@ impl Demo {
                 .collect(),
             ..Default::default()
         };
+        self.commit(b)
+    }
+    fn commit(&self, b: Block) -> Result<()> {
         let f = self
             .origin
             .prepare(self.origin.source_seq()? + 1, Input::Block(b))?
@@ -358,6 +411,34 @@ async fn demo_roundtrip() -> Result<()> {
         .await?;
     assert_eq!(res.status(), 200);
     let snapshot = SyncResponse::decode(to_bytes(res.into_body(), 1 << 20).await?)?;
+    assert!(snapshot.authority.is_empty());
+    let request = wire::AuthorityRequest {
+        addr_key: q.addr_keys[0].clone(),
+        chain_id: 1,
+        view: "key".into(),
+        height: 100,
+        position: "before".into(),
+        tx_index: 2,
+        ..Default::default()
+    };
+    let res = router
+        .clone()
+        .oneshot(Request::post("/v1/authority").body(Body::from(request.encode_to_vec()))?)
+        .await?;
+    assert_eq!(res.status(), 200);
+    assert_eq!(res.headers()[header::CACHE_CONTROL], "private, no-store");
+    let key = wire::Authority::decode(to_bytes(res.into_body(), 1 << 20).await?)?;
+    assert!(key.chains[0].seeded);
+    assert_eq!(key.keys[0].tx_index, 0);
+    assert!(key.keys[0].ordered);
+    assert_eq!(key.keys[0].key_bytes[2], 2);
+    let mut opted = q.clone();
+    opted.include_authority = true;
+    let current = &state::sync(&d.app.db, &opted)?.authority[0];
+    assert_eq!(current.rotations.len(), 2);
+    assert_eq!(current.granted.len(), 2);
+    assert_eq!(current.withdrawals.len(), 1);
+    assert_eq!(current.actions[0].action, "execute");
     assert_eq!(snapshot.chains.len(), 4);
     assert_eq!(snapshot.active_journeys.len(), 1);
     let hash = &snapshot.history[0].latest_bucket;

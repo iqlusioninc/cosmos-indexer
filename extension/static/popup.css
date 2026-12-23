@@ -81,3 +81,22 @@ summary {cursor:pointer;font-weight:600;color:var(--teal);font-size:13px}
   .inline{flex-wrap:wrap}
   #hero h1{font-size:23px}
 }
+
+#access {font-size:13px;overflow-wrap:anywhere}
+#access-status {margin:2px 0 12px}
+#access .scope {margin:4px 0 12px;color:var(--muted);font-size:12px}
+#access .caution,#adr36-result:not(:empty) {padding:11px 12px;font-size:13px;background:#f8eddb;color:#6e4610;border-radius:10px;margin:10px 0}
+#adr36-result[data-ok=yes]:not(:empty){background:#e6efeb;color:var(--teal)}
+#access .entry {padding:11px 12px;background:white;border-radius:10px;border:1px solid var(--line);margin-top:7px;unicode-bidi:plaintext}
+#access .entry summary {color:var(--ink);font-weight:600}
+#access .entry small {margin-top:5px;white-space:pre-wrap}
+#access input:not([type=checkbox]),#access select {width:100%;min-width:0;padding:9px;color:var(--ink);background:white;border:1px solid #b9cbc5;border-radius:9px;margin:4px 0 9px;font:13px system-ui}
+#access .inline label {min-width:0;flex:1}
+#access .choice {margin:6px 0 10px}
+#access form {margin-top:12px}
+#access .primary,#next-authority{margin-top:10px}
+#access .tag {display:inline-block;border-radius:7px;padding:3px 8px;background:#e6efeb;color:var(--teal);font-weight:600;font-size:11px}
+#access h3{margin:16px 0 6px;font-size:13px}
+#access .entry code{font-size:11px}
+#access details[open]>summary{margin-bottom:7px}
+@media(max-width:345px){nav button{padding-inline:2px;font-size:11px}}

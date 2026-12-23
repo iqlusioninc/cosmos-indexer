@@ -23,6 +23,8 @@ const localDemo=config.api==="http://127.0.0.1:8080" && config.cdn===config.api 
   config.chains[1]?.network==="hub-demo" && config.chains[4]?.network==="injective-demo";
 const samples=["cosmos1zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3pahzj0","0x"+"11".repeat(20)];
 let client:Client;
+let access:ReturnType<typeof import("./permissions.ts").permissions>|undefined;
+let loadingAccess:Promise<NonNullable<typeof access>>|undefined;
 let editing=false;
 type Review={chain:number;tx:Uint8Array;effects:Map<string,bigint>;gas:bigint;hash:string;ready:boolean};
 let reviewed:Review|undefined;
@@ -182,6 +184,25 @@ function previous(id:Uint8Array,number:bigint,container:HTMLElement){
   };
   container.append(button);
 }
+async function changeAccess(enabled:boolean){
+  const current=wallet;
+  check(current && !current.profile.privateMode && !editing,"Select a standard wallet");
+  if(!!current.profile.includeAuthority===enabled)return;
+  stop();
+  const updated=empty({...current.profile,id:crypto.randomUUID(),includeAuthority:enabled});
+  await client.cache.reset(updated);
+  profiles.postMessage("changed");
+  if(wallet!==current)return;
+  access?.clear();
+  render(updated,false);
+  start();
+}
+async function showAccess(){
+  loadingAccess??=import("./permissions.js").then(module=>module.permissions(client,changeAccess,report));
+  access=await loadingAccess;
+  if(page==="access" && !editing && wallet && !wallet.profile.privateMode)access.render(wallet);
+}
+
 function render(p:Portfolio,fresh:boolean){
   wallet=p;
   localPlan?.refresh();
@@ -205,6 +226,8 @@ function render(p:Portfolio,fresh:boolean){
     else tab.removeAttribute("aria-current");
   }
   $("relay").hidden=page!=="relay";
+  $("access").hidden=page!=="access" || p.profile.privateMode;
+  if(!$("access").hidden)void showAccess().catch(report);
   $("verify").hidden=!config.proofs || p.profile.privateMode || page!=="assets";
   list.replaceChildren();
   if(page==="assets")assets(p);
@@ -222,6 +245,7 @@ function render(p:Portfolio,fresh:boolean){
   }
 }
 function stop(){
+  access?.clear();
   clearProof();
   active.abort();
   active=new AbortController();
@@ -247,6 +271,10 @@ function start(){
   }).catch(report);
 }
 function showDemoOption(){
+  const prefix=$<HTMLInputElement>("private").checked;
+  const permissions=$<HTMLInputElement>("include-authority");
+  permissions.disabled=prefix;
+  if(prefix)permissions.checked=false;
   $("try-demo").hidden=!localDemo || !!wallet || !!$<HTMLTextAreaElement>("addresses").value ||
     $<HTMLInputElement>("private").checked;
 }
@@ -259,6 +287,8 @@ function manage(open:boolean){
   $("cancel").hidden=$("forget").hidden=!wallet;
   $("addresses").textContent="";
   $("profile").querySelector("textarea")!.value="";
+  $<HTMLInputElement>("private").checked=!!wallet?.profile.privateMode;
+  $<HTMLInputElement>("include-authority").checked=!!wallet?.profile.includeAuthority;
   showDemoOption();
   notice("");
   if(!open && wallet){render(wallet,false);start();}
@@ -481,7 +511,8 @@ async function main(){
         return derive(coin,rawAddress(line));
       });
       const distinct=[...new Map(keys.map(k=>[hex(k),k])).values()];
-      const p=empty({id:crypto.randomUUID(),keys:distinct,network:config.api,privateMode,demo});
+      const includeAuthority=demo || (!privateMode && $<HTMLInputElement>("include-authority").checked);
+      const p=empty({id:crypto.randomUUID(),keys:distinct,network:config.api,privateMode,demo,includeAuthority});
       await client.cache.reset(p);
       profiles.postMessage("changed");
       localPlan?.close();
@@ -492,6 +523,7 @@ async function main(){
     }finally{savingProfile=false;}
   }
   for(const t of tabs)t.onclick=()=>{
+    if(page==="access" && t.dataset.page!=="access")access?.clear();
     page=t.dataset.page!;
     $("connect").textContent=page==="relay"?"Relay access":"Connect";
     if(wallet)render(wallet,$("live").dataset.fresh==="yes");

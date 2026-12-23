@@ -74,6 +74,44 @@ Open a new cache slot after a network reset. Account order, key set, API origin,
 
 For a production build use HTTPS for `api` and `cdn`. The default CDN is the API origin. An optional `backup` can point to a second configured reader in the same zone. Use `authorize: async () => ({Authorization: "Bearer " + await getReadToken()})` for a protected API. The client sends read headers to the configured reader pair. History and dictionary requests use separate fetches without those headers. Grant only required browser host permissions. A normal web page needs a suitable same-origin proxy or an explicit CORS policy at your ingress.
 
+## Inspect account permissions
+
+Opt in at profile creation. Use a fresh slot when changing `includeAuthority`. Prefix mode cannot request permissions. This example continues the Node demo with the first account's address key.
+
+```js
+const owner = snapshot.profile.keys[0]
+const account = {owner, chainId: 1, network: "hub-demo",
+  signer: "cosmos1zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3pahzj0"}
+const access = await openPortfolio({
+  api: "http://127.0.0.1:8080", keys: [owner], includeAuthority: true
+})
+const {authority} = await access.sync()
+console.log(authority?.chains, authority?.granted, authority?.received)
+const previous = await access.signingKey({
+  ...account, height: 100n, position: "before", txIndex: 2
+})
+console.log(previous.key.natural_address)
+const query = {owner, chainId: 1, view: "actions"}
+let page = await access.authority(query)
+console.log(page.actions)
+while (page.truncated) {
+  page = await access.authority({...query, cursor: page.next_cursor, revision: page.revision})
+  console.log(page.actions)
+}
+```
+
+The summary is replaced on every populated sync. Check `authority?.chains` for module scope, baseline and partial flags before displaying an empty list. An absent summary means unknown coverage. Use detail pages for truncated data. The available views are `key`, `controlled`, `granted`, `received`, `withdrawals`, `actions` and `rotations`. Key positions use a block height and zero-based transaction index. The default is the latest indexed end-of-block state. The server rejects requests before the baseline. A changed list requires restarting pagination.
+
+## Check off-chain signatures
+
+Given a watched `account` as above, `message` as a string or bytes, and a Keplr-compatible `signature`, call `await access.verifyAdr36(account, message, signature)`. For historical checks pass the same position fields as `signingKey`. An invalid signature returns false. Missing, degraded or incomplete key coverage and unsupported signing algorithms throw. The standalone `verifyAdr36(binding, message, signature)` helper accepts a previously resolved `SigningKey`. Its answer applies only to that binding.
+
+Only in response to a user's signing request, `access.signAdr36(account, message, signerCallback)` can delegate to an external wallet. The callback receives network, stable Bech32 signer and bytes. It returns a promise for a standard `{pub_key: {type, value}, signature}` object. The SDK reads the current key before and after approval and verifies the signature locally. The SDK never requests private keys.
+
+Pass `{remember: true}` as the last argument of the reader's signature methods to retain a receipt only for that successful check. The receipt contains the signer, network, lookup position, local time and SHA-256 digest of canonical sign bytes. An optional `origin` must be an HTTPS origin. It is a caller-provided label. List receipts with `await access.adr36Receipts()` and remove them with `await access.clearAdr36Receipts()`. Use `openWalletCache` for persistent, profile-scoped storage. The default in-memory cache loses receipts on close. Neither receipt type records the message or signature.
+
+ADR-036 supports Cosmos secp256k1 and `sign/MsgSignData` here. The signature itself contains no trusted network, origin or timestamp. Independently validate the challenge, expiry and expected application. Key bindings rely on the indexer's account state. The verifier never sends a signature or message to the indexer.
+
 ## Interpret the data
 
 * Preserve cursors, heights and monetary values as integers. `unsigned` converts the unsigned amount bytes to a `bigint`. `formatUnits` is for display. Keep bank assets and exchange collateral separate.

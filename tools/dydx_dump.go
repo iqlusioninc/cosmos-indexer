@@ -7,10 +7,12 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 
 	dbm "github.com/cosmos/cosmos-db"
 	"github.com/cosmos/cosmos-sdk/client/flags"
@@ -65,7 +67,27 @@ func dumpIndexerKV(app *dydxapp.App, dest string) error {
 	defer os.Remove(file.Name())
 	defer file.Close()
 	writer := bufio.NewWriterSize(file, 1<<20)
-	for _, name := range []string{"bank", "distribution", "staking", "subaccounts"} {
+	stores := []string{"bank", "distribution", "staking", "subaccounts"}
+	var modules []string
+	if env := os.Getenv("INDEXER_AUTHORITY"); env != "" {
+		modules = strings.Split(env, ",")
+		for i, module := range modules {
+			if i > 0 && module <= modules[i-1] {
+				return fmt.Errorf("expected unique sorted authority modules")
+			}
+			switch module {
+			case "auth":
+				stores = append(stores, "acc")
+			case "authz", "feegrant":
+				stores = append(stores, module)
+			case "withdraw":
+				// distribution is already included.
+			default:
+				return fmt.Errorf("unknown authority module")
+			}
+		}
+	}
+	for _, name := range stores {
 		key := app.GetKVStoreKey()[name]
 		if key == nil {
 			return fmt.Errorf("missing store %s", name)
@@ -81,6 +103,11 @@ func dumpIndexerKV(app *dydxapp.App, dest string) error {
 			}
 			return it.Error()
 		}(); err != nil {
+			return err
+		}
+	}
+	if len(modules) > 0 {
+		if err := json.NewEncoder(writer).Encode(map[string][]string{"authority_modules": modules}); err != nil {
 			return err
 		}
 	}

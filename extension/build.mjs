@@ -56,6 +56,10 @@ if(proofs){
 const config=JSON.stringify({api,backup,cdn,auth,chains,proofs,relayHost});
 writeFileSync(resolve(dist,"config.json"),config);
 // Keep the SDK modules individually importable by tools and integration tests.
+const notices=["curves","hashes"].map(name=>"@noble/"+name+"\n"+readFileSync("node_modules/@noble/"+name+"/LICENSE","utf8"));
+buildSync({entryPoints:["src/secp256k1.js"],outfile:resolve(dist,"secp256k1.js"),
+  bundle:true,platform:"browser",format:"esm",target:"chrome123",minify:true,
+  banner:{js:"/*!\n"+notices.join("\n")+"*/"}});
 for (const file of readdirSync("src").filter(f=>f.endsWith(".ts") && !f.endsWith(".d.ts"))) {
   if(file==="popup.ts" || file==="startup.ts")continue;
   const source = transformSync(readFileSync("src/"+file,"utf8"),{loader:"ts",target:"chrome123"}).code;
@@ -67,7 +71,7 @@ for (const entry of ["startup","popup"]){
     entryPoints:["src/"+entry+".ts"],outfile:resolve(dist,entry+".js"),
     bundle:true,platform:"browser",format:entry==="startup"?"iife":"esm",
     target:"chrome123",minifySyntax:true,minifyWhitespace:true,
-    define:{__COSMOS_CONFIG:config},external:["./planner.js"],
+    define:{__COSMOS_CONFIG:config},external:["./planner.js","./permissions.js","./secp256k1.js"],
   });
 }
 execFileSync("zig",["build-exe","key.zig","-target","wasm32-freestanding","-O","ReleaseSmall",

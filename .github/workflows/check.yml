@@ -329,11 +329,11 @@ jobs:
       - name: Run a released Gaia node through export, plugin, three brokers, wallet and recovery
         if: "!cancelled() && steps.node_tools.outcome == 'success'"
         timeout-minutes: 12
-        run: /usr/bin/python3 -u tools/chain_lab.py gaia "$RUNNER_TEMP/gaiad" ${PARITY_ARGS}
+        run: /usr/bin/python3 -u tools/chain_lab.py gaia "$RUNNER_TEMP/gaiad" --authority ${PARITY_ARGS}
       - name: Run Gaia without a plugin through the Comet and bank gRPC fallback
         if: contains(github.event.head_commit.message, '[fallback]')
         timeout-minutes: 12
-        run: /usr/bin/python3 -u tools/chain_lab.py gaia "$RUNNER_TEMP/gaiad" --fallback --downtime ${PARITY_ARGS}
+        run: /usr/bin/python3 -u tools/chain_lab.py gaia "$RUNNER_TEMP/gaiad" --fallback --downtime --authority ${PARITY_ARGS}
       - name: Check the released Injective daemon over height-pinned Comet queries
         timeout-minutes: 12
         if: >-

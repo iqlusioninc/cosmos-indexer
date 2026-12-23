@@ -1,11 +1,13 @@
 import type { Balance, Stake, Subaccount, ValRewardRate, SyncResponse, DenomMeta,
-  CrossChainJourney, HistoryHead, ChainTip } from "./schema.ts";
+  CrossChainJourney, HistoryHead, ChainTip, Authority } from "./schema.ts";
+import {checkAuthority} from "./authority.ts";
 import {check,hex,unsigned} from "./wire.ts";
 
 export interface Profile {
   id:string;
   keys:Uint8Array[];
   privateMode:boolean;
+  includeAuthority?:boolean;
   network:string;
   demo?:boolean;
   epoch?:string;
@@ -24,6 +26,7 @@ export type Portfolio={
   prefixSeq?:Map<string,bigint>;
   degraded:number[];
   tips:ChainTip[];
+  authority?:Authority;
 };
 
 export function empty(profile:Profile):Portfolio{
@@ -41,6 +44,11 @@ export function patch(old:Portfolio,r:SyncResponse,dictionary:Map<number,DenomMe
   check(r.global_seq>=old.seq,"Replica behind local cache");
   check(r.denom_dict_ver>=old.dictionary,"Dictionary regressed");
   check(r.status===2 || (old.seq>0n && (r.status===0 || r.status===1)),"Invalid snapshot status");
+  const permissions=r.authority??[];
+  check(!permissions.length || (permissions.length===1 && r.status!==0 &&
+    old.profile.includeAuthority && !old.profile.privateMode && permissions[0].global_seq===r.global_seq),
+    "Unexpected permissions data");
+  if(permissions.length)checkAuthority(permissions[0],old.profile.keys);
   const common={seq:r.global_seq,dictionary:r.denom_dict_ver,metadata:dictionary,
     updated:now,degraded:r.degraded_chains,tips:r.tips.length?r.tips:old.tips};
   if(r.status===0){
@@ -50,7 +58,7 @@ export function patch(old:Portfolio,r:SyncResponse,dictionary:Map<number,DenomMe
   const base=r.status===2?empty(old.profile):old;
   const next={...base,...common,balances:new Map(base.balances),staking:new Map(base.staking),
     margin:new Map(base.margin),rates:new Map(base.rates),active:r.active_journeys,
-    recent:r.recent_journeys,history:r.history};
+    recent:r.recent_journeys,history:r.history,authority:permissions[0]};
   const allowed=new Set(old.profile.keys.map(hex));
   for(const c of r.chains){
     const owner=hex(c.addr_key),chain=c.chain_id;

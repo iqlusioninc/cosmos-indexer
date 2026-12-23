@@ -423,18 +423,21 @@ pub(super) async fn populate(
 ) -> Result<()> {
     ensure!(b.changes.is_empty() && b.bank.is_empty());
     let mut keys = Keys::new();
-    select(chain, &b.events, &mut keys)?;
-    for tx in &b.executions {
-        select(chain, &tx.events, &mut keys)?;
+    if !chain.uses_bank_queries() || chain.comet_staking {
+        select(chain, &b.events, &mut keys)?;
+        for tx in &b.executions {
+            select(chain, &tx.events, &mut keys)?;
+        }
     }
     if chain.uses_bank_queries() {
         ensure!(
-            chain.comet_staking
-                && keys
-                    .iter()
-                    .all(|(name, _)| matches!(*name, "staking" | "distribution")),
+            keys.iter()
+                .all(|(name, _)| matches!(*name, "staking" | "distribution")),
             "only staking and distribution may supplement gRPC balances"
         );
+    }
+    if !chain.authority.is_empty() {
+        keys.extend(crate::origin::authority::hints(chain, b)?);
     }
     resolve_slashes(client, url, b, &mut keys).await?;
     let height = b.height;

@@ -7,6 +7,7 @@ use crate::{
 };
 use anyhow::{Result, ensure};
 use prost::Message;
+pub mod authority;
 pub(crate) mod balances;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -132,6 +133,7 @@ fn write(
     if f.chain_id == 0 {
         ensure!(
             f.height == 0
+                && f.authority.is_empty()
                 && f.changes.is_empty()
                 && f.val_rates.is_empty()
                 && f.block_hash.is_empty()
@@ -230,6 +232,7 @@ fn write(
             tx.put(Table::Sys, b"rate_seq", &seq.to_be_bytes())?;
             changed.keys.insert(key);
         }
+        authority::apply(tx, &tip, f.authority, seed, seq, &mut changed)?;
         tx.put(Table::Tip, &id, &tip.encode_to_vec())?;
     }
 
@@ -553,6 +556,9 @@ fn sync_at(tx: &Tx<'_>, q: &SyncRequest) -> Result<SyncResponse> {
             owners.push((key, meta));
         }
     }
+    if q.include_authority && !updated {
+        updated = authority::changed(tx, &q.addr_keys, since)?;
+    }
     if !updated && tx.number(b"rate_seq")? <= since {
         return Ok(out);
     }
@@ -571,6 +577,10 @@ fn sync_at(tx: &Tx<'_>, q: &SyncRequest) -> Result<SyncResponse> {
         return Ok(out);
     }
     out.status = if since == 0 { 2 } else { 1 };
+    if q.include_authority {
+        out.authority
+            .push(authority::summary(tx, &q.addr_keys, global_seq)?);
+    }
     for (key, meta) in owners {
         read_account(tx, key, &meta, since, &mut out)?;
     }

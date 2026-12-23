@@ -1,17 +1,25 @@
-/** Read-only entry point for a wallet, browser application or Node process. */
+/** Wallet reader with optional local ADR-036 verification and external signing. */
 import {openCache,memoryCache,type WalletCache} from "./cache.ts";
 import {Client} from "./client.ts";
 import {hasher,rawAddress} from "./key.ts";
 import {empty,type Portfolio} from "./portfolio.ts";
 import {watchVisible} from "./views.ts";
 import {check,hex} from "./wire.ts";
-import type {HistoryBucket} from "./schema.ts";
+import type {HistoryBucket,Authority} from "./schema.ts";
+import type {AuthorityQuery,KeyQuery,SigningKey} from "./authority.ts";
+import {messageBytes,receipt,requestSignature,verifyAdr36,
+  type Adr36Data,type Adr36Options,type Adr36Receipt,type Adr36Signature,type SignArbitrary} from "./adr36.ts";
 
 export {formatUnits,bonded,reward,rateId,lifecycle} from "./portfolio.ts";
 export {hex,unsigned} from "./wire.ts";
 export {packetReference} from "./relay.ts";
+export {adr36SignBytes,verifyAdr36} from "./adr36.ts";
+export type {Adr36Data,Adr36Options,Adr36Receipt,Adr36Signature,SignArbitrary};
+export type {AuthorityQuery,KeyQuery,SigningKey};
+export type {AuthorityView,KeyPosition} from "./authority.ts";
 export type {Portfolio,WalletCache};
-export type {CrossChainJourney,DenomMeta,HistoryBucket} from "./schema.ts";
+export type {CrossChainJourney,DenomMeta,HistoryBucket,Authority,AccountKey,KeyRotation,AuthorityCoverage,
+  Permission,GrantLimit,GrantCoin,Withdrawal,AuthorityAction} from "./schema.ts";
 
 export type Account={coinType:number;address:string};
 export type WalletOptions={
@@ -20,6 +28,7 @@ export type WalletOptions={
   backup?:string;
   epoch?:string;
   privateMode?:boolean;
+  includeAuthority?:boolean;
   cache?:WalletCache;
   authorize?:()=>Promise<Record<string,string>>;
   request?:typeof fetch;
@@ -33,6 +42,12 @@ export interface PortfolioReader {
   sync(signal?:AbortSignal):Promise<Portfolio>;
   watch(signal:AbortSignal,paint:(value:Portfolio)=>void,offline:(reason:string)=>void):Promise<void>;
   history(id:Uint8Array,number:bigint,signal?:AbortSignal):Promise<HistoryBucket>;
+  authority(q:AuthorityQuery,signal?:AbortSignal):Promise<Authority>;
+  signingKey(q:KeyQuery,signal?:AbortSignal):Promise<SigningKey>;
+  verifyAdr36(q:KeyQuery,data:Adr36Data,signature:Adr36Signature,options?:Adr36Options):Promise<boolean>;
+  signAdr36(q:KeyQuery,data:Adr36Data,sign:SignArbitrary,options?:Adr36Options):Promise<Adr36Signature>;
+  adr36Receipts():Promise<Adr36Receipt[]>;
+  clearAdr36Receipts():Promise<void>;
 }
 
 /** Use a different opaque slot for each independently managed profile. */
@@ -66,25 +81,78 @@ async function keysFor(o:WalletOptions){
 export async function openPortfolio(options:WalletOptions):Promise<PortfolioReader>{
   const api=origin(options.api),cdn=origin(options.cdn??api);
   const backup=options.backup===undefined?undefined:origin(options.backup);
-  const {epoch="",privateMode=false}=options;
+  const {epoch="",privateMode=false,includeAuthority=false}=options;
+  check(typeof includeAuthority==="boolean" && !(includeAuthority && privateMode),
+    "Permissions require exact-key mode");
   check(typeof epoch==="string" && epoch.length<=128 && typeof privateMode==="boolean",
         "Invalid network epoch or privacy mode");
   const shared=!!options.cache,cache=options.cache??memoryCache();
   const client=new Client({api,cdn,backup,auth:"",proofs:false,chains:{}},cache,
     options.authorize,options.request);
   const keys=await keysFor(options);
-  const start=await cache.claim(empty({id:crypto.randomUUID(),keys,privateMode,network:api,epoch}));
+  const start=await cache.claim(empty({id:crypto.randomUUID(),keys,privateMode,includeAuthority,network:api,epoch}));
   const profile=start.profile;
   check(profile.network===api && (profile.epoch??"")===epoch && profile.privateMode===privateMode &&
+        !!profile.includeAuthority===includeAuthority &&
         profile.keys.length===keys.length && keys.every((k,i)=>hex(k)===hex(profile.keys[i])),
-        "Cache belongs to a different wallet, deployment or privacy mode. Choose another slot.");
+        "Cache belongs to a different wallet, deployment or privacy mode. Check permissions or choose another slot.");
   const id=profile.id;
   async function current(){
     const p=await cache.load();
     check(p && p.profile.id===id,"Wallet changed");
     return p;
   }
+  async function signingKey(query:KeyQuery,signal=new AbortController().signal){
+    const q=structuredClone(query);
+    const binding=await client.signingKey(await current(),q,signal);
+    await current();
+    signal.throwIfAborted();
+    return binding;
+  }
+  async function receipts(change?:Adr36Receipt|null){
+    check(includeAuthority && cache.receipts,"Local signature receipts unavailable");
+    return cache.receipts(id,change);
+  }
+  async function checkSignature(query:KeyQuery,input:Adr36Data,options:Adr36Options,
+    signature?:Adr36Signature,sign?:SignArbitrary){
+    const q=structuredClone(query),data=messageBytes(input);
+    const {signal,origin,remember=false}=options;
+    check(typeof remember==="boolean" && (!remember || cache.receipts),"Local signature receipts unavailable");
+    if(remember && origin!==undefined)
+      check(new URL(origin).protocol==="https:" && new URL(origin).origin===origin,"Use only an HTTPS origin");
+    if(sign)check(!q.height && (!q.position || q.position==="end"),"Cannot sign at a historical height");
+    let binding=await signingKey(q,signal);
+    if(sign){
+      signature=await requestSignature(binding,data,sign);
+      // A hardware wallet or approval prompt may have stayed open over
+      // several blocks. Resolve again before accepting its response.
+      binding=await signingKey(q,signal);
+    }
+    if(!signature || !await verifyAdr36(binding,data,signature))return;
+    signal?.throwIfAborted();
+    await current();
+    if(remember)await receipts(await receipt(binding,data,sign?"signed":"verified",origin));
+    return signature;
+  }
   return {
+    signingKey,
+    async authority(query,signal=new AbortController().signal){
+      const q=structuredClone(query);
+      const result=await client.authority(await current(),q,signal);
+      await current();
+      return result;
+    },
+    async verifyAdr36(q,data,signature,options={}){
+      return !!await checkSignature(q,data,options,structuredClone(signature));
+    },
+    async signAdr36(q,data,sign,options={}){
+      check(typeof sign==="function","Select an external signer");
+      const signature=await checkSignature(q,data,options,undefined,sign);
+      check(signature,"Signature does not match the current account key");
+      return signature;
+    },
+    adr36Receipts:()=>receipts(),
+    async clearAdr36Receipts(){await receipts(null);},
     async cached(){
       const p=await current();
       return p.seq?p:undefined;

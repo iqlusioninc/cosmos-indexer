@@ -18,6 +18,8 @@ pub struct SyncRequest {
     pub include_denoms: bool,
     #[prost(uint32, repeated, tag = "8")]
     pub known_denom_ids: Vec<u32>,
+    #[prost(bool, tag = "9")]
+    pub include_authority: bool,
 }
 #[derive(Clone, PartialEq, prost::Message, serde::Serialize, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -46,6 +48,8 @@ pub struct SyncResponse {
     pub denoms: Vec<DenomMeta>,
     #[prost(bool, tag = "12")]
     pub denoms_current: bool,
+    #[prost(message, repeated, tag = "13")]
+    pub authority: Vec<Authority>,
 }
 #[derive(Clone, PartialEq, prost::Message, serde::Serialize, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -296,6 +300,214 @@ pub struct BlockFrame {
     pub denom_changes: Vec<DenomMeta>,
     #[prost(uint32, tag = "14")]
     pub denom_count: u32,
+    #[prost(message, repeated, tag = "15")]
+    pub authority: Vec<Authority>,
+}
+#[derive(Clone, PartialEq, prost::Message, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AuthorityCoverage {
+    #[prost(uint32, tag = "1")]
+    pub chain_id: u32,
+    #[prost(string, tag = "2")]
+    pub network: String,
+    #[prost(string, tag = "3")]
+    pub hrp: String,
+    #[prost(uint32, tag = "4")]
+    pub coin_type: u32,
+    #[prost(string, repeated, tag = "5")]
+    pub modules: Vec<String>,
+    #[prost(uint64, tag = "6")]
+    pub since_height: u64,
+    #[prost(uint64, tag = "7")]
+    pub height: u64,
+    #[prost(uint64, tag = "8")]
+    pub time_ms: u64,
+    #[prost(bool, tag = "9")]
+    pub seeded: bool,
+    #[prost(bool, tag = "10")]
+    pub partial: bool,
+}
+#[derive(Clone, PartialEq, prost::Message, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AccountKey {
+    #[prost(uint32, tag = "1")]
+    pub chain_id: u32,
+    #[prost(bytes, tag = "2")]
+    pub addr_key: Vec<u8>,
+    #[prost(string, tag = "3")]
+    pub address: String,
+    #[prost(string, tag = "4")]
+    pub key_type: String,
+    #[prost(bytes, tag = "5")]
+    pub key_bytes: Vec<u8>,
+    #[prost(string, tag = "6")]
+    pub natural_address: String,
+    #[prost(uint64, tag = "7")]
+    pub height: u64,
+    #[prost(uint32, tag = "8")]
+    pub tx_index: u32,
+    #[prost(bool, tag = "9")]
+    pub ordered: bool,
+    #[prost(bool, tag = "10")]
+    pub removed: bool,
+}
+#[derive(Clone, PartialEq, prost::Message, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct KeyRotation {
+    #[prost(message, repeated, tag = "1")]
+    pub keys: Vec<AccountKey>,
+    #[prost(bytes, tag = "2")]
+    pub tx_hash: Vec<u8>,
+    #[prost(uint64, tag = "3")]
+    pub time_ms: u64,
+}
+#[derive(Clone, PartialEq, prost::Message, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct GrantCoin {
+    #[prost(string, tag = "1")]
+    pub denom: String,
+    #[prost(string, tag = "2")]
+    pub amount: String,
+}
+#[derive(Clone, PartialEq, prost::Message, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct GrantLimit {
+    #[prost(string, tag = "1")]
+    pub kind: String,
+    #[prost(message, repeated, tag = "2")]
+    pub coins: Vec<GrantCoin>,
+    #[prost(string, tag = "3")]
+    pub port: String,
+    #[prost(string, tag = "4")]
+    pub channel: String,
+    #[prost(string, repeated, tag = "5")]
+    pub allow: Vec<String>,
+    #[prost(string, repeated, tag = "6")]
+    pub deny: Vec<String>,
+    #[prost(string, repeated, tag = "7")]
+    pub memos: Vec<String>,
+}
+#[derive(Clone, PartialEq, prost::Message, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Permission {
+    #[prost(uint32, tag = "1")]
+    pub chain_id: u32,
+    #[prost(string, tag = "2")]
+    pub kind: String,
+    #[prost(string, tag = "3")]
+    pub granter: String,
+    #[prost(string, tag = "4")]
+    pub grantee: String,
+    #[prost(string, tag = "5")]
+    pub message_type: String,
+    #[prost(string, tag = "6")]
+    pub authorization_type: String,
+    #[prost(uint64, tag = "7")]
+    pub expires_ms: u64,
+    #[prost(message, repeated, tag = "8")]
+    pub limits: Vec<GrantLimit>,
+    #[prost(string, repeated, tag = "9")]
+    pub allowed_messages: Vec<String>,
+    #[prost(uint64, tag = "10")]
+    pub period_ms: u64,
+    #[prost(uint64, tag = "11")]
+    pub period_reset_ms: u64,
+    #[prost(bool, tag = "12")]
+    pub opaque: bool,
+    #[prost(bytes, tag = "13")]
+    pub opaque_value: Vec<u8>,
+    #[prost(bool, tag = "14")]
+    pub removed: bool,
+    #[prost(uint64, tag = "15")]
+    pub height: u64,
+}
+#[derive(Clone, PartialEq, prost::Message, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Withdrawal {
+    #[prost(uint32, tag = "1")]
+    pub chain_id: u32,
+    #[prost(string, tag = "2")]
+    pub delegator: String,
+    #[prost(string, tag = "3")]
+    pub recipient: String,
+    #[prost(uint64, tag = "4")]
+    pub height: u64,
+}
+#[derive(Clone, PartialEq, prost::Message, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AuthorityAction {
+    #[prost(uint32, tag = "1")]
+    pub chain_id: u32,
+    #[prost(uint64, tag = "2")]
+    pub height: u64,
+    #[prost(uint32, tag = "3")]
+    pub tx_index: u32,
+    #[prost(uint32, tag = "4")]
+    pub msg_index: u32,
+    #[prost(uint32, tag = "5")]
+    pub inner_index: u32,
+    #[prost(bytes, tag = "6")]
+    pub tx_hash: Vec<u8>,
+    #[prost(uint64, tag = "7")]
+    pub time_ms: u64,
+    #[prost(string, tag = "8")]
+    pub action: String,
+    #[prost(string, tag = "9")]
+    pub granter: String,
+    #[prost(string, tag = "10")]
+    pub grantee: String,
+    #[prost(string, tag = "11")]
+    pub message_type: String,
+}
+#[derive(Clone, PartialEq, prost::Message, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Authority {
+    #[prost(message, repeated, tag = "1")]
+    pub chains: Vec<AuthorityCoverage>,
+    #[prost(message, repeated, tag = "2")]
+    pub keys: Vec<AccountKey>,
+    #[prost(message, repeated, tag = "3")]
+    pub controlled: Vec<AccountKey>,
+    #[prost(message, repeated, tag = "4")]
+    pub rotations: Vec<KeyRotation>,
+    #[prost(message, repeated, tag = "5")]
+    pub granted: Vec<Permission>,
+    #[prost(message, repeated, tag = "6")]
+    pub received: Vec<Permission>,
+    #[prost(message, repeated, tag = "7")]
+    pub withdrawals: Vec<Withdrawal>,
+    #[prost(message, repeated, tag = "8")]
+    pub actions: Vec<AuthorityAction>,
+    #[prost(bool, tag = "9")]
+    pub truncated: bool,
+    #[prost(uint64, tag = "10")]
+    pub global_seq: u64,
+    #[prost(bytes, tag = "11")]
+    pub next_cursor: Vec<u8>,
+    #[prost(uint64, tag = "12")]
+    pub revision: u64,
+}
+#[derive(Clone, PartialEq, prost::Message, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AuthorityRequest {
+    #[prost(bytes, tag = "1")]
+    pub addr_key: Vec<u8>,
+    #[prost(uint32, tag = "2")]
+    pub chain_id: u32,
+    #[prost(string, tag = "3")]
+    pub view: String,
+    #[prost(uint64, tag = "4")]
+    pub height: u64,
+    #[prost(string, tag = "5")]
+    pub position: String,
+    #[prost(uint32, tag = "6")]
+    pub tx_index: u32,
+    #[prost(bytes, tag = "7")]
+    pub cursor: Vec<u8>,
+    #[prost(uint64, tag = "8")]
+    pub revision: u64,
+    #[prost(uint64, tag = "9")]
+    pub minimum_seq: u64,
 }
 #[derive(Clone, PartialEq, prost::Message, serde::Serialize, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]

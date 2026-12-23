@@ -30,7 +30,8 @@
       <label for="addresses">Bech32 or 0x address</label>
       <textarea id="addresses" autocomplete="off" spellcheck="false" required rows="4" placeholder="cosmos1…&#10;inj1… or 0x…&#10;terra1…"></textarea>
       <label class="choice"><input type="checkbox" id="private"> Use prefix groups for balances only</label>
-      <p class="note">Standard sync sends hashed address keys. Prefix mode requests a group of neighboring accounts and disables live updates, history and transfers.</p>
+      <label class="choice"><input type="checkbox" id="include-authority"> Include account keys and permissions</label>
+      <p class="note">Standard sync sends hashed address keys. Prefix mode requests a group of neighboring accounts and disables live updates, permissions, history and transfers.</p>
       <button type="submit" class="primary">Watch portfolio</button>
       <div class="inline"><button type="button" id="cancel" class="ghost" hidden>Cancel</button><button type="button" class="ghost danger" id="forget" hidden>Remove accounts</button></div>
     </form>
@@ -45,9 +46,64 @@
       <button data-page="assets" aria-current="page">Assets</button>
       <button data-page="transfers">Transfers</button>
       <button data-page="history">History</button>
+      <button data-page="access" aria-label="Account access and permissions">Access</button>
       <button data-page="relay">Relay</button>
     </nav>
     <div id="list"></div>
+    <section id="access" hidden>
+      <div class="inline"><h2>Account permissions</h2><button id="access-toggle" class="ghost" type="button">Enable</button></div>
+      <p class="note" id="access-status" role="status"></p>
+      <div id="access-body" hidden>
+        <label for="access-chain">Indexed network</label>
+        <select id="access-chain"></select>
+        <div id="authority-summary"></div>
+        <details id="access-pages" hidden>
+          <summary>Browse complete lists</summary>
+          <form id="authority-pages">
+            <div class="inline"><label>Account<select id="page-account"></select></label>
+              <label>List<select id="page-view">
+                <option value="granted">Granted</option><option value="received">Received</option>
+                <option value="controlled">Controlled</option><option value="rotations">Key changes</option>
+                <option value="actions">Activity</option><option value="withdrawals">Withdrawals</option>
+              </select></label>
+            </div>
+            <button type="submit">Read first page</button>
+          </form>
+          <section id="authority-page"></section>
+          <button type="button" id="next-authority" hidden>Next page</button>
+        </details>
+        <details id="signature-check">
+          <summary>Verify an ADR-036 signature</summary>
+          <p class="note">Your message and signature stay here. The indexer receives a request for the account key at the chosen height. A match cannot establish the signing time, network or website.</p>
+          <form id="adr36" autocomplete="off">
+            <label for="adr36-signer">Signer address</label>
+            <input id="adr36-signer" required spellcheck="false" maxlength="90" placeholder="Watched Bech32 account">
+            <label for="adr36-message">Original message</label>
+            <textarea id="adr36-message" required spellcheck="false" rows="3" maxlength="90000"></textarea>
+            <label class="choice"><input id="adr36-binary" type="checkbox"> Message is base64-encoded bytes</label>
+            <label for="adr36-signature">Signature JSON</label>
+            <textarea id="adr36-signature" required spellcheck="false" rows="3" maxlength="4096" placeholder='{"pub_key": {…}, "signature": "…"}'></textarea>
+            <div class="inline">
+              <label>Block height<input id="adr36-height" inputmode="numeric" maxlength="20" placeholder="Latest"></label>
+              <label>Key position<select id="adr36-position">
+                <option value="end">End of block</option>
+                <option value="before">Before transaction</option><option value="after">After transaction</option>
+              </select></label>
+            </div>
+            <label id="adr36-index-label" hidden>Transaction index (starts at 0)<input id="adr36-index" inputmode="numeric" maxlength="10"></label>
+            <label class="choice"><input id="adr36-save" type="checkbox"> Keep a receipt on this device</label>
+            <small>Save the account, key lookup position, local time and sign-bytes digest for this check only. The newest 50 receipts stay on this device.</small>
+            <button type="submit" class="primary" id="adr36-verify">Verify locally</button>
+          </form>
+          <p id="adr36-result" role="status"></p>
+        </details>
+        <details id="local-log">
+          <summary>Local ADR-036 receipts</summary>
+          <div id="adr36-receipts"></div>
+          <button id="adr36-clear" class="ghost danger" type="button" hidden>Clear receipts</button>
+        </details>
+      </div>
+    </section>
     <details id="verify" hidden>
       <summary>Verify a historical balance</summary>
       <p class="note">Use an independently verified cosmos-header file. The proof request identifies one account and height to the archive.</p>

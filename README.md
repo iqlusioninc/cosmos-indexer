@@ -33,7 +33,8 @@ cosmos1zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3pahzj0
 ```
 
 3. Watch the Hub balance change every two seconds. Use **Open in side panel** to keep it visible. The popup and panel share one live stream per profile. Inspect exchange collateral and Transfers, then load an older 50-transaction page in History.
-4. Stop the demo and reopen the popup. It retains the cached portfolio and marks it as cached. Forget the profile before restarting the demo, which starts a fresh sequence.
+4. Open **Access** to see a delegated transfer between two key rotations. Inspect the remaining send limit, fee allowance and reward destination. Learn how to enable [account permissions, ADR-034 and ADR-036](docs/authority.md) on a reviewed chain.
+5. Stop the demo and reopen the popup. It retains the cached portfolio and marks it as cached. Forget the profile before restarting the demo, which starts a fresh sequence.
 
 The demo binds only to `127.0.0.1:8080` and never broadcasts. For a socket-free run, project three recorded observations, replay them and inspect the resulting sequence.
 
@@ -47,7 +48,7 @@ EDGE_DB="$work/replica" target/debug/cosmos-edge inspect
 
 ## Read a portfolio from your own wallet
 
-The [read-only SDK](docs/sdk.md) works in Node and browser applications. It includes Protobuf, the WebAssembly address hasher, IndexedDB caching, live updates, history and IBC packet references. It has no runtime npm dependencies. With the demo running, try `node extension/examples/portfolio.mjs --watch` from a built checkout. The `wallet-sdk` artifact contains an installable tarball for other projects.
+The [wallet SDK](docs/sdk.md) works in Node and browser applications. It includes Protobuf, the WebAssembly address hasher, IndexedDB caching, live updates, history, IBC packet references and optional permission reads. It can verify ADR-036 signatures locally and delegate signing to a caller-selected wallet. It has no runtime npm dependencies. With the demo running, try `node extension/examples/portfolio.mjs --watch` from a built checkout. The `wallet-sdk` artifact contains an installable tarball for other projects.
 
 ## Run against a local chain
 

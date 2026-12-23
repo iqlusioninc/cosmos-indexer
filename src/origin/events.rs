@@ -355,12 +355,43 @@ pub fn collect(
     b: &Block,
     out: &mut Portfolio,
 ) -> Result<Vec<Signal>> {
+    collect_with_authority(registry, chain, b, out, None)
+}
+
+pub(super) fn collect_with_authority(
+    registry: &Registry,
+    chain: &Chain,
+    b: &Block,
+    out: &mut Portfolio,
+    authority: Option<&crate::wire::Authority>,
+) -> Result<Vec<Signal>> {
+    let mut additional = std::collections::BTreeMap::<u32, BTreeSet<Vec<u8>>>::new();
+    if let Some(rows) = authority {
+        for a in &rows.actions {
+            for who in [&a.granter, &a.grantee] {
+                if !who.is_empty() {
+                    additional
+                        .entry(a.tx_index)
+                        .or_default()
+                        .insert(chain.key(who)?);
+                }
+            }
+        }
+        for row in &rows.rotations {
+            for k in &row.keys {
+                additional
+                    .entry(k.tx_index)
+                    .or_default()
+                    .insert(k.addr_key.clone());
+            }
+        }
+    }
     let mut signals = Vec::new();
     collect_events(registry, chain, &b.events, "", &mut signals)?;
     for (index, tx) in b.executions.iter().enumerate() {
         let hash = hex::decode(&tx.hash)?;
         ensure!(hash.len() == 32, "invalid transaction hash");
-        let keys = if tx.code == 0 {
+        let mut keys = if tx.code == 0 {
             collect_events(registry, chain, &tx.events, &tx.hash, &mut signals)?
         } else {
             touched(chain, &tx.events)
@@ -368,6 +399,9 @@ pub fn collect(
                 .map(|a| chain.key(a))
                 .collect::<Result<_>>()?
         };
+        if let Some(extra) = additional.remove(&index.try_into()?) {
+            keys.extend(extra);
+        }
         let kind = tx
             .events
             .iter()

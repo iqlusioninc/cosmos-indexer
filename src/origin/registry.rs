@@ -17,6 +17,12 @@ pub struct Chain {
     /// Opt in only after verifying the classic SDK staking and distribution
     /// store layout. Comet balances always come from AllBalances.
     pub comet_staking: bool,
+    /// Sorted, verified SDK store adapters. Disabled until explicitly enabled.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub authority: Vec<String>,
+    /// Injective can use either the streaming plugin or event-directed reads.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub comet_authority: bool,
     pub enabled: bool,
     /// Map transfer/channel-N to a configured counterparty numeric id.
     pub channels: BTreeMap<String, u32>,
@@ -32,6 +38,14 @@ pub struct Chain {
 }
 
 impl Chain {
+    pub fn partial_authority(&self) -> bool {
+        self.uses_bank_queries() || self.comet_authority
+    }
+
+    pub fn tracks(&self, module: &str) -> bool {
+        self.authority.iter().any(|m| m == module)
+    }
+
     pub fn uses_bank_queries(&self) -> bool {
         self.adapter == "comet"
     }
@@ -99,6 +113,17 @@ impl Registry {
             ensure!(
                 !c.comet_staking || c.uses_bank_queries(),
                 "comet_staking requires the comet adapter"
+            );
+            ensure!(
+                !c.comet_authority || (c.adapter == "injective" && !c.authority.is_empty()),
+                "comet_authority is only needed for Injective fallback"
+            );
+            ensure!(
+                c.authority.windows(2).all(|pair| pair[0] < pair[1])
+                    && c.authority
+                        .iter()
+                        .all(|m| matches!(m.as_str(), "auth" | "authz" | "feegrant" | "withdraw")),
+                "authority must be a sorted subset of auth, authz, feegrant, withdraw"
             );
             if c.enabled && c.adapter == "injective" {
                 ensure!(

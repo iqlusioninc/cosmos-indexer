@@ -13,6 +13,52 @@ import {checkRelay} from "./relay-browser.mjs";
 import {toolbarOpens} from "./toolbar.mjs";
 import {decode,unsigned} from "../dist/wire.js";
 import {formatUnits} from "../dist/portfolio.js";
+import {secp256k1} from "@noble/curves/secp256k1.js";
+import {adr36SignBytes} from "../dist/adr36.js";
+
+async function checkAccess(page,api){
+  const message="Off-chain demo check · only this browser";
+  const signer="cosmos1zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3pahzj0";
+  const key=new Uint8Array(32).fill(2);
+  const signature={pub_key:{type:"tendermint/PubKeySecp256k1",
+      value:Buffer.from(secp256k1.getPublicKey(key)).toString("base64")},
+    signature:Buffer.from(secp256k1.sign(adr36SignBytes(signer,message),key)).toString("base64")};
+  const requests=[];
+  const observe=request=>{
+    if(request.url().startsWith(api))requests.push(request);
+  };
+  page.on("request",observe);
+  await page.click("[data-page=access]");
+  await page.locator("#authority-summary .caution").first().waitFor();
+  assert.match(await page.locator("#authority-summary").innerText(),/Key changed/);
+  assert.match(await page.locator("#authority-summary").innerText(),/Granted by you · 2/);
+  await page.locator("#signature-check summary").click();
+  assert.equal(await page.inputValue("#adr36-signer"),signer);
+  await page.fill("#adr36-message",message);
+  await page.fill("#adr36-signature",JSON.stringify(signature));
+  await page.click("#adr36-verify");
+  await page.locator("#adr36-result[data-ok=no]").waitFor();
+  await page.fill("#adr36-height","100");
+  await page.selectOption("#adr36-position","before");
+  await page.fill("#adr36-index","2");
+  await page.check("#adr36-save");
+  await page.click("#adr36-verify");
+  await page.locator("#adr36-result[data-ok=yes]").waitFor();
+  await page.locator("#local-log summary").first().click();
+  await page.locator("#adr36-receipts .entry").waitFor();
+  assert.equal(await page.isChecked("#adr36-save"),false);
+  assert.equal(await page.locator("#adr36-receipts .entry").count(),1);
+  await page.click("#adr36-clear");
+  await page.getByText(/No local receipts/).waitFor();
+  page.off("request",observe);
+  assert.equal(requests.filter(r=>r.method()==="POST" && r.url()===api+"/v1/authority").length,2);
+  for(const req of requests){
+    for(const text of [signer,message,signature.signature]){
+      assert.ok(!req.url().includes(text) && !req.postDataBuffer()?.includes(text));
+    }
+  }
+  console.log("MV3 account permissions, historical ADR-036 check and local-only receipts passed");
+}
 
 const root=mkdtempSync(join(tmpdir(),"indexer-browser-"));
 const dist=join(root,"dist");
@@ -111,6 +157,7 @@ try{
   await page.click("[data-page=history]");
   await page.getByText("Load 50 earlier transactions").click();
   await page.waitForFunction(()=>document.querySelectorAll("#list .row").length>=53);
+  await checkAccess(page,api);
   await page.addInitScript(()=>{
     if(PerformanceObserver.supportedEntryTypes.includes("element")){
       new PerformanceObserver(list=>{
@@ -172,6 +219,11 @@ try{
   const holding='[elementtiming="holding"] b';
   const previous=await panel.locator(holding).innerText();
   await panel.waitForFunction(([selector,old])=>document.querySelector(selector)?.innerText!==old,[holding,previous]);
+  await panel.click("[data-page=access]");
+  await panel.locator("#authority-summary .entry").first().waitFor();
+  await panel.locator("#signature-check summary").click();
+  assert.ok(await panel.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  await panel.click("[data-page=assets]");
   assert.deepEqual(streams,["popup.html"]);
   // Entering settings releases the stream lock, which promotes a visible
   // panel. Removing the account there invalidates both documents.

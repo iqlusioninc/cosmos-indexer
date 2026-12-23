@@ -51,6 +51,15 @@ class Setup(unittest.TestCase):
             self.assertIn("exchange",app["streaming"]["abci"]["keys"])
             self.assertIn("COSMOS_SDK_ABCI=", (out/"node.env").read_text())
             self.assertIn("INDEXER_EVM_RESULTS=1", (out/"node.env").read_text())
+            self.assertNotIn("INDEXER_AUTHORITY", (out/"node.env").read_text())
+            scope = ["auth","authz","feegrant","withdraw"]
+            auth = dict(registry["chains"][3], authority=scope)
+            stage(auth,root,root/"security",100)
+            settings = tomllib.loads((root/"security"/"app.toml").read_text())
+            self.assertTrue({"acc","authz","distribution","feegrant"} <= set(settings["streaming"]["abci"]["keys"]))
+            self.assertIn("INDEXER_AUTHORITY="+",".join(scope), (root/"security"/"node.env").read_text())
+            with self.assertRaisesRegex(ValueError, "partial"):
+                stage(auth,root,root/"incomplete",100,capture="comet")
             comet=tomllib.loads((out/"config.toml").read_text())
             self.assertEqual(comet["tx_index"]["indexer"],"null")
             self.assertEqual(comet["p2p"]["persistent_peers"],"keep")

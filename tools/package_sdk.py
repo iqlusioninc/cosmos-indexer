@@ -10,7 +10,7 @@ from storage import require
 
 
 ROOT=Path(__file__).resolve().parents[1]
-MODULES=("cache","client","key","portfolio","readers","relay","schema","sdk","views","wire")
+MODULES=("adr36","authority","cache","client","key","portfolio","readers","relay","schema","sdk","views","wire")
 
 
 def package(root,output):
@@ -29,6 +29,8 @@ def package(root,output):
         "LICENSE":root/"LICENSE",
         "examples/portfolio.mjs":base/"examples/portfolio.mjs",
         "dist/key.wasm":base/"dist/key.wasm",
+        "dist/secp256k1.js":base/"dist/secp256k1.js",
+        "src/secp256k1.d.ts":base/"src/secp256k1.d.ts",
     }
     for item in MODULES:
         for folder,ext in (("src","ts"),("dist","js")):

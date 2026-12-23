@@ -36,6 +36,7 @@ pub fn decode(
     let time =
         chrono::DateTime::parse_from_rfc3339(header["time"].as_str().context("block time")?)?;
     let mut out = Block {
+        authority_modules: chain.authority.clone().into(),
         chain_id: chain.id,
         network: chain.network.clone(),
         height,
@@ -61,6 +62,7 @@ pub fn decode(
         .as_array()
         .map_or(&[][..], Vec::as_slice);
     ensure!(txs.len() == receipts.len(), "block/results size mismatch");
+    let mut authority_txs = Vec::new();
     for (encoded, receipt) in txs.iter().zip(receipts) {
         let tx = STANDARD.decode(encoded.as_str().context("missing transaction")?)?;
         // CometBFT omits default-valued fields on some JSON-RPC paths.
@@ -69,6 +71,12 @@ pub fn decode(
             None => 0,
             Some(v) => u32::try_from(v.as_u64().context("invalid transaction status")?)?,
         };
+        if code == 0 && crate::origin::authority::candidate(chain, &tx) {
+            authority_txs.push(SdkResult {
+                index: out.executions.len().try_into()?,
+                data: STANDARD.encode(&tx),
+            });
+        }
         if chain.adapter == "injective"
             && code == 0
             && let Some(data) = fields.get("data").filter(|data| !data.is_null())
@@ -87,6 +95,7 @@ pub fn decode(
             events: parse_events(&receipt["events"], legacy)?,
         });
     }
+    out.authority_txs = authority_txs.into();
     crate::origin::injective::normalize(chain, &mut out)?;
     Ok(out)
 }
@@ -121,6 +130,10 @@ pub async fn poll(
     legacy: bool,
 ) -> Result<()> {
     ensure!((chain.uses_bank_queries() || chain.adapter == "injective") && start > 0);
+    ensure!(
+        chain.authority.is_empty() || chain.partial_authority(),
+        "Comet authority must be marked partial"
+    );
     let client = rpc::http()?;
     let mut wake = hints(
         websocket.into(),
@@ -166,7 +179,7 @@ pub async fn poll(
             .await?;
             let mut b = decode(chain, height, &block, &result, legacy)?;
             b.observed_ms = observed_ms;
-            if chain.adapter == "injective" || chain.comet_staking {
+            if chain.adapter == "injective" || chain.comet_staking || !chain.authority.is_empty() {
                 native::populate(chain, &client, rpc_url, &mut b).await?;
             }
             if chain.uses_bank_queries() {

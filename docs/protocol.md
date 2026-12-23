@@ -9,6 +9,7 @@ Each address key is the first 16 bytes of BLAKE3 over the literal UTF-8 bytes `c
 | Request | Response and caching |
 | --- | --- |
 | `POST /v1/sync`, serialized `SyncRequest` | Protobuf `SyncResponse`, private and uncacheable |
+| `POST /v1/authority`, serialized `AuthorityRequest` | [Account keys and permissions](authority.md#read-semantics), Protobuf `Authority`, private and uncacheable |
 | `POST /v1/stream`, same body | SSE event `sync` with decimal sequence in `data`, private and uncacheable |
 | `GET /v1/bucket/{prefix}` | Optional `BucketResponse` for five lowercase hex digits. Only balances. Missing groups return 404. |
 | `POST /v1/simulate` and `/v1/broadcast` | Protobuf `TxRequest` to an allowlisted gRPC endpoint with a relay token |

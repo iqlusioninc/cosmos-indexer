@@ -28,3 +28,30 @@ func TestReplayAndConflict(t *testing.T) {
 		t.Fatal("accepted height zero")
 	}
 }
+
+func TestAuthorityOptIn(t *testing.T) {
+	modules, err := authorityModules("auth,authz,feegrant,withdraw")
+	if err != nil || len(modules) != 4 {
+		t.Fatal(modules, err)
+	}
+	for _, bad := range []string{"unknown", "authz,auth", "auth,auth", ",auth"} {
+		if _, err := authorityModules(bad); err == nil {
+			t.Fatal("accepted invalid scope", bad)
+		}
+	}
+	for _, msg := range []string{"/cosmos.authz.v1beta1.MsgExec", "/cosmos.auth.v1beta1.MsgRotatePubKey",
+		"/cosmos.auth.v1beta1.MsgChangePubKey", "/cosmos.feegrant.v1beta1.MsgGrantAllowance",
+		"/cosmos.distribution.v1beta1.MsgSetWithdrawAddress"} {
+		if !selectAuthority(modules, []byte(msg)) || selectAuthority(nil, []byte(msg)) {
+			t.Fatal(msg)
+		}
+	}
+	if selectAuthority(modules, []byte("/cosmos.bank.v1beta1.MsgSend")) {
+		t.Fatal("unrelated tx")
+	}
+	for name, prefix := range map[string]byte{"acc": 1, "authz": 1, "feegrant": 0} {
+		if !authorityStore(modules, name, prefix) || authorityStore(modules, name, prefix+1) || authorityStore(nil, name, prefix) {
+			t.Fatal(name)
+		}
+	}
+}

@@ -2,6 +2,7 @@ import { check,decode,encode,hex } from "./wire.ts";
 import { patch,type Portfolio } from "./portfolio.ts";
 import { forSimulation } from "./relay.ts";
 import { Readers, StaleRead } from "./readers.ts";
+import {authorityRequest,checkAuthority,signingKey,type AuthorityQuery,type KeyQuery} from "./authority.ts";
 import type { Cache } from "./cache.ts";
 import type { DenomMeta,SyncRequest,SyncResponse } from "./schema.ts";
 
@@ -111,11 +112,13 @@ export class Client {
     const inline=p.metadata.size<=128;
     const known=inline && p.dictionary?[...p.metadata.keys()].sort((a,b)=>a-b):[];
     const request:SyncRequest={addr_keys:p.profile.keys,known_global_seq:p.seq,known_denom_dict_ver:p.dictionary,
+      include_authority:!!p.profile.includeAuthority,
       include_history:true,include_journeys:true,include_tips:false,include_denoms:inline,known_denom_ids:known};
     return encode("SyncRequest",request);
   }
 
   private async privateRead(p:Portfolio,signal:AbortSignal){
+    check(!p.profile.includeAuthority,"Permissions require exact-key mode");
     const headers=await this.auth("read");
     const reads=await Promise.all(p.profile.keys.map(async key=>{
       const prefix=hex(key).slice(0,5);
@@ -134,7 +137,7 @@ export class Client {
       const r=bucket.accounts[i];
       check(r.status===2 && r.global_seq===bucket.global_seq && r.chains.every(c=>hex(c.addr_key)===hex(key)),
         "Incorrect bucket owner");
-      check(!r.denoms_current && !r.denoms.length && !r.history.length && !r.active_journeys.length && !r.recent_journeys.length && !r.val_rates.length &&
+      check(!r.authority.length && !r.denoms_current && !r.denoms.length && !r.history.length && !r.active_journeys.length && !r.recent_journeys.length && !r.val_rates.length &&
         r.chains.every(c=>!c.staking.length && !c.subaccounts.length),"Unexpected private response");
       return r;
     }));
@@ -232,6 +235,25 @@ export class Client {
         backoff=Math.min(30000,backoff*2);
       }
     }
+  }
+
+  async authority(p:Portfolio,query:AuthorityQuery,signal:AbortSignal){
+    signal.throwIfAborted();
+    check(p.profile.network===this.config.api,"Wrong deployment");
+    const q=authorityRequest(p,query);
+    return this.readers.read("/v1/authority",encode("AuthorityRequest",q),await this.auth("read"),signal,async response=>{
+      const a=decode("Authority",await bytes(response,2*1024*1024));
+      if(a.global_seq<p.seq)throw new StaleRead("Replica behind wallet cursor");
+      checkAuthority(a,[q.addr_key],q);
+      return a;
+    });
+  }
+
+  async signingKey(p:Portfolio,query:KeyQuery,signal:AbortSignal){
+    const q=structuredClone(query);
+    check(!p.degraded.includes(q.chainId),"Chain index is degraded");
+    const a=await this.authority(p,{...q,view:"key"},signal);
+    return signingKey(q,a);
   }
 
   async history(id:Uint8Array,number:bigint,signal:AbortSignal){
