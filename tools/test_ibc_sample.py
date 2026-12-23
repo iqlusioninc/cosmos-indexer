@@ -24,7 +24,7 @@ def samples():
 
 
 class Delivery(unittest.TestCase):
-    @patch("ibc_sample.rpc")
+    @patch("packet_state.rpc")
     def test_use_index_for_heights_only(self,rpc):
         replies=samples()
         # Never combine packet attributes from different events in one tx.
@@ -35,7 +35,7 @@ class Delivery(unittest.TestCase):
         self.assertEqual([c.args[0] for c in rpc.call_args_list],["a","b","a","a","b"])
         self.assertIn("packet_sequence='7'",rpc.call_args_list[-1].args[2]["query"])
 
-    @patch("ibc_sample.rpc")
+    @patch("packet_state.rpc")
     def test_never_use_failed_or_wrong_network_results(self,rpc):
         for step in (2,3,4):
             replies=samples()
@@ -51,7 +51,7 @@ class Delivery(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"reviewed"):
             discover(1,"channel-141' OR '","a","b")
 
-    @patch("ibc_sample.rpc")
+    @patch("packet_state.rpc")
     def test_exclude_forwarded_and_refunded_transfers(self,rpc):
         for i in (3,4):
             replies=samples()

@@ -44,7 +44,7 @@ For the source checkout, `python3 tools/chain_lab.py --help` lists the four node
 
 ## Relay a packet yourself
 
-Save packet references in Transfers or start with a transaction hash and block height. The local tools recover the original packet, inspect both channels and verify an ICS-23 proof against the on-chain IBC client. Review the resulting single-message transaction and fee, sign with your own wallet and explicitly choose whether to broadcast.
+Save packet references in Transfers or use the [source chain, channel and sequence](docs/relay.md#from-a-packet-id) for a recent send. A known transaction hash and block height also work. The local tools recover the original packet, inspect both channels and verify an ICS-23 proof against the on-chain IBC client. Review the resulting single-message transaction and fee, sign with your own wallet and explicitly choose whether to broadcast.
 
 [Follow the self-relay guide](docs/relay.md) to prepare a receive, acknowledgement or unordered timeout with [one local command](tools/self_relay.py). The guide also covers updating a client. No server needs your seed phrase. The operator can disable transaction submission entirely.
 

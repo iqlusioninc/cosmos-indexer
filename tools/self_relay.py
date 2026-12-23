@@ -1,4 +1,4 @@
-"""Prepare a verified unsigned IBC transaction from a wallet journey export.
+"""Prepare a verified unsigned IBC transaction from a wallet export or packet ID.
 
 Only the operator's endpoint map chooses network locations. This program
 cannot sign, broadcast or access a keyring.
@@ -14,6 +14,7 @@ import urllib.error
 
 import events
 import packet
+import packet_state
 import route
 from address import decode
 from storage import require, sync_directory
@@ -74,7 +75,10 @@ def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["recv","ack","timeout"])
-    parser.add_argument("--journey", type=Path, required=True, help="packet references from Transfers")
+    selection = parser.add_mutually_exclusive_group(required=True)
+    selection.add_argument("--journey", type=Path, help="packet references from Transfers")
+    selection.add_argument("--packet", nargs=3, metavar=("SOURCE_ID","CHANNEL","SEQUENCE"),
+                           help="locate a recent packet from channel state without a transaction index")
     parser.add_argument("--signer", required=True, help="public relayer address on the signing chain")
     parser.add_argument("--fee", required=True, help="one base-unit coin such as 2500uatom")
     parser.add_argument("--gas-limit", type=int, required=True)
@@ -85,11 +89,20 @@ def main():
     parser.add_argument("--legacy", action="store_true", help="base64 Comet event attributes on both chains")
     args = parser.parse_args()
     try:
-        require(args.journey.stat().st_size <= 8192, "oversized packet reference")
         end = json.loads(args.endpoints.read_bytes()) if args.endpoints else None
         require(not args.endpoints or isinstance(end, dict), "invalid trusted endpoint map")
-        review = plan_relay(args.action, json.loads(args.journey.read_bytes()), args.signer, args.fee,
+        if args.journey:
+            require(args.journey.stat().st_size <= 8192, "oversized packet reference")
+            record=json.loads(args.journey.read_bytes())
+        else:
+            chain,channel,seq = args.packet
+            require(positive(chain) and positive(seq),"expected a positive chain ID and packet sequence")
+            selected = route.select(*route.read_config(args.config),int(chain),channel,end)
+            record=packet_state.reference(selected,int(seq),args.action=="ack",args.legacy)
+        review = plan_relay(args.action, record, args.signer, args.fee,
                             args.gas_limit, args.out, end, args.legacy, args.config)
+    except packet_state.RpcError as exc:
+        parser.error(str(exc))
     except urllib.error.HTTPError as exc:
         parser.error(f"gateway returned HTTP {exc.code}. Check the packet and client state.")
     except urllib.error.URLError:

@@ -54,6 +54,20 @@ work="$work/ready"
 
 In the packaged version, `./cosmos-self-relay` also works in place of `python3 tools/self_relay.py`. Continue with [local review and signing](#4-sign-locally-and-review) only after the command succeeds. It creates a new private directory with `plan.json` and `unsigned.json` together after verifying the proof. Wallet exports supply only references. Network endpoints must come from the local configuration. The command never signs or submits a transaction.
 
+### From a packet ID
+
+If you have the source channel and sequence but no wallet export, use the numeric source ID from the [registry](../config/chains.json). For a Hub to Osmosis transfer set `SEQUENCE` to the packet sequence on Hub transfer channel 141. Set the action and relayer address as above.
+
+```sh
+python3 tools/self_relay.py "$ACTION" --packet 1 channel-141 "$SEQUENCE" \
+  --signer "$SIGNER" --fee "$FEE" --gas-limit "$GAS" \
+  --endpoints my-endpoints.local.json --out "$work/prepared"
+```
+
+This queries the [IBC channel store](https://github.com/cosmos/ibc-go/blob/v10.4.0/modules/core/24-host/packet_keys.go) up to 2,000 confirmed heights back. It looks for the block where the send sequence advanced and, for an acknowledgement, the first block with that acknowledgement. It reads the actual transaction bytes and successful events at those heights. Endpoints can observe the channel and packet queries. The command requires no transaction index or indexer account. It still requires the packet commitment on the source and the same verified proofs as the wallet export path.
+
+An older transfer may need an archive node. If state was pruned and a trusted source provides the exact transaction height and hash, use the method below. A missing commitment alone does not establish delivery or a refund.
+
 ### Inspect each step separately
 
 To save the route for a client update or examine the recovered packet before choosing an action, run the following instead.
@@ -142,10 +156,10 @@ The helper checks the trusted next validator hash and the later signed header wi
 For a read-only check from the source tree, build `cosmos-source` and set `SOURCE_RPC` and `DESTINATION_RPC` to trusted CometBFT endpoints. The [Linux indexer bundle](linux.md) also includes the checker. Use `bin/cosmos-source` for the executable or pass `--bin bin/cosmos-source` to the search tool in that bundle.
 
 ```sh
-python3 tools/ibc_sample.py 1 channel-141
+python3 tools/ibc_sample.py 1 channel-141 --state
 ```
 
-This example selects a recent plain Hub to Osmosis delivery. The [route catalog](../config/routes.json) supplies the channels. The transaction search uses the latest 2,000 heights on each node, considers at most three acknowledgement candidates and skips memos. Add `--sequence NUMBER` to select a particular recent packet. The search step requires transaction indexes.
+This example selects a recent plain Hub to Osmosis delivery. The [route catalog](../config/routes.json) supplies the channels. The state search checks up to three recent sequences for a successful acknowledgement, locates its write and validates that the original packet commitment was cleared within 64 blocks of sending. It skips transfers with memos. Add `--sequence NUMBER` to select a particular recent packet. Omit `--state` to search indexed events over the latest 2,000 heights instead.
 
 If you already know the heights, skip the search. The following command also works when transaction indexing is disabled. The heights refer to the send on the Hub, receipt on Osmosis and acknowledgement on the Hub, in that order.
 

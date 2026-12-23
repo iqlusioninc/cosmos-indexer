@@ -21,6 +21,8 @@ from broker_smoke import call, eventually, start_cluster, stop
 from chain_lab import Chain, EDGE, ORIGIN, PORT, SOURCE, STREAM
 import node
 from packet import Endpoint, timestamp_ns, unsigned
+from packet_state import delivery, reference
+from route import read_config, select
 from proofs import seal_balance
 from replica import recover
 from storage import Directory, canonical, publish, require, run
@@ -320,12 +322,23 @@ class Wallet:
             require(self.browser.wait(timeout=15)==0,"browser validation failed")
 
 
+def local_route(root, record):
+    return select(*read_config(root), record["source_id"], record["channel"],
+                  json.loads((root/"endpoints.json").read_bytes()))
+
+
 def relay(wallet, action, target, record):
     root = wallet.root
     path = root/(action+".json")
     path.write_bytes(canonical(record))
     dest = root/action
-    subprocess.run(["python3","tools/self_relay.py",action,"--journey",path,
+    # Compare the independently recovered event hashes to the live indexer
+    # for all three operations. Exercise both CLI input modes.
+    recovered = reference(local_route(root,record),int(record["sequence"]),action=="ack")
+    require(recovered == record, "channel state and wallet disagree about the packet")
+    how = (["--journey",path] if action == "timeout" else
+           ["--packet",str(record["source_id"]),record["channel"],record["sequence"]])
+    subprocess.run(["python3","tools/self_relay.py",action,*how,
                     "--signer",target.relayer,"--fee",FEE,"--gas-limit",str(GAS),
                     "--out",dest,"--config",root,"--endpoints",root/"endpoints.json"],
                    check=True,timeout=60)
@@ -393,9 +406,12 @@ def exercise(root, stack, gaiad, hermes, browser=False):
             pending["uid"]==credited["uid"]==finished["uid"], "duplicate or unacknowledged journey")
     print("7 STAKE delivered exactly once, acknowledged under one wallet journey",flush=True)
     eventually(lambda: a.height() > acknowledged)
+    positions=delivery(local_route(root,pending["ref"]))
+    require(positions == [str(a.id),CHANNEL,CHANNEL,"1",str(sent),str(received),str(acknowledged)],
+            "channel state and committed packet coordinates differ")
+    print("IBC state search found all three heights with tx indexing disabled",flush=True)
     check = json.loads(subprocess.check_output(
-        [SOURCE, "audit-ibc", root/"registry.json", str(a.id), CHANNEL, CHANNEL, "1",
-         str(sent),str(received),str(acknowledged)],
+        [SOURCE, "audit-ibc", root/"registry.json", *positions],
         env=dict(PATH=os.environ["PATH"], HOME=str(root), NO_PROXY="127.0.0.1,localhost",
                  SOURCE_RPC=endpoint(a.rpc_port), DESTINATION_RPC=endpoint(b.rpc_port)),
         timeout=60))

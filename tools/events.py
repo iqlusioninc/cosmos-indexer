@@ -36,10 +36,8 @@ def from_event(event):
                 timeout_timestamp=attrs["packet_timeout_timestamp"])
 
 
-def extract(config, height, tx_hash, kind, source_channel=None, sequence=None, legacy=False):
-    require(isinstance(height, int) and height > 0 and re.fullmatch("[0-9a-fA-F]{64}", tx_hash),
-            "expected a positive height and transaction hash")
-    require(kind in ("send_packet", "write_acknowledgement"), "unsupported packet event")
+def transactions(config, height):
+    require(type(height) is int and height > 0, "expected a positive height")
     def call(method):
         return request(config["rpc"], dict(jsonrpc="2.0", id=1, method=method,
                        params={"height": str(height)}))["result"]
@@ -51,12 +49,13 @@ def extract(config, height, tx_hash, kind, source_channel=None, sequence=None, l
     txs = block["data"]["txs"] or []
     statuses = receipts["txs_results"] or []
     require(len(txs) == len(statuses) and int(receipts["height"]) == height, "wrong block results")
-    matches = [i for i, tx in enumerate(txs) if hashlib.sha256(un64(tx)).hexdigest() == tx_hash.lower()]
-    require(len(matches) == 1, "expected exactly one matching transaction")
-    result = statuses[matches[0]]
-    require(succeeded(result), "transaction failed")
-    events = []
-    for event in result.get("events", []):
+    for tx,status in zip(txs,statuses):
+        yield hashlib.sha256(un64(tx)).hexdigest(),status
+
+
+def matching(result, kind, source_channel, sequence, legacy):
+    require(kind in ("send_packet", "write_acknowledgement"), "unsupported packet event")
+    for event in result.get("events") or []:
         if event["type"] != kind:
             continue
         if legacy:
@@ -69,7 +68,31 @@ def extract(config, height, tx_hash, kind, source_channel=None, sequence=None, l
             continue
         if sequence is not None and int(attrs["packet_sequence"]) != sequence:
             continue
-        events.append(event)
+        yield event
+
+
+def locate(config, height, kind, source_channel, destination_channel, sequence, legacy=False):
+    """Find a unique successful transfer event even without a transaction index."""
+    matches = []
+    for tx_hash, result in transactions(config, height):
+        if not succeeded(result):
+            continue
+        for event in matching(result,kind,source_channel,sequence,legacy):
+            attrs = attributes(event)
+            if (attrs["packet_dst_channel"] == destination_channel and
+                    attrs["packet_src_port"] == attrs["packet_dst_port"] == "transfer"):
+                matches.append((dict(height=str(height),hash=tx_hash),attrs))
+    require(len(matches)==1, "expected one successful packet event on the selected route")
+    return matches[0]
+
+
+def extract(config, height, tx_hash, kind, source_channel=None, sequence=None, legacy=False):
+    require(re.fullmatch("[0-9a-fA-F]{64}", tx_hash), "expected a transaction hash")
+    matches = [status for digest,status in transactions(config,height) if digest == tx_hash.lower()]
+    require(len(matches) == 1, "expected exactly one matching transaction")
+    result = matches[0]
+    require(succeeded(result), "transaction failed")
+    events = list(matching(result,kind,source_channel,sequence,legacy))
     require(len(events) == 1, "expected one matching packet, specify --channel and --sequence")
     if "channel" in config:
         field = "packet_src_channel" if kind == "send_packet" else "packet_dst_channel"
