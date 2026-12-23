@@ -66,11 +66,12 @@ struct Reward {
 }
 
 /// Which distribution history key is needed to interpret a queried
-/// ValidatorCurrentRewards or DelegatorStartingInfo at the same height?
+/// ValidatorCurrentRewards, DelegatorStartingInfo or ValidatorSlashEvent?
 pub(crate) fn required_period(kind: u8, value: &[u8]) -> Result<Option<u64>> {
     match kind {
         4 => Ok(Some(Starting::decode(value)?.period)),
         6 => Ok(Reward::decode(value)?.period.checked_sub(1)),
+        8 => Ok(Some(Slash::decode(value)?.period)),
         _ => Ok(None),
     }
 }

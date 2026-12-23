@@ -11,6 +11,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import signal
 import subprocess
 import tempfile
@@ -57,6 +58,7 @@ class Chain:
         self.profile = dict(id=self.id, network=self.network, bond=self.bond, coin_type=118, hrp=self.hrp,
                             enabled=True, adapter="adr038")
         self.start_flags = []
+        self.downtime = False
         self.capture = "adr038"
         self.evm_lab = evm_lab
         self.fixture = None
@@ -84,8 +86,8 @@ class Chain:
     def rpc(self):
         return f"tcp://127.0.0.1:{self.rpc_port}"
 
-    def cli(self, *args):
-        proc = subprocess.run([self.binary, *args, "--home", self.home], env=self.env,
+    def cli(self, *args, home=None):
+        proc = subprocess.run([self.binary, *args, "--home", home or self.home], env=self.env,
                               cwd=self.root, capture_output=True, timeout=60)
         if proc.returncode:
             # Do not print key generation output.
@@ -109,6 +111,13 @@ class Chain:
         path = config / "genesis.json"
         genesis = json.loads(path.read_bytes())
         app = genesis["app_state"]
+        if self.name=="gaia" and self.downtime:
+            # Only the disposable lab genesis is edited. The smaller
+            # validator is never started and cannot prevent finality.
+            app["slashing"]["params"].update(signed_blocks_window="30",
+                min_signed_per_window="0.500000000000000000",
+                slash_fraction_downtime="0.010000000000000000")
+            path.write_bytes(canonical(genesis))
         if self.name in ("osmosis", "injective"):
             app["staking"]["params"]["bond_denom"] = self.bond
             app["mint"]["params"]["mint_denom"] = self.bond
@@ -144,6 +153,19 @@ class Chain:
         prefix = ["genesis"] if self.name in ("gaia", "injective") else []
         extra = ["--chain-id", self.network] if self.name == "injective" else []
         self.cli(*prefix, "add-genesis-account", addr, self.amount(1000000), *extra)
+        if self.downtime:
+            require(self.name=="gaia","downtime exercise requires disposable Gaia genesis")
+            other = self.root/"absent"
+            self.cli("init","absent","--chain-id",self.network,home=other)
+            self.cli("keys","add","absent","--no-backup",*keys,home=other)
+            self.absent = self.cli("keys","show","absent","-a",*keys,home=other).decode()
+            self.absent_val = self.cli("keys","show","absent","-a","--bech","val",*keys,home=other).decode()
+            self.cli("genesis","add-genesis-account",self.absent,self.amount(2000))
+            shutil.copyfile(config/"genesis.json",other/"config/genesis.json")
+            self.cli("genesis","gentx","absent",self.amount(1000),"--chain-id",self.network,*keys,home=other)
+            config.joinpath("gentx").mkdir(exist_ok=True)
+            tx, = (other/"config/gentx").glob("*.json")
+            shutil.copyfile(tx,config/"gentx"/tx.name)
         if self.evm_lab:
             self.fixture = json.loads(subprocess.check_output([
                 "node", "extension/tests/evm-lab.mjs", self.evm_lab, "0x"+decode(self.owner,self.hrp).hex()
@@ -435,6 +457,14 @@ def exercise(root, stack, chain, full_sample=False, serve=False):
     elapsed = time.monotonic()-began
     require(committed(transfer) == sent, "transfer recovery failed")
     require(committed(unbond) == unbonded, "incomplete replay")
+    if chain.downtime:
+        validator = json.loads(chain.cli("query","staking","validator",chain.absent_val,
+            "--node",chain.rpc,"--output","json"))
+        validator = validator.get("validator",validator)
+        require(validator.get("jailed") is True and validator["tokens"]=="990000000",
+                "missing expected 1% downtime penalty on local chain")
+        subprocess.run(["node","extension/tests/chain.mjs",str(root),address_key(chain.absent),
+                        str(chain.fee),str(port),"downtime"],timeout=20,check=True)
     if full_sample:
         subprocess.run(["node","extension/tests/history-lab.mjs",str(port),address_key(chain.sender)],
                        input=canonical(expected),timeout=30,check=True)
@@ -472,6 +502,8 @@ if __name__ == "__main__":
                         help="send to 10,500 local test accounts and require 10,000 bank matches")
     parser.add_argument("--fallback", action="store_true",
                         help="run Gaia or Osmosis without the plugin using Comet, gRPC and SDK staking queries")
+    parser.add_argument("--downtime", action="store_true",
+                        help="include an inactive validator in the new local Gaia network and verify its slash")
     parser.add_argument("--serve", action="store_true",
                         help="serve the demo extension on loopback port 8080 and keep sending local test coins")
     parser.add_argument("--evm-lab", type=Path, metavar="ETHERS_ESM",
@@ -480,6 +512,9 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
         root = Path(tmp)
         chain = Chain(root, stack, args.chain, args.binary, args.evm_lab)
+        if args.downtime:
+            require(args.chain=="gaia","the downtime lab requires Gaia")
+            chain.downtime=True
         if args.fallback:
             require(args.chain in ("gaia","osmosis"),"choose Gaia or Osmosis for the fallback lab")
             chain.capture="comet"

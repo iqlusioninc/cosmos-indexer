@@ -36,6 +36,21 @@ function checkToken(state){
   assert.equal(state.metadata.get(2).raw_denom,Object.values(chain.contracts)[0]);
   assert.equal(state.history[0].entries.length,6);
 }
+if(restoredTx==="downtime"){
+  const state=await client.sync(current,signal);
+  const delegations=[...state.staking.values()].map(x=>x.value).filter(s=>s.kind==="DELEGATION");
+  assert.equal(delegations.length,1);
+  const stake=delegations[0];
+  const rate=state.rates.get(rateId(chain.id,stake));
+  assert.equal(rate.tokens,"990000000");
+  assert.equal(rate.slashes.length,1);
+  assert.equal(rate.slashes[0].fraction,"0.01");
+  assert.equal(bonded(stake,rate),990n*unit*10n**18n);
+  assert.notEqual(reward(stake,rate),null);
+  console.log("Restored the 1% downtime slash at height",String(rate.slashes[0].height),
+              "and reconciled 990 STAKE with the validator");
+  process.exit(0);
+}
 if(restoredTx){
   const state=await client.sync(current,signal);
   checkToken(state);

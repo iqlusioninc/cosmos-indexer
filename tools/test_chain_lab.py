@@ -9,6 +9,23 @@ import chain_lab
 
 
 class Harness(unittest.TestCase):
+    def test_validator_downtime_only_in_selected_local_genesis(self):
+        chain=chain_lab.Chain.__new__(chain_lab.Chain)
+        chain.name,chain.bond,chain.downtime="gaia","stake",False
+        with TemporaryDirectory() as tmp:
+            config=Path(tmp)
+            path=config/"genesis.json"
+            params=dict(signed_blocks_window="100",slash_fraction_downtime="0.001")
+            path.write_text(json.dumps(dict(app_state=dict(
+                staking={"params":{"bond_denom":"stake"}},slashing={"params":params}))))
+            chain.genesis(config)
+            self.assertEqual(json.loads(path.read_bytes())["app_state"]["slashing"]["params"],params)
+            chain.downtime=True
+            chain.genesis(config)
+            local=json.loads(path.read_bytes())["app_state"]["slashing"]["params"]
+            self.assertEqual(local["signed_blocks_window"],"30")
+            self.assertEqual(local["slash_fraction_downtime"],"0.010000000000000000")
+
     def test_dydx_waits_for_commit_and_durable_spool_at_same_height(self):
         chain = chain_lab.Chain.__new__(chain_lab.Chain)
         chain.rpc_port = 26657

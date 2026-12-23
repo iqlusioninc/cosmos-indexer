@@ -122,9 +122,13 @@ fn deposits(chain: &Chain, event: &Event, keys: &mut Keys) -> Result<()> {
 }
 
 fn validator(chain: &Chain, address: &str) -> Result<Vec<u8>> {
+    validator_address(chain, address, "valoper")
+}
+
+fn validator_address(chain: &Chain, address: &str, suffix: &str) -> Result<Vec<u8>> {
     let (hrp, raw) = bech32::decode(address)?;
     ensure!(
-        hrp.as_str() == format!("{}valoper", chain.hrp)
+        hrp.as_str() == format!("{}{suffix}", chain.hrp)
             && raw.len() == 20
             && bech32::encode::<bech32::Bech32>(hrp, &raw)? == address,
         "unexpected validator"
@@ -206,6 +210,13 @@ fn select(chain: &Chain, events: &[Event], keys: &mut Keys) -> Result<()> {
             continue;
         }
         match e.kind.as_str() {
+            // The SDK also emits a jail-only event with no address field.
+            "slash" => {
+                if let Some(address) = e.attr("address") {
+                    let cons = validator_address(chain, address, "valcons")?;
+                    keys.insert(("staking", [&[0x22][..], &cons].concat()));
+                }
+            }
             "tx_log" | "ethereum_tx" | "ethereumTx" if !chain.mts.is_empty() => {
                 mts(chain, e, keys)?
             }
@@ -268,6 +279,12 @@ fn decode(height: u64, store: &str, key: &[u8], result: &Value) -> Result<(Kv, O
         && let Some(period) = staking::required_period(key[0], value)?
     {
         ensure!(key.len() >= 22 && key[1] == 20);
+        if key[0] == 8 {
+            ensure!(
+                key.len() == 38 && key[30..] == period.to_be_bytes(),
+                "slash period mismatch"
+            );
+        }
         history = Some([&[5][..], &key[1..22], &period.to_le_bytes()].concat());
     }
     Ok((
@@ -297,6 +314,84 @@ async fn query(
         .with_context(|| format!("{store} state at height {height}"))
 }
 
+// Slashing identifies the validator by consensus address. Resolve its
+// operator at H-1, before a possible removal. More than one slash or an
+// unrelated delegation can advance the period in the same block, so query
+// every period closed at H. The slash key is big-endian, history is little-endian.
+fn slash_periods(
+    height: u64,
+    operator: &[u8],
+    before: &Kv,
+    after: &Kv,
+    keys: &mut Keys,
+) -> Result<()> {
+    ensure!(operator.len() == 20 && height > 1);
+    let validator = prefixed(operator);
+    keys.insert(("staking", [&[0x21][..], &validator].concat()));
+    if after.delete {
+        return Ok(());
+    }
+    let period = |r: &Kv| -> Result<u64> {
+        ensure!(!r.delete, "missing previous reward period");
+        staking::required_period(6, &hex::decode(&r.value)?)?.context("invalid current rewards")
+    };
+    let start = period(before)?;
+    let end = period(after)?;
+    ensure!(
+        end >= start && end - start <= 65536,
+        "invalid slash period span"
+    );
+    for id in start..end {
+        keys.insert((
+            "distribution",
+            [
+                &[8][..],
+                &validator,
+                &height.to_be_bytes(),
+                &(id + 1).to_be_bytes(),
+            ]
+            .concat(),
+        ));
+    }
+    Ok(())
+}
+
+async fn resolve_slashes(
+    client: &reqwest::Client,
+    url: &str,
+    b: &mut Block,
+    keys: &mut Keys,
+) -> Result<()> {
+    let height = b.height;
+    let lookups = keys
+        .iter()
+        .filter(|(store, key)| *store == "staking" && key[0] == 0x22)
+        .cloned()
+        .collect::<Vec<_>>();
+    for lookup in lookups {
+        ensure!(height > 1, "no previous validator state");
+        keys.remove(&lookup);
+        let (record, _) = query(client, url, height - 1, "staking", lookup.1).await?;
+        let operator = hex::decode(record.value)?;
+        ensure!(
+            !record.delete && operator.len() == 20,
+            "missing slash operator"
+        );
+        let current = [&[6, 20][..], &operator].concat();
+        let ((before, _), (after, history)) = tokio::try_join!(
+            query(client, url, height - 1, "distribution", current.clone()),
+            query(client, url, height, "distribution", current.clone()),
+        )?;
+        slash_periods(height, &operator, &before, &after, keys)?;
+        keys.remove(&("distribution", current));
+        if let Some(key) = history {
+            keys.insert(("distribution", key));
+        }
+        b.changes.push(after);
+    }
+    Ok(())
+}
+
 pub(super) async fn populate(
     chain: &Chain,
     client: &reqwest::Client,
@@ -318,15 +413,24 @@ pub(super) async fn populate(
             "only staking and distribution may supplement gRPC balances"
         );
     }
+    resolve_slashes(client, url, b, &mut keys).await?;
     let height = b.height;
+    let mut history_reads = BTreeSet::new();
     while !keys.is_empty() {
+        for (store, key) in &keys {
+            if *store == "distribution" && key[0] == 5 {
+                history_reads.insert(key.clone());
+            }
+        }
         let mut queries = futures_util::stream::iter(keys)
             .map(|(store, key)| query(client, url, height, store, key))
             .buffered(32);
         keys = Keys::new();
         while let Some((change, period)) = queries.try_next().await? {
             b.changes.push(change);
-            if let Some(history) = period {
+            if let Some(history) = period
+                && !history_reads.contains(&history)
+            {
                 keys.insert(("distribution", history));
             }
         }
@@ -560,6 +664,78 @@ mod tests {
                 );
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn slash_resolves_consensus_address_and_all_periods_closed_within_a_block() -> Result<()> {
+        let chain = chain();
+        let cons = bech32::encode::<bech32::Bech32>(bech32::Hrp::parse("injvalcons")?, &[1; 20])?;
+        let mut keys = Keys::new();
+        select(
+            &chain,
+            &[
+                event("slash", &[("address", &cons)]),
+                event("slash", &[("jailed", &cons)]),
+                event("slash", &[("address", &cons)]),
+            ],
+            &mut keys,
+        )?;
+        assert_eq!(
+            keys,
+            Keys::from([("staking", [&[0x22, 20][..], &[1; 20]].concat())])
+        );
+        assert!(
+            select(
+                &chain,
+                &[event("slash", &[("address", &chain.label(&[1; 20])?)])],
+                &mut keys
+            )
+            .is_err()
+        );
+        keys.clear();
+
+        let v = [9; 20];
+        let rewards = |n| Kv {
+            value: hex::encode([16, n]),
+            ..Default::default()
+        };
+        slash_periods(44, &v, &rewards(5), &rewards(8), &mut keys)?;
+        assert_eq!(keys.len(), 4);
+        assert!(keys.contains(&("staking", [&[0x21, 20][..], &v].concat())));
+        for id in 5..8u64 {
+            let key = [&[8, 20][..], &v, &44u64.to_be_bytes(), &id.to_be_bytes()].concat();
+            assert!(keys.contains(&("distribution", key.clone())));
+            let mut row = json!({"response":{"height":"44","key":STANDARD.encode(&key)}});
+            // No slash for an ordinary delegation in that same block.
+            if id == 6 {
+                let (empty, period) = decode(44, "distribution", &key, &row)?;
+                assert!(empty.delete && period.is_none());
+                continue;
+            }
+            row["response"]["value"] = json!(STANDARD.encode([8, id as u8, 18, 1, b'0']));
+            let (_, history) = decode(44, "distribution", &key, &row)?;
+            assert_eq!(
+                history.unwrap(),
+                [&[5, 20][..], &v, &id.to_le_bytes()].concat()
+            );
+            row["response"]["value"] = json!(STANDARD.encode([8, 9]));
+            assert!(decode(44, "distribution", &key, &row).is_err());
+        }
+        assert!(slash_periods(44, &v, &rewards(8), &rewards(7), &mut keys).is_err());
+        assert!(
+            slash_periods(
+                44,
+                &v,
+                &Kv {
+                    delete: true,
+                    ..Default::default()
+                },
+                &rewards(7),
+                &mut keys
+            )
+            .is_err()
+        );
         Ok(())
     }
 }
