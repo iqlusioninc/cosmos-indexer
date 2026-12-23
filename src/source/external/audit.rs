@@ -1,8 +1,11 @@
 //! Read-only cross-check of a completed CCTP transfer. The full source
-//! receipt is optional. No spool, credentials, signature or replay is needed.
+//! receipt is optional. With both receipts, replay the observations in
+//! temporary databases. Never write to the production spool or index.
 use super::*;
 use reqwest::Client;
 use serde::Serialize;
+
+mod replay;
 
 #[derive(Serialize)]
 pub struct Report {
@@ -13,6 +16,7 @@ pub struct Report {
     pub matching_withdrawal: bool,
     pub iris_message_matches: bool,
     pub source_receipt_checked: bool,
+    pub wallet_replays_checked: usize,
 }
 
 fn hash(s: &str) -> Result<String> {
@@ -101,7 +105,7 @@ fn destination(logs: &[Log]) -> Result<cctp::Mint> {
     Ok(mint)
 }
 
-fn attested(mint: &cctp::Mint, iris: &Value) -> Result<Burn> {
+fn attested(mint: &cctp::Mint, iris: &Value) -> Result<(Burn, Vec<u8>)> {
     let tx = iris["sourceTxHash"]
         .as_str()
         .context("Iris omitted source transaction")?;
@@ -136,7 +140,7 @@ fn attested(mint: &cctp::Mint, iris: &Value) -> Result<Burn> {
             index: 0,
         };
         id.id()?;
-        found = Some(cctp::message_burn(id, &data)?);
+        found = Some((cctp::message_burn(id, &data)?, data));
     }
     found.context("no completed Iris message matches the destination")
 }
@@ -177,19 +181,19 @@ async fn burns(http: &Client, url: &str, burn: &Burn) -> Result<Vec<Burn>> {
         .collect()
 }
 
-fn verify_burn(mut expected: Burn, observed: &[Burn]) -> Result<()> {
-    let matches = observed
-        .iter()
-        .filter(|item| {
-            expected.id.index = item.id.index;
-            &expected == *item
-        })
-        .count();
+fn verify_burn(mut expected: Burn, observed: &[Burn]) -> Result<&Burn> {
+    let mut matches = observed.iter().filter(|item| {
+        expected.id.index = item.id.index;
+        &expected == *item
+    });
+    let selected = matches
+        .next()
+        .context("no matching finalized source burn")?;
     ensure!(
-        matches == 1,
+        matches.next().is_none(),
         "expected exactly one matching finalized source burn"
     );
-    Ok(())
+    Ok(selected)
 }
 
 pub async fn check(evm: &str, tx: &str, source: Option<&str>) -> Result<Report> {
@@ -209,13 +213,16 @@ pub async fn check(evm: &str, tx: &str, source: Option<&str>) -> Result<Report> 
         .map_err(reqwest::Error::without_url)
         .with_context(|| format!("Iris nonce lookup for domain {domain}"))?;
     let iris: Value = response.json().await.map_err(reqwest::Error::without_url)?;
-    let expected = attested(&mint, &iris)?;
-    if let Some(source) = source {
+    let (expected, message) = attested(&mint, &iris)?;
+    let wallet_replays_checked = if let Some(source) = source {
         let observed = burns(&http, source, &expected)
             .await
             .with_context(|| format!("source receipt check for domain {domain}"))?;
-        verify_burn(expected, &observed)?;
-    }
+        let selected = verify_burn(expected, &observed)?;
+        replay::verify(selected, &message, &mint, tx)?
+    } else {
+        0
+    };
     Ok(Report {
         injective_height: height,
         source_domain: domain,
@@ -224,6 +231,7 @@ pub async fn check(evm: &str, tx: &str, source: Option<&str>) -> Result<Report> 
         matching_withdrawal: true,
         iris_message_matches: true,
         source_receipt_checked: source.is_some(),
+        wallet_replays_checked,
     })
 }
 #[cfg(test)]
@@ -311,8 +319,15 @@ mod tests {
         assert!(destination(&[wrong, event]).is_err());
         let mut iris = json!({"sourceTxHash":burn.id.tx,"messages":[{"status":"complete",
             "message":hex0(&msg),"attestation":hex0(&[7;130])}]});
-        let proof = attested(&mint, &iris)?;
-        verify_burn(proof.clone(), std::slice::from_ref(&burn))?;
+        let (proof, message) = attested(&mint, &iris)?;
+        let selected = verify_burn(proof.clone(), std::slice::from_ref(&burn))?;
+        assert_eq!(
+            replay::verify(selected, &message, &mint, &hex0(&[6; 32]))?,
+            6
+        );
+        let mut bad = message.clone();
+        bad[12] ^= 1;
+        assert!(replay::verify(selected, &bad, &mint, &hex0(&[6; 32])).is_err());
         assert!(verify_burn(proof.clone(), &[burn.clone(), burn.clone()]).is_err());
         burn.amount = "103".into();
         assert!(verify_burn(proof, &[burn]).is_err());

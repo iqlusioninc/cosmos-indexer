@@ -146,6 +146,8 @@ The command verifies receipt success and membership in the block reported by the
 
 For a second observation, set `SOURCE_RPC` to an archival RPC for the returned source domain and run the command again. A successful report must now include `"source_receipt_checked":true`. On EVM it checks chain ID, block membership and finality. On Solana it checks the genesis hash and uses a finalized transaction. Either path requires one matching burn with the same token, participants, amount, fee cap, hook, caller and requested finality. Duplicate indistinguishable deposits are ambiguous. Use a different sample.
 
+With both receipts the auditor also reports `"wallet_replays_checked":6`. It tries every arrival order of the burn, Iris message and mint in isolated temporary databases, passes the changes through the frame encoder, then reopens the reader. Both participants must see one completed journey with the same ID in a delta and a fresh sync. The exercise makes no balance or onward IBC assumptions. With no `SOURCE_RPC` this count is zero because the burn log position is unknown.
+
 This consistency check trusts the selected providers and the HTTPS response from Circle. It does not verify the attestation signature independently, prove a bank balance or establish that the mint continued through IBC. A new attestation with a different expiration can also cause a historical mismatch.
 
 ### Archives and signed checkpoints

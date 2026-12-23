@@ -334,8 +334,7 @@ fn collect_events(
     // recipient for the exact net USDC amount. Independent sends stay separate.
     let single = mints.len() == 1 && !tx_hash.is_empty();
     for mint in mints {
-        let key = state::address(60, &mint.owner)?;
-        participants.insert(key.clone());
+        participants.insert(state::address(60, &mint.owner)?);
         let matches = sent
             .iter()
             .filter(|s| {
@@ -344,13 +343,7 @@ fn collect_events(
             .collect::<Vec<_>>();
         let packet = (single && matches.len() == 1).then(|| matches[0].packet.clone());
         if !tx_hash.is_empty() {
-            signals.push(Signal::Mint {
-                domain: mint.domain,
-                nonce: mint.nonce,
-                tx: tx_hash.into(),
-                packet,
-                participants: vec![key],
-            });
+            signals.push(mint.signal(tx_hash, packet)?);
         }
     }
     Ok(participants)

@@ -1,6 +1,6 @@
 //! Strict CCTP V2 decoding for transfers into domain 29. This module tracks
 //! status only. It never submits attestations or infers an account balance.
-use super::correlation::{BurnId, Signal};
+use super::correlation::{BurnId, Packet, Signal};
 use crate::state;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -205,6 +205,17 @@ pub struct Mint {
 }
 
 impl Mint {
+    pub fn signal(&self, tx: &str, packet: Option<Packet>) -> Result<Signal> {
+        ensure!(!tx.is_empty(), "missing destination transaction");
+        Ok(Signal::Mint {
+            domain: self.domain,
+            nonce: self.nonce.clone(),
+            tx: tx.into(),
+            packet,
+            participants: vec![state::address(60, &self.owner)?],
+        })
+    }
+
     /// Used by the read-only auditor. Compare every byte, including the
     /// executed fee, expiration and hook data, with the destination event.
     pub fn matches_message(&self, bytes: &[u8]) -> Result<bool> {
